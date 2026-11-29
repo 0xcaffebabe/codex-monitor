@@ -6,6 +6,7 @@ import { clientUpdatePhases, type HostResourceSample } from '../../src/workspace
 import { NOTIFICATION_ATTACHMENT_LIMIT } from '../notifications/attachments.js';
 import { LARK_REPLY_MAX_BYTES, LARK_REPLY_MAX_ATTACHMENTS, LARK_REPLY_MAX_ERROR_LENGTH } from '../notifications/lark-replies.js';
 import { helpSnapshotSchema } from '../notifications/help-snapshot.js';
+import { nowReadSchema, nowResultSchema } from '../notifications/now-snapshot.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAX_BODY = 20 * 1024 * 1024;
@@ -69,6 +70,8 @@ export const frameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('notification-report-ack'), id, accepted: z.boolean() }),
   z.object({ type: z.literal('lark-help-read'), id, details: z.boolean() }).strict(),
   z.object({ type: z.literal('lark-help-result'), id, snapshot: helpSnapshotSchema.optional() }).strict(),
+  z.object({ type: z.literal('lark-now-read'), id, request: nowReadSchema }).strict(),
+  z.object({ type: z.literal('lark-now-result'), id, result: nowResultSchema.optional() }).strict(),
   z.object({
     type: z.literal('notification-mark-read'),
     sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
@@ -140,6 +143,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       notificationStarts: z.boolean().optional(),
       notificationNamedStarts: z.boolean().optional(),
       larkHelp: z.boolean().optional(),
+      larkNow: z.boolean().optional(),
       privacyWork: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),

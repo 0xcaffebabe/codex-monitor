@@ -15,6 +15,14 @@ export const LARK_REPLY_MAX_BYTES = 20 * 1024 * 1024;
 export const LARK_REPLY_MAX_ERROR_LENGTH = 500;
 export const LARK_REPLY_HISTORY_LIMIT = 50;
 const textContent = z.object({ text: z.string() });
+export function isLarkNowCommand(type: string, content?: string) {
+  if (type !== 'text' || !content) return false;
+  try {
+    return textContent.safeParse(JSON.parse(content)).data?.text.trim() === 'now';
+  } catch {
+    return false;
+  }
+}
 const imageContent = z.object({ image_key: imageKey });
 const fileContent = z.object({ file_key: fileKey, file_name: z.string().min(1).max(500) });
 const postContent = z.object({
@@ -155,7 +163,8 @@ export async function larkReplyHistory(
         msg.deleted ||
         previouslySubmitted(msg.message_id) ||
         msg.parent_id ||
-        msg.root_id
+        msg.root_id ||
+        isLarkNowCommand(msg.msg_type, msg.body?.content)
       ) return collected.reverse();
       collected.push(larkMessageContent(msg.message_id, msg.msg_type, msg.body?.content, msg.mentions));
       if (collected.length >= LARK_REPLY_HISTORY_LIMIT) return collected.reverse();

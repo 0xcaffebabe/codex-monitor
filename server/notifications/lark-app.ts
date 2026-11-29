@@ -211,6 +211,9 @@ export class LarkApp {
       replyText: (parent: string, uuid: string, text: string) =>
         this.request(origin, `im/v1/messages/${encodeURIComponent(parent)}/reply`,
           { msg_type: 'text', content: JSON.stringify({ text }), uuid }, signal, '回复消息', value),
+      updateCard: (messageId: string, card: object) =>
+        this.request(origin, `im/v1/messages/${encodeURIComponent(messageId)}`,
+          { content: JSON.stringify(card) }, signal, '更新会话卡片', value, 'PATCH'),
       message: async (id: string) =>
         (await this.request(origin, `im/v1/messages/${encodeURIComponent(id)}`, undefined, signal, '读取引用消息', value))?.data,
       card: async (openId: string, uuid: string, markdown: string, completion?: LarkCompletionStyle) => {

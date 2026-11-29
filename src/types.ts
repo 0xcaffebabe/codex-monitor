@@ -99,6 +99,17 @@ export interface SessionPage {
   hasComputerUse?: boolean;
   turnTiming?: SessionTurnTiming;
 }
+
+export type LarkNowRead = { kind: 'list'; offset: number } | { kind: 'detail'; sessionId: string };
+export type LarkNowSession = Pick<Session, 'id' | 'title' | 'project' | 'status' | 'updatedAt'>;
+export type LarkNowResult =
+  | { kind: 'list'; sessions: LarkNowSession[]; total: number }
+  | { kind: 'detail'; session: LarkNowSession; activity: LarkNowActivity[] }
+  | { kind: 'missing' };
+export type LarkNowActivity = Pick<TimelineEvent, 'timestamp' | 'text'> & {
+  kind: 'user' | 'assistant' | 'tool' | 'plan';
+};
+
 export interface SessionTurnTiming {
   startedAt: number;
   finishedAt: number | null;

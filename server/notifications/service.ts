@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompletionNotification, LarkStartTarget } from '../../src/types.js';
+import type { CompletionNotification, LarkNowRead, LarkNowResult, LarkStartTarget } from '../../src/types.js';
 import { LarkDeliveryError, larkCardImageKeys, larkCardMarkdown, larkReplyForm, type LarkTransport } from './lark.js';
 import {
   NotificationStore,
@@ -18,6 +18,7 @@ import {
   larkCardAction,
   larkRepliesEnabled,
   larkReply,
+  isLarkNowCommand,
   larkRead,
   larkReplyHistory,
   larkReplyReaction,
@@ -43,6 +44,7 @@ import {
   type NotificationAttachmentResult,
 } from './attachments.js';
 import { LarkHelp } from './lark-help.js';
+import { LarkNow } from './lark-now.js';
 import { LarkReadTracker } from './lark-read-tracker.js';
 import type { HelpSnapshot } from './help-snapshot.js';
 
@@ -85,6 +87,7 @@ export class NotificationService {
   private replyAuthorization = new AbortController();
   private app: LarkApp;
   private help = new LarkHelp();
+  private now = new LarkNow();
   private larkReads: LarkReadTracker;
   private replyConnection?: ReturnType<LarkReplyListener>;
   private replyDestination?: string;
@@ -183,6 +186,8 @@ export class NotificationService {
   workspacesNamed?: (name: string) => readonly { id: string }[];
   helpWorkspaces?: () => { id: string; name: string; online: boolean; readable: boolean }[];
   readHelpSnapshot?: (workspaceId: string, details: boolean, signal: AbortSignal) => Promise<HelpSnapshot | undefined>;
+  nowWorkspaces?: NotificationService['helpWorkspaces'];
+  readNowSnapshot?: (workspaceId: string, request: LarkNowRead, signal: AbortSignal) => Promise<LarkNowResult | undefined>;
   readReplyStatus?: (
     workspaceId: string, userId: string, requestId: string, signal: AbortSignal,
   ) => Promise<LarkReplyResult | undefined>;
@@ -220,6 +225,8 @@ export class NotificationService {
       return { toast: { type: 'error', content: '此账号未获授权操作此卡片。' } };
     }
     const signal = this.larkActionSignal();
+    const nowResponse = await this.now.handle(callback);
+    if (nowResponse) return nowResponse;
     if (this.helpWorkspaces && this.readHelpSnapshot) {
       const response = await this.help.handle(config, callback, {
         workspaces: this.helpWorkspaces,
@@ -308,6 +315,27 @@ export class NotificationService {
     if (!larkRepliesEnabled(config)) return;
     const reply = larkReply(config, event);
     if (!reply) return;
+    if (!reply.message.parent_id && !reply.message.root_id &&
+        isLarkNowCommand(reply.message.message_type, reply.message.content)) {
+      const { nowWorkspaces, readNowSnapshot } = this;
+      if (!nowWorkspaces || !readNowSnapshot || !this.canUseLarkActions(config, reply.senderId)) return;
+      const signal = this.larkActionSignal();
+      const authorized = () => !signal.aborted && this.canUseLarkActions(this.store.config(), reply.senderId);
+      void this.now.open(reply, {
+        workspaces: nowWorkspaces, read: readNowSnapshot, authorized, signal, publicUrl: config.publicUrl,
+        update: async (id, card) => {
+          const sender = await this.app.sender(config, signal);
+          if (authorized()) await sender.updateCard(id, card);
+        },
+        submit: (target, eventId, messageId, prompt) =>
+          this.submitCardReply(config, 'now:' + eventId, target, prompt, signal, messageId),
+      }, async (card) => {
+        const sender = await this.app.sender(config, signal);
+        if (!authorized()) throw new Error('Lark now authorization expired');
+        return sender.replyCard(reply.messageId, larkRequestId(destination, 'now:' + reply.messageId), card);
+      });
+      return;
+    }
     const referencedTargets = reply.parents.flatMap((id) => this.store.larkTarget(destination, id) ?? []);
     const target = referencedTargets.find((item) => item.chatId === reply.chatId);
     if (!target && referencedTargets.length) return;
@@ -989,6 +1017,6 @@ export class NotificationService {
     this.abort.abort();
     this.larkReads.reset();
     this.completions.close();
-    return Promise.allSettled([this.busy, this.testTask, this.replyScan, this.startScan, ...this.starts.values(), ...[...this.replies.values()].map(({ feedback }) => feedback)]).then(() => {});
+    return Promise.allSettled([this.now.close(), this.busy, this.testTask, this.replyScan, this.startScan, ...this.starts.values(), ...[...this.replies.values()].map(({ feedback }) => feedback)]).then(() => {});
   }
 }

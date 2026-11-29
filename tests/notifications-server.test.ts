@@ -91,6 +91,129 @@ async function central(
   };
 }
 
+test('Lark now updates the same private card and queues a follow-up for the selected workspace', async () => {
+  const a = fixture(), b = fixture();
+  a.config.pollMs = b.config.pollMs = 40;
+  a.state.prepare('UPDATE threads SET title=? WHERE id=?').run('Alpha running', ids.modern);
+  b.state.prepare('UPDATE threads SET title=? WHERE id=?').run('Beta running', ids.modern);
+  const desks = [new FixtureDesktop(a), new FixtureDesktop(b)];
+  const clients: MonitorClient[] = [];
+  type Element = {
+    text?: { content: string }; name?: string; behaviors?: { value: object }[]; elements?: Element[];
+  };
+  type Card = { header: { title: { content: string } }; body: { elements: Element[] } };
+  let receive!: Parameters<LarkReplyListener>[1], action!: Parameters<LarkReplyListener>[2];
+  let current!: Card;
+  let opened = 0, patches = 0;
+  const server = await central(a, async (url, init) => {
+    const { pathname } = new URL(String(url));
+    if (pathname.includes('/auth/')) return Response.json({ code: 0, tenant_access_token: 'test', expire: 7200 });
+    if (pathname === '/open-apis/im/v1/messages/om_now/reply') {
+      const { content } = JSON.parse(String(init?.body));
+      current = JSON.parse(content);
+      opened++;
+      return Response.json({ code: 0, data: { message_id: 'om_live_card' } });
+    }
+    if (pathname === '/open-apis/im/v1/messages/om_live_card' && init?.method === 'PATCH') {
+      const { content } = JSON.parse(String(init.body));
+      current = JSON.parse(content);
+      patches++;
+      return Response.json({ code: 0 });
+    }
+    if (pathname.endsWith('/messages') || pathname.endsWith('/om_live_card/reply'))
+      return Response.json({ code: 0, data: { message_id: 'om_other_response' } });
+    throw new Error('Unexpected Lark request: ' + pathname);
+  }, 0, (_config, onMessage, onAction) => {
+    receive = onMessage;
+    action = onAction;
+    return { close() {}, getConnectionStatus: () => ({ state: 'connected', reconnectAttempts: 0 }) };
+  });
+  const click = (button: object, options: { chat?: string; user?: string; id?: string } = {}) =>
+    action({
+      app_id: settings.appId, event_id: options.id ?? randomUUID(),
+      operator: { open_id: options.user ?? 'ou_test' },
+      context: { open_chat_id: options.chat ?? 'oc_private', open_message_id: 'om_live_card' },
+      action: { tag: 'button', ...button },
+    });
+  const select = (label: string) => ({
+    value: current.body.elements.find(({ text }) => text?.content === label)!.behaviors![0].value,
+  });
+  const content = () => JSON.stringify(current);
+  const event = (id: string, text: string, user = 'ou_test', chatType = 'p2p') => ({
+    app_id: settings.appId,
+    sender: { sender_type: 'user', sender_id: { open_id: user } },
+    message: { message_id: id, chat_id: 'oc_private', chat_type: chatType,
+      message_type: 'text', content: JSON.stringify({ text }) },
+  });
+  try {
+    const admin = await server.service.auth.setup('owner', 'central-notification-password');
+    for (const [index, f] of [a, b].entries()) {
+      const { workspace, key } = server.service.gateway.store.create(index ? 'Beta' : 'Alpha');
+      clients.push(await MonitorClient.start({
+        config: f.config, serverUrl: server.base, workspaceId: workspace.id, key,
+        services: { control: desks[index] },
+      }));
+    }
+    server.service.gateway.store.create('Offline');
+    await until(() => clients.every((client) => client.connected));
+    await server.service.notifications.configure({ ...settings, completionMode: 'watched',
+      replyOpenIds: ['ou_test', 'ou_other'] }, () => true, admin.id);
+    await receive(event('om_unauthorized', 'now', 'ou_stranger'));
+    await receive(event('om_group', 'now', 'ou_test', 'group'));
+    await Promise.all([receive(event('om_now', '  now  ')), receive(event('om_now', 'now'))]);
+    await until(() => opened === 1);
+    assert.equal(current.header.title.content, '运行中的会话');
+    assert.match(content(), /Alpha running/);
+    assert.match(content(), /Beta running/);
+    assert.match(content(), /Offline（离线）/);
+    assert.doesNotMatch(content(), /内部子代理任务|已归档的历史会话/);
+    const rows = current.body.elements;
+    const beta = rows.findIndex(({ text }) => text?.content.startsWith('Beta running'));
+    const alpha = rows.findIndex(({ text }) => text?.content.startsWith('Alpha running'));
+    const detail = { value: rows[beta + 1].behaviors![0].value };
+    assert.equal(await click(detail, { chat: 'oc_other' }), undefined);
+    assert.equal((await click(detail, { user: 'ou_other' }))?.toast?.type, 'error');
+    await click({ value: rows[alpha + 1].behaviors![0].value });
+    await click(detail);
+    await until(() => current.header.title.content === 'Beta running');
+    assert.match(content(), /终端命令/);
+    assert.doesNotMatch(content(), /All tests passed|检查权限边界|npm test/);
+    const patchCount = patches;
+    b.hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?)')
+      .run(ids.modern, 'now-live', 50, Date.now(), JSON.stringify({
+        type: 'agentMessage', phase: 'commentary', text: '最新动态来自 Beta',
+      }));
+    await until(() => content().includes('最新动态来自 Beta'));
+    assert.ok(patches > patchCount);
+    await click(select('追加消息'));
+    await until(() => content().includes('输入要追加的消息'));
+    const form = current.body.elements.find(({ elements }) => elements?.length)?.elements;
+    assert.ok(form);
+    const submit = { name: form[1].name, form_value: { [form[0].name!]: '发到 Beta 的后续消息' } };
+    const id = randomUUID();
+    const receipts = await Promise.all([click(submit, { id }), click(submit, { id })]);
+    assert.ok(receipts.some((response) => response?.toast?.content === '已加入 Monitor 消息队列。'));
+    assert.deepEqual(desks.map(({ creates, sends }) => [creates, sends]), [[0, 0], [0, 0]]);
+    b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=?")
+      .run(Math.floor(Date.now() / 1000), ids.modern);
+    await until(() => desks[1].sends === 1);
+    await until(() => content().includes('测试回复：发到 Beta 的后续消息') && content().includes('已完成'));
+    assert.equal(desks[0].sends, 0);
+    await click(select('返回列表'));
+    await until(() => current.header.title.content === '运行中的会话');
+    assert.equal(opened, 1);
+    assert.match(content(), /Alpha running/);
+    assert.doesNotMatch(content(), /Beta running/);
+  } finally {
+    await Promise.all(clients.map((client) => client.close()));
+    await server.close();
+    for (const f of [a, b]) {
+      f.close();
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
 test('Lark starts sessions by name, default, or alias and continues from the startup card', async () => {
   const a = fixture(), b = fixture();
   a.config.pollMs = b.config.pollMs = 50;

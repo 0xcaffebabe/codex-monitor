@@ -22,6 +22,8 @@ import { SessionFilePreviews } from './file-preview.js';
 import { installFilePreviewRoutes } from './http/file-preview-routes.js';
 import { NotificationAttachments } from './notifications/attachments.js';
 import { readHelpSnapshot } from './notifications/help-snapshot.js';
+import { readNowSnapshot } from './notifications/now-snapshot.js';
+import type { LarkNowRead } from '../src/types.js';
 
 export type WorkspaceServices = {
   control?: DesktopControl;
@@ -99,6 +101,7 @@ export function installWorkspaceRuntime(
     terminals,
     notificationAttachments,
     larkHelpSnapshot: (details: boolean) => readHelpSnapshot(source, desktop.approvals, details),
+    larkNowSnapshot: (request: LarkNowRead) => readNowSnapshot(source, request),
     sendLarkReply: control.sendLarkReply,
     larkReplyStatus: control.larkReplyStatus,
     startLarkSession: control.startLarkSession,

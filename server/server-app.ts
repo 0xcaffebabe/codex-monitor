@@ -26,6 +26,8 @@ export function createMonitorServer(
   notifications.workspacesNamed = (name) => gateway.store.list().filter((workspace) => workspace.name === name);
   notifications.helpWorkspaces = () => gateway.larkHelpWorkspaces();
   notifications.readHelpSnapshot = (id, details, signal) => gateway.larkHelpSnapshot(id, details, signal);
+  notifications.nowWorkspaces = () => gateway.larkNowWorkspaces();
+  notifications.readNowSnapshot = (id, request, signal) => gateway.larkNowSnapshot(id, request, signal);
   notifications.readReplyStatus = (workspaceId, userId, requestId, signal) =>
     gateway.larkReplyStatus(workspaceId, userId, requestId, signal);
   notifications.startReplies((input, signal) => gateway.submitLarkReply(input, signal));

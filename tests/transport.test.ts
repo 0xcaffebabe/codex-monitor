@@ -5,6 +5,7 @@ import {
   SecureChannel,
   PROTOCOL_VERSION,
   connectionProof,
+  frameSchema,
   workspacePath,
   type Frame,
 } from '../server/transport/protocol.js';
@@ -13,6 +14,26 @@ import { AuthStore } from '../server/auth.js';
 import { mkdtempSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+
+test('Lark now frames allow only bounded, projected session reads', () => {
+  const id = randomUUID();
+  const request = (operation: object) =>
+    frameSchema.safeParse({ type: 'lark-now-read', id, request: operation }).success;
+  assert.ok(request({ kind: 'detail', sessionId: id }));
+  assert.ok(request({ kind: 'list', offset: 0 }));
+  assert.equal(request({ kind: 'detail', sessionId: '../../private.jsonl' }), false);
+  assert.equal(request({ kind: 'detail', sessionId: id, path: '/api/sessions' }), false);
+  assert.equal(request({ kind: 'list', offset: 0, limit: 500 }), false);
+  assert.equal(request({ kind: 'list', offset: -1 }), false);
+  const session = { id, title: '会话', project: '项目', updatedAt: 1, status: 'running' };
+  const result = (value: object) =>
+    frameSchema.safeParse({ type: 'lark-now-result', id, result: value }).success;
+  assert.ok(result({ kind: 'detail', session, activity: [{ kind: 'assistant', timestamp: 1, text: '进行中' }] }));
+  assert.equal(result({ kind: 'detail', session, activity: [{ kind: 'reasoning', timestamp: 1, text: 'private' }] }), false);
+  assert.equal(result({ kind: 'detail', session, activity: [{ kind: 'tool', timestamp: 1, text: 'tool', output: 'raw' }] }), false);
+  assert.equal(result({ kind: 'detail', session: { ...session, cwd: '/private' }, activity: [] }), false);
+  assert.equal(result({ kind: 'list', sessions: Array(7).fill(session), total: 7 }), false);
+});
 
 test('fixed AES-256-GCM keys encrypt both directions and reject tampering, replay and cross-connection frames', () => {
   const key = randomBytes(32).toString('base64url'),

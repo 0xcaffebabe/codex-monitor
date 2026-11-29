@@ -26,6 +26,7 @@ import type { NotificationAttachmentRef, NotificationAttachmentResult } from '..
 import { LarkDeliveryError } from '../notifications/lark.js';
 import type { LarkReplyResult, LarkReplySubmission, LarkStartResult, LarkStartSubmission } from '../notifications/lark-replies.js';
 import type { HelpSnapshot } from '../notifications/help-snapshot.js';
+import type { LarkNowRead, LarkNowResult } from '../../src/types.js';
 import {
   CLIENT_UPDATE_TIMEOUT_MS,
   clientUpdateInProgress,
@@ -63,6 +64,8 @@ type Peer = {
   notificationNamedStarts: boolean;
   larkHelp: boolean;
   helpReads: Map<string, (snapshot?: HelpSnapshot) => void>;
+  larkNow: boolean;
+  nowReads: Map<string, (result?: LarkNowResult) => void>;
   replies: Map<string, PendingLarkReply>;
   privacyWork: boolean;
   clientUpdate: boolean;
@@ -243,6 +246,8 @@ export class WorkspaceGateway {
       notificationNamedStarts: false,
       larkHelp: false,
       helpReads: new Map(),
+      larkNow: false,
+      nowReads: new Map(),
       replies: new Map(),
       privacyWork: false,
       clientUpdate: false,
@@ -284,6 +289,7 @@ export class WorkspaceGateway {
           peer.notificationStarts = !!frame.capabilities?.notificationStarts;
           peer.notificationNamedStarts = !!frame.capabilities?.notificationNamedStarts;
           peer.larkHelp = !!frame.capabilities?.larkHelp;
+          peer.larkNow = !!frame.capabilities?.larkNow;
           peer.privacyWork = frame.platform === 'win32' && !!frame.capabilities?.privacyWork;
           peer.clientUpdate = id !== 'local' && !!frame.capabilities?.clientUpdate;
           clearTimeout(handshake);
@@ -320,6 +326,7 @@ export class WorkspaceGateway {
       peer.grants.clear();
       for (const reply of peer.replies.values()) reply.finish();
       for (const finish of peer.helpReads.values()) finish();
+      for (const finish of peer.nowReads.values()) finish();
       for (const policy of peer.notificationPolicies.values()) policy.done();
     });
     startServerChannel(socket, key, proof);
@@ -339,6 +346,10 @@ export class WorkspaceGateway {
     }
     if (frame.type === 'lark-help-result') {
       peer.helpReads.get(frame.id)?.(frame.snapshot);
+      return;
+    }
+    if (frame.type === 'lark-now-result') {
+      peer.nowReads.get(frame.id)?.(frame.result);
       return;
     }
     if (frame.type === 'body-ack' || frame.type === 'error') {
@@ -467,6 +478,33 @@ export class WorkspaceGateway {
       signal.addEventListener('abort', abort, { once: true });
       peer.helpReads.set(id, finish);
       void sendFrame(peer.socket, { type: 'lark-help-read', id, details }).catch(abort);
+    });
+  }
+  larkNowWorkspaces() {
+    return this.store.list().map(({ id, name }) => {
+      const peer = this.peers.get(id);
+      return { id, name, online: !!peer?.ready, readable: !!peer?.ready && peer.larkNow };
+    });
+  }
+  larkNowSnapshot(workspaceId: string, request: LarkNowRead, signal: AbortSignal) {
+    const peer = this.peers.get(workspaceId);
+    if (this.closed || signal.aborted || !peer?.ready || !peer.larkNow || peer.nowReads.size >= 2)
+      return Promise.resolve(undefined);
+    const id = randomUUID();
+    return new Promise<LarkNowResult | undefined>((resolve) => {
+      const finish = (result?: LarkNowResult) => {
+        if (!peer.nowReads.delete(id)) return;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+        resolve(result?.kind === request.kind || (request.kind === 'detail' && result?.kind === 'missing')
+          ? result : undefined);
+      };
+      const abort = () => finish();
+      const timer = setTimeout(abort, 2500);
+      timer.unref();
+      signal.addEventListener('abort', abort, { once: true });
+      peer.nowReads.set(id, finish);
+      void sendFrame(peer.socket, { type: 'lark-now-read', id, request }).catch(abort);
     });
   }
   async submitLarkReply(input: LarkReplySubmission, signal: AbortSignal): Promise<LarkReplyResult> {

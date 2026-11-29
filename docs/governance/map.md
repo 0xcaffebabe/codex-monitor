@@ -65,6 +65,7 @@ flowchart TD
 | 通知事件与待答问题 | Client report-store | Server 确认后清理，重启/重连可重传 |
 | 通知策略/投递/去重 | Server notification store | 持久去重，有限重试，不确定回执不能当成未发送 |
 | Lark卡片已读跟踪 | Server LarkReadTracker / 内存Map | 按消息 ID 和收件人匹配，支持发送响应前到达的回执；配置变更使旧关联失效 |
+| Lark `now` 会话卡片 | Server LarkNow / 内存 Map，Client 会话读取器 | 卡片绑定私聊发起人，切换取消过期读取，写入按卡片串行。会话和消息队列事实沿用 Client |
 | 网页完成通知 | Server CompletionNotifications / 内存列表和 SQLite 去重 | 上报提交后发布，关闭广播给所有连接。SSE 重连返回当前快照 |
 | 认证 token | 浏览器 localStorage 或 sessionStorage / api | remember 决定位置；logout 清理两处并广播 |
 | 草稿、请求 ID、附件引用 | control hooks / sessionStorage | 按账号/工作空间/会话隔离；成功后清理，失败保留 |
