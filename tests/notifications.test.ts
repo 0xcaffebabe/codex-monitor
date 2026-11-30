@@ -7,10 +7,11 @@ import { appendFileSync, rmSync } from 'node:fs';
 import path from 'node:path';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import { createApp } from '../server/app.js';
-import { notificationMessage } from '../server/notifications/messages.js';
+import { completionCardTitle, notificationMessage } from '../server/notifications/messages.js';
 import {
   LarkDeliveryError,
   larkCard,
+  larkCardFromMarkdown,
   larkRequest,
   type LarkTransport,
 } from '../server/notifications/lark.js';
@@ -191,6 +192,27 @@ test('card capacity accounts for captions after converting Markdown images', () 
   assert.ok(content.endsWith('…（回复过长，部分内容已省略）'));
 });
 
+test('completion title keeps room for both project and session in a single line', () => {
+  const event = {
+    kind: 'session.completed' as const,
+    sessionId: '019ab123-4567-7890-abcd-987654321000',
+    turnId: 'title-turn',
+    occurredAt: 0,
+    summary: '',
+    project: `  ${'项目'.repeat(15)}  `,
+    title: `  检查\n${'👩‍💻'.repeat(12)}  `,
+  };
+  const title = completionCardTitle(event);
+  assert.equal(title, `${'项目'.repeat(10)}项… · 检查 ${'👩‍💻'.repeat(10)}… · 已结束`);
+  for (const missingTitle of ['\n', '未命名会话']) {
+    assert.equal(completionCardTitle({ ...event, project: '', title: missingTitle }), '未指定项目 · 未命名会话 (54321000) · 已结束');
+  }
+  const card = larkCardFromMarkdown({ markdown: '回复', title }, 'read-only');
+  assert.equal(card.header?.title.content, title);
+  assert.deepEqual(card.config, { summary: { content: title } });
+  assert.deepEqual(card.body.elements, [{ tag: 'markdown', content: '回复' }]);
+});
+
 test('notification APIs enforce admin access, validation, secret masking, test result and throttling', async () => {
   let requests = 0;
   const h = await harness(async () => {
@@ -293,10 +315,12 @@ test('background completion outbox delivers fast turns over real HTTP without SS
     assert.equal(received.length, 2);
     assert.equal(received[0].msg_type, 'interactive');
     assert.equal(received[0].card.schema, '2.0');
+    const title = 'codex-monitor · 开发 codex-monitor 实时监控 · 已结束';
     assert.deepEqual(received[0].card.header, {
-      title: { tag: 'plain_text', content: 'Codex 本轮已结束' },
+      title: { tag: 'plain_text', content: title },
       template: 'green',
     });
+    assert.equal(received[0].card.config.summary.content, title);
     const [{ content }] = received[0].card.body.elements;
     assert.deepEqual(received[0].card.body.elements.map(({ tag }: { tag: string }) => tag), ['markdown', 'form', 'column_set']);
     assert.match(content, /^\*\*工作空间\*\* .+\n\*\*会话\*\* .+\n\*\*项目\*\* .+\n\*\*完成时间\*\* .+/);

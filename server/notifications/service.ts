@@ -10,7 +10,7 @@ import {
   type StoredLarkCard,
 } from './store.js';
 import { notificationKey, type NotificationEvent, type NotificationPolicy, type NotificationReport } from './events.js';
-import { notificationMessage } from './messages.js';
+import { completionCardTitle, notificationMessage } from './messages.js';
 import { CompletionNotifications } from './completions.js';
 import { LarkApp, LarkReplyAttachmentsTooLarge, LarkReplyDocumentError, type LarkUploadedAttachment } from './lark-app.js';
 import {
@@ -273,7 +273,7 @@ export class NotificationService {
         userId: config.replyAdminId,
         cardMessageId: messageId,
         cardUpdateToken: accepted && completionCard?.updateToken &&
-          this.store.larkCardMarkdown(destination, messageId) === undefined ? completionCard.updateToken : undefined,
+          this.store.larkCardContent(destination, messageId) === undefined ? completionCard.updateToken : undefined,
         cardReplyText: accepted && completionCard ? completionCard.replyText ?? prompt : undefined,
       });
       void this.poll();
@@ -723,7 +723,9 @@ export class NotificationService {
       sessionId: event.sessionId,
       title: event.title,
       message: notificationMessage(event, workspace, config.publicUrl),
-      ...(event.kind === 'session.completed' ? { turnId: event.turnId, occurredAt: event.occurredAt } : {}),
+      ...(event.kind === 'session.completed' ? {
+        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event),
+      } : {}),
     }, config.revision);
   }
   forgetWorkspace(workspaceId: string) {
@@ -811,7 +813,7 @@ export class NotificationService {
             const chatId = this.store.larkTarget(destination, cardMessageId, true)?.chatId;
             if (chatId)
               await sender.completeCardReply(cardMessageId, chatId, { status: receipt, text: cardReplyText },
-                this.store.larkCardMarkdown(destination, cardMessageId), cardUpdateToken ?? undefined);
+                this.store.larkCardContent(destination, cardMessageId), cardUpdateToken ?? undefined);
           }
         } catch (error) {
           if (!(error instanceof LarkDeliveryError) || error.retryable) throw error;
@@ -953,7 +955,9 @@ export class NotificationService {
     const completed = delivery.kind === 'session.completed';
     const completionActions = completed && larkRepliesEnabled(config);
     const completion = completionActions ? 'interactive' : completed ? 'read-only' : undefined;
-    const sendCard = () => sender.card(openId, uuid, prepared.markdown, completion);
+    const sendCard = () => sender.card(openId, uuid, {
+      markdown: prepared.markdown, title: delivery.larkTitle ?? undefined,
+    }, completion);
     const { messageId, chatId } = completed && delivery.eventKey
       ? await this.larkReads.track(delivery.id, delivery.eventKey, openId, sendCard)
       : await sendCard();

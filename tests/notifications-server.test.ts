@@ -964,6 +964,8 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
 
     const card = JSON.parse(completionCards.get('om_card_2')!);
     assert.equal(card.header.template, 'green');
+    assert.equal(card.header.title.content, 'project · 开发 codex-monitor 实时监控 · 已结束');
+    assert.equal(card.config.summary.content, card.header.title.content);
     assert.equal(card.config.update_multi, true);
     const shortcuts = [commitCodeShortcut, commitAndPushCodeShortcut];
     assert.deepEqual(card.body.elements.map(({ tag }: { tag: string }) => tag), ['markdown', 'form', 'column_set']);
@@ -1064,7 +1066,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(cardPatchAttempts, 4);
     const updatedCard = JSON.parse(updatedCards.get('om_card_2')!);
     assert.deepEqual(updatedCard.header, card.header);
-    assert.equal(updatedCard.config.update_multi, true);
+    assert.deepEqual(updatedCard.config, card.config);
     const [original, sentReply, clearedForm, preservedShortcuts] = updatedCard.body.elements;
     assert.deepEqual(original, card.body.elements[0]);
     assert.match(original.content, /original response\n\n!\[截图\]\(img_reply\)\n\n结论/);
@@ -1087,7 +1089,10 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     }))?.toast.type, 'success');
     await waitForCardReply('om_legacy', '从旧卡片继续');
     const legacyCard = JSON.parse(updatedCards.get('om_legacy')!);
-    assert.deepEqual(legacyCard.header, card.header);
+    assert.deepEqual(legacyCard.header, {
+      title: { tag: 'plain_text', content: 'Codex 本轮已结束' },
+      template: 'green',
+    });
     const legacyElements = legacyCard.body.elements;
     assert.equal(legacyElements[0].content, '原卡片回复 **保留格式**');
     assert.equal(legacyElements[1].columns[0].elements[1].text.content, '从旧卡片继续');

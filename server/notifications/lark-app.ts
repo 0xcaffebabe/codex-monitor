@@ -1,6 +1,6 @@
 import path from 'node:path';
 import { z } from 'zod';
-import { LarkDeliveryError, larkCard, larkCardFromMarkdown, larkRequest, type LarkCardReply, type LarkCompletionStyle, type LarkTransport } from './lark.js';
+import { LarkDeliveryError, larkCard, larkCardFromMarkdown, larkRequest, type LarkCardContent, type LarkCardReply, type LarkCompletionStyle, type LarkTransport } from './lark.js';
 import type { NotificationConfig } from './store.js';
 import type { NotificationAttachment } from './attachments.js';
 import { imageMime } from '../media.js';
@@ -18,8 +18,9 @@ const cardMessage = z.array(z.object({
   msg_type: z.literal('interactive'),
   body: z.object({ content: z.string().max(64 * 1024) }),
 })).nonempty();
-const cardMarkdown = z.object({
+const originalCard = z.object({
   schema: z.literal('2.0'),
+  header: z.object({ title: z.object({ tag: z.literal('plain_text'), content: z.string() }) }).optional().catch(undefined),
   body: z.object({ elements: z.tuple([
     z.object({ tag: z.literal('markdown'), content: z.string() }),
   ]).rest(z.unknown()) }),
@@ -216,18 +217,18 @@ export class LarkApp {
           { content: JSON.stringify(card) }, signal, '更新会话卡片', value, 'PATCH'),
       message: async (id: string) =>
         (await this.request(origin, `im/v1/messages/${encodeURIComponent(id)}`, undefined, signal, '读取引用消息', value))?.data,
-      card: async (openId: string, uuid: string, markdown: string, completion?: LarkCompletionStyle) => {
-        const result = await send(openId, uuid, 'interactive', larkCardFromMarkdown(markdown, completion));
+      card: async (openId: string, uuid: string, content: LarkCardContent, completion?: LarkCompletionStyle) => {
+        const result = await send(openId, uuid, 'interactive', larkCardFromMarkdown(content, completion));
         const messageId = result?.data?.message_id;
         return {
           messageId: typeof messageId === 'string' && /^om_[\w-]{1,125}$/.test(messageId) ? messageId : undefined,
           chatId: larkChatId.safeParse(result?.data?.chat_id).data,
         };
       },
-      completeCardReply: async (messageId: string, chatId: string, reply: LarkCardReply, markdown?: string, updateToken?: string) => {
+      completeCardReply: async (messageId: string, chatId: string, reply: LarkCardReply, content?: LarkCardContent, updateToken?: string) => {
         const endpoint = `im/v1/messages/${encodeURIComponent(messageId)}`;
         let card;
-        if (markdown === undefined) {
+        if (content === undefined) {
           const result = await this.request(origin, `${endpoint}?card_msg_content_type=user_card_content`,
             undefined, signal, '读取原通知卡片', value);
           const message = cardMessage.safeParse(result?.data?.items).data?.[0];
@@ -239,16 +240,18 @@ export class LarkApp {
           } catch {
             throw new LarkDeliveryError('飞书/Lark 返回了无效的原通知卡片');
           }
-          const original = cardMarkdown.safeParse(raw).data;
+          const original = originalCard.safeParse(raw).data;
           if (!original) throw new LarkDeliveryError('飞书/Lark 返回了无效的原通知卡片');
-          card = larkCardFromMarkdown(original.body.elements[0].content, 'interactive', reply);
+          card = larkCardFromMarkdown({
+            markdown: original.body.elements[0].content, title: original.header?.title.content,
+          }, 'interactive', reply);
           if (updateToken) {
             await this.request(origin, 'interactive/v1/card/update', { token: updateToken, card },
               signal, '更新通知卡片', value);
             return;
           }
         } else {
-          card = larkCardFromMarkdown(markdown, 'interactive', reply);
+          card = larkCardFromMarkdown(content, 'interactive', reply);
         }
         await this.request(origin, endpoint, { content: JSON.stringify(card) }, signal, '更新通知卡片', value, 'PATCH');
       },

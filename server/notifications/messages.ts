@@ -1,4 +1,26 @@
-import type { NotificationEvent } from './events.js';
+import type { CompletionEvent, NotificationEvent } from './events.js';
+
+const titleSegments = new Intl.Segmenter();
+
+function compactLabel(value: string, limit: number) {
+  const text = value.replace(/\s+/g, ' ').trim();
+  if (text.length <= limit) return text;
+  let end = 0;
+  for (const { index, segment } of titleSegments.segment(text)) {
+    if (index + segment.length >= limit) break;
+    end = index + segment.length;
+  }
+  return `${text.slice(0, end).trimEnd()}…`;
+}
+
+export function completionCardTitle({ project, title, sessionId }: CompletionEvent) {
+  const projectLabel = compactLabel(project, 22) || '未指定项目';
+  const sessionTitle = compactLabel(title, 54);
+  const sessionLabel = !sessionTitle || sessionTitle === '未命名会话'
+    ? `未命名会话 (${sessionId.slice(-8)})`
+    : sessionTitle;
+  return `${projectLabel} · ${sessionLabel} · 已结束`;
+}
 
 function metadata(label: string, value: string) {
   const text = value.replace(/\s+/g, ' ').trim().replace(/[\\`*_[\]<>~!&]/g, '\\$&');

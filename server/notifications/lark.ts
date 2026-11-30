@@ -27,14 +27,12 @@ export const larkReplyForm = {
 
 export type LarkCardReply = { status: string; text?: string };
 export type LarkCompletionStyle = 'read-only' | 'interactive';
+export type LarkCardContent = { markdown: string; title?: string };
 const completionTitle = 'Codex 本轮已结束';
 const legacyCompletionHeading = `✅ ${completionTitle}\n`;
 
-export function larkCard(
-  text: string,
-  { completion, reply }: { completion?: LarkCompletionStyle; reply?: LarkCardReply } = {},
-) {
-  return larkCardFromMarkdown(larkCardMarkdown(text), completion, reply);
+export function larkCard(text: string) {
+  return larkCardFromMarkdown({ markdown: larkCardMarkdown(text) });
 }
 
 export function larkCardMarkdown(text: string, images?: ReadonlyMap<string, string>) {
@@ -55,15 +53,19 @@ export function larkCardImageKeys(markdown: string) {
   return keys;
 }
 
-export function larkCardFromMarkdown(content: string, completion?: LarkCompletionStyle, reply?: LarkCardReply) {
+export function larkCardFromMarkdown({ markdown, title }: LarkCardContent, completion?: LarkCompletionStyle, reply?: LarkCardReply) {
   // Queued deliveries and previously sent cards may still carry the title in the body.
-  if (completion && content.startsWith(legacyCompletionHeading))
-    content = content.slice(legacyCompletionHeading.length);
+  const content = completion && markdown.startsWith(legacyCompletionHeading)
+    ? markdown.slice(legacyCompletionHeading.length)
+    : markdown;
   const completionActions = completion === 'interactive';
   return {
     schema: '2.0',
-    ...(completionActions && { config: { update_multi: true } }),
-    ...(completion && { header: { title: { tag: 'plain_text', content: completionTitle }, template: 'green' } }),
+    ...((completionActions || title) && { config: {
+      ...(completionActions && { update_multi: true }),
+      ...(title && { summary: { content: title } }),
+    } }),
+    ...(completion && { header: { title: { tag: 'plain_text', content: title || completionTitle }, template: 'green' } }),
     body: {
       elements: [
         { tag: 'markdown', content },
