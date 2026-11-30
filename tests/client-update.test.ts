@@ -69,7 +69,7 @@ test(
       await git(upstream, 'config', 'user.email', 'update@example.test');
       writeFileSync(
         path.join(upstream, '.gitignore'),
-        'dist/\nnode_modules/\n.monitor-update-*\nreplacement.mjs\n.env\n',
+        'dist/\n/node_modules\n.monitor-update-*\nreplacement.mjs\n.env\n',
       );
       writeFileSync(
         path.join(upstream, 'package.json'),
