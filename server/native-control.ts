@@ -5,6 +5,7 @@ import { DesktopBridge, type DesktopControl } from './desktop.js';
 import type { Project } from '../src/control-types.js';
 import { ControlError } from './control-error.js';
 import { createKeyedExecutor } from './keyed-executor.js';
+import { logger } from './logger.js';
 import {
   NativeRpc,
   requestOwnedThread,
@@ -570,7 +571,7 @@ export class NativeDesktopControl implements DesktopControl {
       await this.native.request('thread/name/set', { threadId, name });
     } catch (error) {
       if (!this.closed && !job.signal.aborted)
-        console.warn(
+        logger.warn(
           '自动生成会话标题失败：',
           threadId,
           error instanceof Error ? error.message : error,

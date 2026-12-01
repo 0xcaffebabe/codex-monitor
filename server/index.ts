@@ -13,12 +13,13 @@ import { buildDependencies } from './build-info.js';
 import { ClientUpdateChannel } from './client/update-channel.js';
 import { superviseClient } from './client/update-supervisor.js';
 import { serverMaintenance } from './maintenance/routes.js';
+import { logger } from './logger.js';
 
 const startup = (() => {
   try {
     return startupFromArgs(process.argv.slice(2));
   } catch (error) {
-    console.error(`Startup failed: ${(error as Error).message}`);
+    logger.error(`Startup failed: ${(error as Error).message}`);
     process.exit(1);
   }
 })();
@@ -61,10 +62,10 @@ async function run() {
       config,
       ...startup.client!,
       updates: supervised ? new ClientUpdateChannel() : undefined,
-      onStatus: (status, reason) => console.log(`Client ${status}${reason ? ': ' + reason : ''}`),
+      onStatus: (status, reason) => logger.log(`Client ${status}${reason ? ': ' + reason : ''}`),
     });
-    console.log(`Codex Monitor client: ${config.codexHome}`);
-    console.log(
+    logger.log(`Codex Monitor client: ${config.codexHome}`);
+    logger.log(
       `  Server: ${startup.client!.serverUrl}\n  Workspace: ${startup.client!.workspaceId}\n  Protocol: ${PROTOCOL_VERSION}\n  Data: ${config.dataDir}`,
     );
   } else {
@@ -82,14 +83,14 @@ async function run() {
       server!.listen(config.port, config.host, resolve);
     });
     const scheme = config.secure ? 'https' : 'http';
-    console.log(
+    logger.log(
       `\n  Codex Monitor (${config.mode || 'standalone'})\n  Local: ${scheme}://localhost:${config.port}\n  Protocol: ${PROTOCOL_VERSION}\n  Data: ${config.dataDir}`,
     );
     for (const x of Object.values(os.networkInterfaces()).flat())
       if (x?.family === 'IPv4' && !x.internal)
-        console.log(`  LAN: ${scheme}://${x.address}:${config.port}`);
+        logger.log(`  LAN: ${scheme}://${x.address}:${config.port}`);
     if (service.auth.setupKey)
-      console.log(
+      logger.log(
         `\n  First setup (private): ${scheme}://localhost:${config.port}/#setup=${service.auth.setupKey}\n`,
       );
     if (config.mode !== 'server') {
@@ -108,7 +109,7 @@ async function run() {
         key,
         services: { store: service.auth },
         onStatus: (status, reason) =>
-          console.log(`Local client ${status}${reason ? ': ' + reason : ''}`),
+          logger.log(`Local client ${status}${reason ? ': ' + reason : ''}`),
       });
     }
   }

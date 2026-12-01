@@ -9,6 +9,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { UpdateStatus } from '../../src/workspaces.js';
+import { logger } from '../logger.js';
 import { dependencyHash, prepareDependencyInstall } from './build.js';
 import { UPDATE_LOCK, writeUpdateStatus, type ServerUpdateJob } from './status.js';
 
@@ -40,7 +41,7 @@ async function command(
     windowsHide: true,
   }).catch((error: Error & { stdout?: string; stderr?: string }) => {
     // PM2 process listings can include application environment variables.
-    if (tool !== 'pm2') console.error(error.stdout ?? '', error.stderr ?? '');
+    if (tool !== 'pm2') logger.error(error.stdout ?? '', error.stderr ?? '');
     throw new Error(`${tool} ${args[0]} failed`);
   });
   if (tool !== 'pm2') {
@@ -200,7 +201,7 @@ async function update(job: ServerUpdateJob) {
     await waitForBuild(job.healthUrl, manifest.buildId);
     publish('succeeded');
   } catch (error) {
-    console.error('[server update]', error);
+    logger.error('[server update]', error);
     if (stopped) {
       try {
         if (restarted) await command('pm2', ['stop', appName]);
@@ -209,14 +210,14 @@ async function update(job: ServerUpdateJob) {
         await waitForBuild(job.healthUrl, job.buildId);
         failure += ' 已恢复上一版本。';
       } catch (rollbackError) {
-        console.error('[server update] Recovery failed. Backup directory:', stage, rollbackError);
+        logger.error('[server update] Recovery failed. Backup directory:', stage, rollbackError);
         stage = undefined;
         failure += ' 自动恢复失败，请查看服务端更新日志。';
       }
     }
     publish('failed', failure);
   } finally {
-    if (stage) await rm(stage, { recursive: true, force: true }).catch(console.error);
+    if (stage) await rm(stage, { recursive: true, force: true }).catch(logger.error);
     await rm(path.join(root, UPDATE_LOCK), { force: true });
   }
 }

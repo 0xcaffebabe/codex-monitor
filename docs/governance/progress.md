@@ -82,6 +82,11 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 自 `ed55f68` 起，Ubuntu CI 连续三次在 `npm test` 失败。测试 fixture 的 `node_modules/` 只匹配目录，Git 将符号链接列为未跟踪项，导致拉取失败后的 Git 状态断言失败。fixture 改用 `/node_modules`，匹配根目录下的依赖目录及其链接。
 - 在 Windows 隔离仓库用目录符号链接复现了旧规则的输出。修正后在线更新集成测试分别使用 junction 和目录符号链接通过。Ubuntu GitHub Actions 和浏览器套件尚未重跑。
 
+## G24 Server 和 Client 日志时间戳
+
+- 应用日志统一使用带毫秒和时区偏移的东八区时间。隔离测试覆盖 Client 启动失败、连接、断连和 Windows 后台日志文件。另用不同进程时区启动构建后的 Server，确认多行启动信息均显示东八区时间。
+- Windows `npm run check` 通过，313 项单元/接口测试通过、4 项按现有平台条件跳过，45 项浏览器测试通过。Linux 和 macOS 未运行。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

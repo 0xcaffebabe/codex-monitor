@@ -7,6 +7,7 @@ import type { AuthStore } from '../auth.js';
 import { buildDependencies, buildId } from '../build-info.js';
 import type { Config } from '../config.js';
 import { admin, fail } from '../http/access.js';
+import { logger } from '../logger.js';
 import {
   readUpdateStatus,
   UPDATE_LOCK,
@@ -83,7 +84,7 @@ export function serverMaintenance(config: Config, entry: string) {
               unlinkSync(lockPath);
             }
           }
-          console.error('[server update]', error);
+          logger.error('[server update]', error);
           return fail(res, 500, '无法启动服务端更新。');
         }
         auth.log('server-update', req.identity!.user.username, req.ip ?? '');

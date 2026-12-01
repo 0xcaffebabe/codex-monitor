@@ -4,6 +4,7 @@ import { existsSync } from 'node:fs';
 import { mkdtemp, open, rename, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { buildDependencies } from '../build-info.js';
+import { logger } from '../logger.js';
 import { dependencyHash, prepareDependencyInstall } from '../maintenance/build.js';
 import { UPDATE_LOCK } from '../maintenance/status.js';
 import type { UpdateStatus } from './update-channel.js';
@@ -205,13 +206,13 @@ export async function superviseClient(root: string, entry: string) {
       installed = nextDependencies;
       return { id, phase: 'succeeded' };
     } catch (error) {
-      console.error('[client update]', error);
+      logger.error('[client update]', error);
       if (rollback.length) {
         try {
           await stopWorker();
           for (const undo of rollback.reverse()) await undo();
         } catch (restoreError) {
-          console.error('[client update] Restore failed. Files retained in', stage, restoreError);
+          logger.error('[client update] Restore failed. Files retained in', stage, restoreError);
           stage = undefined;
           failure = '恢复上一版本失败，请查看客户端日志。';
         }
@@ -220,17 +221,17 @@ export async function superviseClient(root: string, entry: string) {
         try {
           await launch();
         } catch (launchError) {
-          console.error('[client update] Previous client failed to start:', launchError);
+          logger.error('[client update] Previous client failed to start:', launchError);
           await stopWorker();
           process.exitCode = 1;
         }
       }
       return { id, phase: 'failed', message: failure };
     } finally {
-      if (stage) await rm(stage, { recursive: true, force: true }).catch(console.error);
+      if (stage) await rm(stage, { recursive: true, force: true }).catch(logger.error);
       if (lock) {
-        await lock.close().catch(console.error);
-        await rm(lockPath, { force: true }).catch(console.error);
+        await lock.close().catch(logger.error);
+        await rm(lockPath, { force: true }).catch(logger.error);
       }
     }
   }
@@ -241,7 +242,7 @@ export async function superviseClient(root: string, entry: string) {
     void (async () => {
       await job;
       await stopWorker();
-    })().catch(console.error);
+    })().catch(logger.error);
   }
 
   process.on('SIGINT', stop);
@@ -250,7 +251,7 @@ export async function superviseClient(root: string, entry: string) {
     await launch();
   } catch (error) {
     if (!abort.signal.aborted) {
-      console.error(error);
+      logger.error(error);
       process.exitCode = 1;
     }
     await stopWorker();

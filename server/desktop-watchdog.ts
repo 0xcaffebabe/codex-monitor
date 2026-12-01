@@ -2,6 +2,7 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { readFile } from 'node:fs/promises';
+import { logger } from './logger.js';
 import { macDesktopBundle } from './macos-paths.js';
 
 const execute = promisify(execFile);
@@ -178,7 +179,7 @@ export class DesktopWatchdog {
           signal,
         ));
     this.now = dependencies.now ?? Date.now;
-    this.log = dependencies.log ?? console.log;
+    this.log = dependencies.log ?? logger.log;
     this.timer = setInterval(() => void this.check(), options.intervalMs);
     this.timer.unref();
     this.log(`[Codex desktop] 自动监测已启用，每 ${options.intervalMs / 1000} 秒检查一次。`);

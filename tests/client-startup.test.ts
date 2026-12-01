@@ -28,6 +28,14 @@ const cleanEnv = Object.fromEntries(
   ),
 );
 
+function assertLogTime(output: string, message: string) {
+  const line = output.split(/\r?\n/).find((line) => line.includes(message));
+  assert.ok(line, `Missing log entry: ${message}`);
+  const timestamp = line.match(/^\[(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}\+08:00)\] /);
+  assert.ok(timestamp, line);
+  assert.ok(Math.abs(Date.now() - Date.parse(timestamp[1])) < 60_000, line);
+}
+
 test(
   'built client entrypoint and Windows background launcher connect using command-line configuration',
   { timeout: 90000 },
@@ -131,7 +139,7 @@ test(
           env: cleanEnv,
         }),
         (error: Error & { stderr: string }) => {
-          assert.match(error.stderr, /Startup failed: Client requires --server-url/);
+          assertLogTime(error.stderr, 'Startup failed: Client requires --server-url');
           assert.doesNotMatch(error.stderr, /at startupFromArgs/);
           return true;
         },
@@ -165,6 +173,10 @@ test(
       assert.equal((await session.json()).session.id, ids.modern);
       assert.equal(existsSync(path.join(directData, 'monitor.sqlite')), true);
       assert.ok(!output.includes(registration.key), 'connection logs must not contain the key');
+      service.gateway.disconnect(registration.workspace.id);
+      await until(() => output.includes('Client disconnected: WebSocket 1006'));
+      assertLogTime(output, 'Client connected');
+      assertLogTime(output, 'Client disconnected: WebSocket 1006');
       const exited = once(child, 'exit');
       child.kill();
       await exited;
@@ -223,6 +235,9 @@ test(
         );
         assert.match(started.stdout, /client started/);
         await until(() => !!current()?.online);
+        const logFile = path.join(backgroundData, 'server.log');
+        await until(() => readFileSync(logFile, 'utf8').includes('Client connected'));
+        assertLogTime(readFileSync(logFile, 'utf8'), 'Client connected');
         const stateFile = path.join(backgroundData, 'server-process.json');
         const state = JSON.parse(readFileSync(stateFile, 'utf8'));
         assert.ok(state.settingsHash);

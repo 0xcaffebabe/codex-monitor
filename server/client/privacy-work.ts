@@ -1,6 +1,7 @@
 import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import { logger } from '../logger.js';
 
 const execute = promisify(execFile);
 const intervalMs = 60_000;
@@ -53,7 +54,7 @@ export class PrivacyWork {
       await this.turnOffDisplay(active.signal);
     } catch (error) {
       if (!active.signal.aborted) {
-        console.warn('隐私工作熄屏失败', error instanceof Error ? error.message : error);
+        logger.warn('隐私工作熄屏失败', error instanceof Error ? error.message : error);
       }
     } finally {
       if (this.active === active) this.active = undefined;

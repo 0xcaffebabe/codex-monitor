@@ -28,6 +28,8 @@ flowchart LR
 
 Windows：双击 `start.cmd` 或运行 `powershell -NoProfile -ExecutionPolicy Bypass -File .\start.ps1 -Build`。停止使用 `stop.cmd`。Client 模式不会打开浏览器，进程记录与日志放在 client 数据目录（默认 `.monitor-client/server.log`、`.monitor-client/server-error.log`）；Server / 一体模式仍放在 `.monitor`。Linux/macOS 可使用相同的 npm 命令行参数，或设置环境变量后运行 `npm start`。
 
+Server 和 Client 的应用日志统一使用带毫秒的东八区时间戳，格式为 `[2026-12-01T15:04:05.123+08:00]`。
+
 ### Client 命令行启动
 
 从 Server 的“管理工作空间 → 添加”取得工作空间 ID 和 AES 密钥后，在 client 机器直接执行：
