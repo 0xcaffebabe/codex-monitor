@@ -121,6 +121,51 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await expect(page.getByRole('heading', { name: remoteTitle, exact: true })).toBeVisible();
 });
 
+test('the overview opens session information and usage for the selected pane', async ({
+  signedIn: { browserPage: page },
+  monitor,
+}) => {
+  const remoteName = '远程会话信息工作空间';
+  const remoteTitle = '远程会话信息测试';
+  const remote = await monitor.addWorkspace(remoteName, remoteTitle);
+  await page.goto('/overview?workspace=local&view=all');
+  const overviewUrl = page.url();
+  const overview = page.getByRole('dialog', { name: '任务全览' });
+  const remotePane = overview.getByRole('region', { name: `${remoteName} · ${remoteTitle}` });
+  const remoteTrigger = remotePane.getByRole('button', { name: '会话信息' });
+  const info = page.getByRole('dialog', { name: '会话信息' });
+  const usage = info.getByRole('button', { name: /会话用量/ });
+
+  await remotePane.getByRole('button', { name: '放大此会话' }).click();
+  const usageResponse = page.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname.endsWith('/usage') && url.searchParams.get('session') === ids.modern;
+  });
+  await remoteTrigger.click();
+  expect(new URL((await usageResponse).url()).pathname).toBe(`/api/workspaces/${remote.id}/usage`);
+  await expect(info.locator('.detail-full-title')).toHaveText(remoteTitle);
+  await expect(info.getByText(remoteName, { exact: true })).toBeVisible();
+  await expect(info.getByText(ids.modern, { exact: true })).toBeVisible();
+  await expect(info.getByText('上下文压缩', { exact: true })).toBeVisible();
+  await expect(usage).toContainText('tokens');
+  await usage.click();
+  await expect(info.getByText('模型请求')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(info).toBeHidden();
+  await expect(remoteTrigger).toBeFocused();
+  await expect(page).toHaveURL(overviewUrl);
+
+  await remotePane.getByRole('button', { name: '恢复分屏' }).click();
+  const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
+  await localPane.getByRole('button', { name: '会话信息' }).click();
+  await expect(info.locator('.detail-full-title')).toHaveText(localTitle);
+  await expect(info.getByText('本机工作空间', { exact: true })).toBeVisible();
+  await info.getByRole('button', { name: '关闭会话信息' }).click();
+  await expect(info).toBeHidden();
+  await expect(overview).toBeVisible();
+  await expect(page).toHaveURL(overviewUrl);
+});
+
 test('the overview previews linked files from the workspace of each pane', async ({
   signedIn: { browserPage: page },
   monitor,

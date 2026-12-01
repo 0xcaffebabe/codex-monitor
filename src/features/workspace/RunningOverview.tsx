@@ -7,6 +7,7 @@ import {
   Clock,
   GripVertical,
   History,
+  Info,
   LayoutGrid,
   LoaderCircle,
   Maximize2,
@@ -36,6 +37,7 @@ import { MessageComposer } from '../control/MessageComposer';
 import { useSessionControl } from '../control/useSessionControl';
 import { ActivityGroup } from '../session/ActivityGroup';
 import { FilePreviewDialog } from '../session/FilePreviewDialog';
+import { SessionInformation } from '../session/SessionInformation';
 import { SessionMessageMarkdown } from '../session/SessionMessageMarkdown';
 import { groupTimelineEvents } from '../session/session-model';
 import { useSessionActions } from '../session/useSessionActions';
@@ -577,6 +579,7 @@ function OverviewPane({
   const sessionId = session.id;
   const { page, error, follow, setFollow, olderBusy, olderFailed, scroll, loadOlder, onScroll } =
     useOverviewSession(workspace.id, sessionId, { hidden, online, expanded });
+  const [showInfo, setShowInfo] = useState(false);
   const [filePreview, setFilePreview] = useState<{ itemId: string; link: SessionFileLink }>();
   const openFile = useCallback((itemId: string, link: SessionFileLink) => {
     setFilePreview({ itemId, link });
@@ -640,6 +643,17 @@ function OverviewPane({
           </div>
           <span title={location}>{location}</span>
         </div>
+        <button
+          type="button"
+          className="icon-button"
+          title="会话信息"
+          aria-label="会话信息"
+          aria-haspopup="dialog"
+          disabled={!page}
+          onClick={() => setShowInfo(true)}
+        >
+          <Info size={16} aria-hidden="true" />
+        </button>
         {online ? status && <Status status={status} /> : <span className="muted">离线</span>}
         <button
           type="button"
@@ -756,6 +770,14 @@ function OverviewPane({
             anchor: pane,
           }}
           onAccepted={() => setFollow(true)}
+        />
+      )}
+      {showInfo && page && (
+        <SessionInformation
+          page={page}
+          workspaceId={workspace.id}
+          workspaceName={workspaceName}
+          onClose={() => setShowInfo(false)}
         />
       )}
       {canWrite && filePreview && (

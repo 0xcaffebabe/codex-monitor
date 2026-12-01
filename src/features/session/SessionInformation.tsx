@@ -1,5 +1,5 @@
 import { X } from 'lucide-react';
-import { useLayoutEffect, useRef } from 'react';
+import { useId, useLayoutEffect, useRef } from 'react';
 import { ContextMeter } from '../../context-meter';
 import { number } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
@@ -9,14 +9,17 @@ import { SessionTurnTimer } from './SessionTurnTimer';
 
 export function SessionInformation({
   page,
+  workspaceId,
   workspaceName,
   onClose,
 }: {
   page: SessionPage;
+  workspaceId?: string;
   workspaceName?: string;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const headingId = useId();
   const { session } = page;
   const compactions = page.context?.compactionCount;
   useLayoutEffect(() => {
@@ -28,7 +31,7 @@ export function SessionInformation({
     <dialog
       ref={dialog}
       className="session-information"
-      aria-labelledby="session-information-heading"
+      aria-labelledby={headingId}
       onCancel={(event) => {
         event.preventDefault();
         onClose();
@@ -38,7 +41,7 @@ export function SessionInformation({
       }}
     >
       <header>
-        <h2 id="session-information-heading">会话信息</h2>
+        <h2 id={headingId}>会话信息</h2>
         <button className="icon-button" autoFocus title="关闭会话信息" onClick={onClose}>
           <X size={19} />
         </button>
@@ -80,7 +83,7 @@ export function SessionInformation({
       </dl>
       {page.turnTiming?.finishedAt != null && <SessionTurnTimer timing={page.turnTiming} />}
       <ContextMeter context={page.context} />
-      <SessionUsage sessionId={session.id} revision={page.version} />
+      <SessionUsage sessionId={session.id} revision={page.version} workspaceId={workspaceId} />
     </dialog>
   );
 }

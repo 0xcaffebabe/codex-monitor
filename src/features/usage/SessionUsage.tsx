@@ -3,8 +3,16 @@ import { useState } from 'react';
 import { compact, integer, money, seconds, speed } from './format';
 import { useSessionUsage } from './useSessionUsage';
 
-export function SessionUsage({ sessionId, revision }: { sessionId: string; revision?: string }) {
-  const { data, error, busy, reload } = useSessionUsage(sessionId, revision),
+export function SessionUsage({
+  sessionId,
+  revision,
+  workspaceId,
+}: {
+  sessionId: string;
+  revision?: string;
+  workspaceId?: string;
+}) {
+  const { data, error, busy, reload } = useSessionUsage(sessionId, revision, workspaceId),
     [expanded, setExpanded] = useState(false);
   const s = data?.summary;
   return (
