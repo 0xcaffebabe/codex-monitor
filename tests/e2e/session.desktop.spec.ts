@@ -4,6 +4,54 @@ import path from 'node:path';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
+test('browser completion commentary shows its title in the session and running overview', async ({
+  signedIn: { browserPage, session },
+  local,
+  context,
+}) => {
+  const title = 'Verified "field mapping" and *validation*';
+  const marker = '::browser-complete{title=' + JSON.stringify(title) + '}';
+  const insert = local.data.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)');
+  const startedAt = Date.now();
+  const progress = '正在继续检查导入结果。';
+  const messages = [
+    { id: 'browser-marker-example', text: marker, phase: 'final_answer' },
+    { id: 'browser-progress', text: progress, phase: 'commentary' },
+    { id: 'browser-complete', text: marker, phase: 'commentary' },
+  ];
+  for (const [index, message] of messages.entries()) {
+    insert.run(
+      ids.modern,
+      'turn-1',
+      message.id,
+      100 + index,
+      startedAt + index,
+      JSON.stringify({ type: 'agentMessage', ...message }),
+      null,
+      null,
+    );
+  }
+
+  await session.open(local.id, ids.modern);
+  const completion = session.detail.locator('#event-browser-complete');
+  await expect(completion.getByText('浏览器操作完成')).toBeVisible();
+  await expect(completion.locator('.message-content')).toHaveText(title);
+  await expect(session.detail.locator('#event-browser-progress')).toContainText('进展更新');
+  await expect(session.detail.locator('#event-browser-marker-example')).toContainText('::browser-complete');
+
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await completion.getByRole('button', { name: '复制消息' }).click();
+  await expect.poll(() => browserPage.evaluate(() => navigator.clipboard.readText())).toBe(title);
+
+  await browserPage.getByRole('button', { name: '定位第 1 次提问' }).hover();
+  await expect(browserPage.getByRole('button', { name: '跳转到第 1 次提问' })).toContainText(progress);
+
+  await browserPage.goto('/overview?workspace=local&view=all');
+  const pane = browserPage.getByRole('region', { name: '本机工作空间 · ' + localTitle });
+  const overviewCompletion = pane.getByRole('article').filter({ hasText: '浏览器操作完成' });
+  await expect(overviewCompletion.getByText(title, { exact: true })).toBeVisible();
+});
+
 test('session information displays the completed context compaction count', async ({
   signedIn: { browserPage, session },
   local,

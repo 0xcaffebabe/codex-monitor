@@ -6,13 +6,22 @@ import type { TimelineEvent } from '../../types';
 
 export function SessionMessageMarkdown({
   event,
+  browserTitle,
   renderImage,
   onOpenFile,
 }: {
   event: Pick<TimelineEvent, 'id' | 'text' | 'files'>;
+  browserTitle?: string;
   renderImage?: ComponentProps<typeof Markdown>['renderImage'];
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
 }) {
+  if (browserTitle)
+    return (
+      <div className="markdown">
+        <p>{browserTitle}</p>
+      </div>
+    );
+
   const renderFile: ComponentProps<typeof Markdown>['renderFile'] = (offset, children) => {
     const file = event.files?.find((link) => link.offset === offset);
     if (!file) return null;

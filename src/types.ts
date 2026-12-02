@@ -69,6 +69,23 @@ export interface TimelineEvent {
   files?: SessionFileLink[];
   computerUse?: boolean;
 }
+
+const browserCompletionPrefix = '::browser-complete{title=';
+
+export function browserCompletionTitle(
+  event: Pick<TimelineEvent, 'kind' | 'phase' | 'text'>,
+): string | undefined {
+  if (event.kind !== 'assistant' || event.phase !== 'commentary') return;
+  const marker = event.text.trim();
+  if (!marker.startsWith(browserCompletionPrefix + '"') || !marker.endsWith('"}')) return;
+  try {
+    const title: string = JSON.parse(marker.slice(browserCompletionPrefix.length, -1));
+    return title.trim() || undefined;
+  } catch {
+    return;
+  }
+}
+
 export interface ComputerUseStep {
   id: string;
   timestamp: number;

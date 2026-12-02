@@ -12,7 +12,7 @@ import {
 import React from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
 import { cx, time } from '../../shared/format';
-import type { TimelineEvent } from '../../types';
+import { browserCompletionTitle, type TimelineEvent } from '../../types';
 import { isToolRunning } from './session-model';
 import { SessionImage } from './SessionImage';
 import { SessionMessageMarkdown } from './SessionMessageMarkdown';
@@ -94,7 +94,15 @@ export const EventCard = React.memo(function EventCard({
         <small>{time(e.timestamp)}</small>
       </div>
     );
-  const markdown = <SessionMessageMarkdown event={e} renderImage={renderImage} onOpenFile={onOpenFile} />;
+  const browserTitle = browserCompletionTitle(e);
+  const markdown = (
+    <SessionMessageMarkdown
+      event={e}
+      browserTitle={browserTitle}
+      renderImage={renderImage}
+      onOpenFile={onOpenFile}
+    />
+  );
   if (e.kind === 'reasoning')
     return (
       <details className="reasoning-card" id={id}>
@@ -116,12 +124,14 @@ export const EventCard = React.memo(function EventCard({
           {e.kind === 'user' ? '你' : <Code2 size={17} />}
         </span>
         <strong>{e.kind === 'user' ? '你' : e.kind === 'plan' ? '执行计划' : 'Codex'}</strong>
-        {e.phase === 'commentary' && <span className="phase">进展更新</span>}
+        {e.phase === 'commentary' && (
+          <span className="phase">{browserTitle ? '浏览器操作完成' : '进展更新'}</span>
+        )}
         <time>{time(e.timestamp)}</time>
         <button
           className="icon-button copy-message"
           title="复制消息"
-          onClick={() => onCopy(e.text)}
+          onClick={() => onCopy(browserTitle ?? e.text)}
         >
           <Copy size={14} />
         </button>

@@ -29,7 +29,7 @@ import {
 import type { SessionFileLink } from '../../file-preview-types';
 import { relative, time } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
-import type { TimelineEvent, User } from '../../types';
+import { browserCompletionTitle, type TimelineEvent, type User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { closeOverview, navigateWorkspace } from '../../workspace-scope';
 import type { AttentionWorkspace } from '../../attention-types';
@@ -517,6 +517,7 @@ const Message = memo(
     event: TimelineEvent;
     onOpenFile?: (itemId: string, file: SessionFileLink) => void;
   }) {
+    const browserTitle = browserCompletionTitle(event);
     return (
       <article
         className={
@@ -527,10 +528,10 @@ const Message = memo(
           <strong>
             {event.kind === 'user' ? '你' : event.kind === 'plan' ? '执行计划' : 'Codex'}
           </strong>
-          {event.phase === 'commentary' && <span>进展更新</span>}
+          {event.phase === 'commentary' && <span>{browserTitle ? '浏览器操作完成' : '进展更新'}</span>}
           <time>{time(event.timestamp)}</time>
         </header>
-        <SessionMessageMarkdown event={event} onOpenFile={onOpenFile} />
+        <SessionMessageMarkdown event={event} browserTitle={browserTitle} onOpenFile={onOpenFile} />
       </article>
     );
   },

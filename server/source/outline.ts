@@ -1,8 +1,9 @@
-import type {
-  OutlineEntry,
-  SessionOutline,
-  SessionStatus,
-  TimelineEvent,
+import {
+  browserCompletionTitle,
+  type OutlineEntry,
+  type SessionOutline,
+  type SessionStatus,
+  type TimelineEvent,
 } from '../../src/types.js';
 import { normalizeItem } from '../normalize.js';
 import type { SourceDatabases } from './databases.js';
@@ -29,6 +30,7 @@ export class SessionOutlineReader {
         current = undefined;
       }
       if (!['user', 'assistant', 'tool'].includes(event.kind)) return;
+      if (browserCompletionTitle(event)) return;
       if (!current || (event.kind === 'user' && current.prompt)) {
         current = {
           id: event.id,
