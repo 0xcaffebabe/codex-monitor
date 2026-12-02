@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import { createServer, request as httpRequest } from 'node:http';
 import { mkdtempSync, rmSync } from 'node:fs';
@@ -19,7 +20,7 @@ import {
   type Frame,
 } from '../server/transport/protocol.js';
 
-async function gatewayFixture(platform = 'test', privacyWork = false) {
+async function gatewayFixture(platform = 'test', capabilities?: Extract<Frame, { type: 'hello' }>['capabilities']) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-gateway-'));
   const service = createMonitorServer({
     dataDir: root,
@@ -45,6 +46,7 @@ async function gatewayFixture(platform = 'test', privacyWork = false) {
     { headers: { Authorization: proof } },
   );
   const requests: Extract<Frame, { type: 'request' }>[] = [];
+  const notificationReplies: Extract<Frame, { type: 'notification-reply' }>[] = [];
   const privacyStates: boolean[] = [];
   let encrypted = false;
   let ready!: () => void;
@@ -61,13 +63,17 @@ async function gatewayFixture(platform = 'test', privacyWork = false) {
         version: PROTOCOL_VERSION,
         hostname: 'test',
         platform,
-        ...(privacyWork && { capabilities: { privacyWork: true } }),
+        capabilities,
       });
       return;
     }
     const frame = readFrame(socket, raw);
     if (frame.type === 'welcome') ready();
     if (frame.type === 'request') requests.push(frame);
+    if (frame.type === 'notification-reply') {
+      notificationReplies.push(frame);
+      void sendFrame(socket, { type: 'notification-reply-result', id: frame.id, result: 'sent' });
+    }
     if (frame.type === 'privacy-work') privacyStates.push(frame.enabled);
   });
   await connected;
@@ -76,8 +82,10 @@ async function gatewayFixture(platform = 'test', privacyWork = false) {
     headers,
     service,
     workspaceId: workspace.workspace.id,
+    ownerId: owner.id,
     privacyStates,
     requests,
+    notificationReplies,
     socket,
     async untilRequests(count: number) {
       const deadline = Date.now() + 3000;
@@ -98,9 +106,9 @@ async function gatewayFixture(platform = 'test', privacyWork = false) {
 }
 
 test('privacy work is persisted and sent only to a supported Windows client', async () => {
-  const windows = await gatewayFixture('win32', true);
+  const windows = await gatewayFixture('win32', { privacyWork: true });
   const legacy = await gatewayFixture('win32');
-  const mac = await gatewayFixture('darwin', true);
+  const mac = await gatewayFixture('darwin', { privacyWork: true });
   const setPrivacyWork = (f: typeof windows, enabled: boolean | string, authorized = true) =>
     fetch(f.url + '/privacy-work', {
       method: 'PATCH',
@@ -131,6 +139,26 @@ test('privacy work is persisted and sent only to a supported Windows client', as
     assert.deepEqual(mac.privacyStates, []);
   } finally {
     await Promise.all([windows.close(), legacy.close(), mac.close()]);
+  }
+});
+
+test('older clients can receive default Lark replies but require an upgrade for desktop selection', async () => {
+  const f = await gatewayFixture('test', { notificationReplies: true, notificationReplyFiles: true });
+  try {
+    const signal = AbortSignal.timeout(3000);
+    const input = {
+      workspaceId: f.workspaceId, sessionId: randomUUID(), userId: f.ownerId, requestId: randomUUID(),
+      prompt: '继续会话', attachments: [], nextTurn: true, requireNextTurn: true as const,
+    };
+    assert.equal(await f.service.gateway.larkReplyDesktopChannel(f.workspaceId, input.sessionId, signal), false);
+    assert.equal((await f.service.gateway.submitLarkReply({ ...input, channel: 'desktop' }, signal)).result, 'upgrade');
+    assert.deepEqual(f.notificationReplies, []);
+    assert.equal((await f.service.gateway.submitLarkReply(input, signal)).result, 'sent');
+    assert.deepEqual(f.notificationReplies.map(({ channel, nextTurn }) => ({ channel, nextTurn })), [
+      { channel: undefined, nextTurn: true },
+    ]);
+  } finally {
+    await f.close();
   }
 });
 

@@ -561,6 +561,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
   const a = fixture(), b = fixture();
   a.config.pollMs = b.config.pollMs = 40;
   const desks = [new FixtureDesktop(a), new FixtureDesktop(b)];
+  desks[0].owner = 'monitor';
   const reactions = new Map<string, Set<string>>();
   const image = await sharp(randomBytes(256 * 256 * 3), {
     raw: { width: 256, height: 256, channels: 3 },
@@ -981,13 +982,19 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
         }],
       })),
     });
-    const [input, submit] = form.elements;
+    const [input, checker, submit] = form.elements;
     assert.deepEqual([input.tag, input.input_type, input.required, input.max_length], ['input', 'multiline_text', true, 1000]);
+    assert.deepEqual(checker, {
+      tag: 'checker', name: 'desktop_channel', checked: true,
+      text: { tag: 'plain_text', content: '桌面通道' },
+    });
+    assert.equal(JSON.parse(completionCards.get('om_card_1')!).body.elements[1].elements[1].checked, false);
     assert.deepEqual([submit.tag, submit.form_action_type, submit.text.content], ['button', 'submit', '发送到会话']);
     const { EventDispatcher, LoggerLevel } = await import('@larksuiteoapi/node-sdk');
     const dispatcher = new EventDispatcher({ loggerLevel: LoggerLevel.error }).register({ 'card.action.trigger': receiveAction });
     const click = (id: string, shortcut: string | undefined, options: {
-      openId?: string; chatId?: string; messageId?: string; appId?: string; formText?: unknown; token?: string;
+      openId?: string; chatId?: string; messageId?: string; appId?: string; formText?: unknown;
+      desktopChannel?: unknown; token?: string;
     } = {}) =>
       dispatcher.invoke({
         schema: '2.0',
@@ -999,7 +1006,10 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
           action: {
             tag: 'button',
             ...(shortcut ? { value: { shortcut, prompt: 'ignored' } } : { name: submit.name }),
-            ...(options.formText !== undefined && { form_value: { [input.name]: options.formText } }),
+            ...(options.formText !== undefined && { form_value: {
+              [input.name]: options.formText,
+              ...(options.desktopChannel !== undefined && { [checker.name]: options.desktopChannel }),
+            } }),
           },
         },
       }, { needCheck: false });
@@ -1014,6 +1024,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     for (const [index, formText] of [undefined, '  \n ', ['非文本'], '字'.repeat(1001)].entries()) {
       assert.match((await click(`invalid-form-${index}`, undefined, { formText }))?.toast.content, /1 至 1000/);
     }
+    assert.equal((await click('invalid-channel', undefined, { formText: '测试', desktopChannel: 'true' }))?.toast.type, 'error');
     assert.deepEqual(desks.map(({ sends }) => sends), [0, 5]);
 
     const waitForCardReply = (id: string, text: string) => until(async () => {
@@ -1024,6 +1035,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     const receipts = await Promise.all([click('commit', commit, { formText: '不覆盖快捷提示词' }), click('commit', commit)]);
     assert.ok(receipts.every((receipt) => receipt?.toast.type === 'success' || receipt?.toast.type === 'info'));
     await until(() => desks[1].sends === 6);
+    assert.equal(desks[1].lastSend.channel, undefined);
     await waitForCardReply('om_card_2', commitCodeShortcut.label);
     assert.equal(cardPatchAttempts, 2);
 
@@ -1049,13 +1061,16 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     store.delayLarkReplyCheck(destination, staleReceipt, Date.now() + 60_000);
     const formText = '请检查 **构建结果**\n先看 Windows 客户端。';
     for (const receipt of await Promise.all([
-      click('send-form', undefined, { formText }), click('send-form', undefined, { formText }),
+      click('send-form', undefined, { formText, desktopChannel: true }),
+      click('send-form', undefined, { formText, desktopChannel: true }),
     ])) assert.equal(receipt?.toast.content, '已加入 Monitor 消息队列。');
     assert.deepEqual(desks.map(({ sends }) => sends), [0, 7]);
     assert.equal(cardPatchAttempts, 3);
+    desks[1].owner = 'monitor';
     b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
       .run(Math.floor(Date.now() / 1000), 'running-during-form');
     await until(() => desks[1].sends === 8);
+    assert.equal(desks[1].lastSend.channel, 'desktop');
     const inputs = b.hist.prepare("SELECT item_json,turn_id FROM thread_items WHERE thread_id=? AND json_extract(item_json, '$.type')='userMessage'")
       .all(ids.modern).map(({ item_json, turn_id }) => ({ text: JSON.parse(String(item_json)).content[0].text, turn_id }));
     for (const { prompt } of shortcuts) assert.equal(inputs.filter(({ text }) => text === prompt).length, 1);
@@ -1074,7 +1089,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     const [label, message] = sentReply.columns[0].elements;
     assert.equal(label.text.content, '追加消息 · 已发送');
     assert.deepEqual(message.text, { tag: 'plain_text', content: formText });
-    assert.deepEqual(clearedForm.elements, [{ ...input, default_value: '' }, submit]);
+    assert.deepEqual(clearedForm.elements, [{ ...input, default_value: '' }, { ...checker, checked: false }, submit]);
     assert.deepEqual(preservedShortcuts, shortcutRow);
     store.delayLarkReplyCheck(destination, staleReceipt, 0);
     await until(async () => {
@@ -1096,6 +1111,16 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     const legacyElements = legacyCard.body.elements;
     assert.equal(legacyElements[0].content, '原卡片回复 **保留格式**');
     assert.equal(legacyElements[1].columns[0].elements[1].text.content, '从旧卡片继续');
+    assert.equal(desks[0].lastSend.channel, undefined);
+
+    desks[1].owner = 'desktop';
+    const uncheckedText = '取消勾选后发送';
+    assert.equal((await click('unchecked-form', undefined, {
+      formText: uncheckedText, desktopChannel: false,
+    }))?.toast.type, 'success');
+    await waitForCardReply('om_card_2', uncheckedText);
+    assert.equal(desks[1].lastSend.channel, undefined);
+    assert.equal(JSON.parse(updatedCards.get('om_card_2')!).body.elements[2].elements[1].checked, true);
 
     const reason = '会话正在其他客户端中使用，请在原客户端处理后重试。';
     const delayedReason = '桌面端拒绝转发，无法继续该会话。';
@@ -1122,7 +1147,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
       .run(Math.floor(Date.now() / 1000), 'running-during-failed-form');
     await until(() => pollForFailures(2));
     assert.deepEqual([...failureReplies.values()], [errorText(reason), errorText(delayedReason)]);
-    assert.equal(cardPatchAttempts, 4);
+    assert.equal(cardPatchAttempts, 5);
 
     await clients.pop()!.close();
     await until(() => !server.service.gateway.list().find((item) => item.id === workspaces[1].workspace.id)?.online);

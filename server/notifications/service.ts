@@ -63,6 +63,7 @@ type StartTarget = { workspaceId: string; project: LarkStartProject; label: stri
 type LarkSender = Awaited<ReturnType<LarkApp['sender']>>;
 type PreparedLarkDelivery = {
   markdown: string;
+  desktopChannelChecked?: boolean;
   attachments: { index: number; file: LarkUploadedAttachment }[];
   warnings: Set<string>;
   retry?: LarkDeliveryError;
@@ -191,6 +192,7 @@ export class NotificationService {
   readReplyStatus?: (
     workspaceId: string, userId: string, requestId: string, signal: AbortSignal,
   ) => Promise<LarkReplyResult | undefined>;
+  readReplyDesktopChannel?: (workspaceId: string, sessionId: string, signal: AbortSignal) => Promise<boolean>;
   startReplies(submit: NonNullable<NotificationService['submitReply']>) {
     this.submitReply = submit;
     this.syncReplyListener();
@@ -253,7 +255,7 @@ export class NotificationService {
   }
   private async submitCardReply(config: NotificationConfig, eventId: string,
     target: Pick<LarkReplySubmission, 'workspaceId' | 'sessionId'>, prompt: string, signal: AbortSignal,
-    messageId: string, completionCard?: { updateToken?: string; replyText?: string }): Promise<LarkActionResponse> {
+    messageId: string, completionCard?: Pick<LarkReplySubmission, 'channel'> & { updateToken?: string; replyText?: string }): Promise<LarkActionResponse> {
     const destination = config.larkDestination;
     const receiptId = `card:${eventId}`;
     const { result, error } = await this.submitReply!({
@@ -263,6 +265,7 @@ export class NotificationService {
       requestId: larkRequestId(destination, receiptId),
       prompt,
       attachments: [],
+      channel: completionCard?.channel,
       nextTurn: true,
       requireNextTurn: true,
     }, signal).catch((): LarkReplyResult => ({ result: 'unknown' }));
@@ -810,10 +813,14 @@ export class NotificationService {
           } else if (cardReplyText !== null &&
               !this.store.hasNewerLarkCardReply(destination, cardMessageId, rowid, receipt)) {
             const sender = await this.app.sender(config, signal);
-            const chatId = this.store.larkTarget(destination, cardMessageId, true)?.chatId;
-            if (chatId)
-              await sender.completeCardReply(cardMessageId, chatId, { status: receipt, text: cardReplyText },
+            const target = this.store.larkTarget(destination, cardMessageId, true);
+            if (target?.chatId) {
+              const desktopChannelChecked = await this.readReplyDesktopChannel?.(target.workspaceId, target.sessionId, signal);
+              signal.throwIfAborted();
+              await sender.completeCardReply(cardMessageId, target.chatId,
+                { status: receipt, text: cardReplyText, desktopChannelChecked },
                 this.store.larkCardContent(destination, cardMessageId), cardUpdateToken ?? undefined);
+            }
           }
         } catch (error) {
           if (!(error instanceof LarkDeliveryError) || error.retryable) throw error;
@@ -866,6 +873,10 @@ export class NotificationService {
     const sender = await this.app.sender(config, signal);
     const sentTo = JSON.parse(delivery.larkSentTo) as Record<string, string>;
     const prepared = await this.prepareLarkDelivery(delivery, sender, Object.keys(sentTo).length > 0, signal);
+    const { kind, workspaceId, sessionId } = delivery;
+    if (kind === 'session.completed' && workspaceId && sessionId && larkRepliesEnabled(config) &&
+        config.replyOpenIds.some((openId) => !Object.hasOwn(sentTo, openId)))
+      prepared.desktopChannelChecked = await this.readReplyDesktopChannel?.(workspaceId, sessionId, signal);
     const failures: LarkDeliveryError[] = [];
     for (const openId of config.replyOpenIds) {
       signal.throwIfAborted();
@@ -957,6 +968,7 @@ export class NotificationService {
     const completion = completionActions ? 'interactive' : completed ? 'read-only' : undefined;
     const sendCard = () => sender.card(openId, uuid, {
       markdown: prepared.markdown, title: delivery.larkTitle ?? undefined,
+      desktopChannelChecked: prepared.desktopChannelChecked,
     }, completion);
     const { messageId, chatId } = completed && delivery.eventKey
       ? await this.larkReads.track(delivery.id, delivery.eventKey, openId, sendCard)

@@ -21,13 +21,14 @@ export type LarkTransport = typeof fetch;
 
 export const larkReplyForm = {
   inputName: 'session_reply',
+  desktopChannelName: 'desktop_channel',
   submitName: 'send_to_session',
   maxLength: 1000,
 } as const;
 
-export type LarkCardReply = { status: string; text?: string };
+export type LarkCardReply = { status: string; text?: string; desktopChannelChecked?: boolean };
 export type LarkCompletionStyle = 'read-only' | 'interactive';
-export type LarkCardContent = { markdown: string; title?: string };
+export type LarkCardContent = { markdown: string; title?: string; desktopChannelChecked?: boolean };
 const completionTitle = 'Codex 本轮已结束';
 const legacyCompletionHeading = `✅ ${completionTitle}\n`;
 
@@ -53,7 +54,11 @@ export function larkCardImageKeys(markdown: string) {
   return keys;
 }
 
-export function larkCardFromMarkdown({ markdown, title }: LarkCardContent, completion?: LarkCompletionStyle, reply?: LarkCardReply) {
+export function larkCardFromMarkdown(
+  { markdown, title, desktopChannelChecked = false }: LarkCardContent,
+  completion?: LarkCompletionStyle,
+  reply?: LarkCardReply,
+) {
   // Queued deliveries and previously sent cards may still carry the title in the body.
   const content = completion && markdown.startsWith(legacyCompletionHeading)
     ? markdown.slice(legacyCompletionHeading.length)
@@ -102,6 +107,12 @@ export function larkCardFromMarkdown({ markdown, title }: LarkCardContent, compl
                 ...(reply && { default_value: '' }),
                 required: true,
                 max_length: larkReplyForm.maxLength,
+              },
+              {
+                tag: 'checker',
+                name: larkReplyForm.desktopChannelName,
+                checked: reply?.desktopChannelChecked ?? desktopChannelChecked,
+                text: { tag: 'plain_text', content: '桌面通道' },
               },
               {
                 tag: 'button',

@@ -259,6 +259,7 @@ export class MonitorClient {
               notificationReplyFiles: true,
               notificationReplyStatus: true,
               notificationReplyErrors: true,
+              notificationReplyDesktopChannel: true,
               notificationStarts: true,
               notificationNamedStarts: true,
               larkHelp: true,
@@ -343,6 +344,16 @@ export class MonitorClient {
           } else {
             this.larkSnapshotReads++;
             void this.runtime.larkNowSnapshot(frame.request).catch(() => undefined)
+              .then(respond).finally(() => this.larkSnapshotReads--);
+          }
+        } else if (frame.type === 'notification-reply-channel-read') {
+          const respond = (desktop: boolean) =>
+            sendFrame(socket, { type: 'notification-reply-channel-result', id: frame.id, desktop }).catch(() => {});
+          if (this.larkSnapshotReads >= 2) {
+            void respond(false);
+          } else {
+            this.larkSnapshotReads++;
+            void this.runtime.larkReplyDesktopChannel(frame.sessionId).catch(() => false)
               .then(respond).finally(() => this.larkSnapshotReads--);
           }
         } else if (frame.type === 'notification-reply-status') {

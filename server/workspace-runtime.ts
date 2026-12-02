@@ -104,6 +104,7 @@ export function installWorkspaceRuntime(
     larkNowSnapshot: (request: LarkNowRead) => readNowSnapshot(source, request),
     sendLarkReply: control.sendLarkReply,
     larkReplyStatus: control.larkReplyStatus,
+    larkReplyDesktopChannel: control.larkReplyDesktopChannel,
     startLarkSession: control.startLarkSession,
     markSessionRead: async (sessionId: string) => {
       if (!closing) await desktop.markRead?.(sessionId);

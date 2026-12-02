@@ -95,11 +95,22 @@ export const frameSchema = z.discriminatedUnion('type', [
       .refine((files) => files.reduce((sum, file) => sum + file.size, 0) <= LARK_REPLY_MAX_BYTES)
       .optional(),
     nextTurn: z.literal(true).optional(),
+    channel: z.literal('desktop').optional(),
     includeError: z.literal(true).optional(),
     user: identitySchema.shape.user.extend({ role: z.literal('admin') }),
-  }).strict().refine(({ prompt, imageSizes, attachments, projectId, projectName, sessionId, nextTurn }) =>
-    Number(!!projectId) + Number(!!projectName) + Number(!!sessionId) === 1 && (!nextTurn || !!sessionId) &&
+  }).strict().refine(({ prompt, imageSizes, attachments, projectId, projectName, sessionId, nextTurn, channel }) =>
+    Number(!!projectId) + Number(!!projectName) + Number(!!sessionId) === 1 && (!(nextTurn || channel) || !!sessionId) &&
     !(imageSizes && attachments) && (!!prompt || !!imageSizes || !!attachments)),
+  z.object({
+    type: z.literal('notification-reply-channel-read'),
+    id,
+    sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  }).strict(),
+  z.object({
+    type: z.literal('notification-reply-channel-result'),
+    id,
+    desktop: z.boolean(),
+  }).strict(),
   z.object({
     type: z.literal('notification-reply-status'),
     id,
@@ -140,6 +151,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       notificationReplyFiles: z.boolean().optional(),
       notificationReplyStatus: z.boolean().optional(),
       notificationReplyErrors: z.boolean().optional(),
+      notificationReplyDesktopChannel: z.boolean().optional(),
       notificationStarts: z.boolean().optional(),
       notificationNamedStarts: z.boolean().optional(),
       larkHelp: z.boolean().optional(),

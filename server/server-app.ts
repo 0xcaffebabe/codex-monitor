@@ -30,6 +30,8 @@ export function createMonitorServer(
   notifications.readNowSnapshot = (id, request, signal) => gateway.larkNowSnapshot(id, request, signal);
   notifications.readReplyStatus = (workspaceId, userId, requestId, signal) =>
     gateway.larkReplyStatus(workspaceId, userId, requestId, signal);
+  notifications.readReplyDesktopChannel = (workspaceId, sessionId, signal) =>
+    gateway.larkReplyDesktopChannel(workspaceId, sessionId, signal);
   notifications.startReplies((input, signal) => gateway.submitLarkReply(input, signal));
   installNotificationRoutes(app, auth, notifications, ({ workspaceId, sessionId }) =>
     gateway.markCompletionRead(workspaceId, sessionId),

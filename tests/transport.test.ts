@@ -35,6 +35,25 @@ test('Lark now frames allow only bounded, projected session reads', () => {
   assert.equal(result({ kind: 'list', sessions: Array(7).fill(session), total: 7 }), false);
 });
 
+test('Lark desktop channel frames are scoped to existing session replies', () => {
+  const id = randomUUID();
+  const accepts = (frame: object) => frameSchema.safeParse(frame).success;
+  const read = { type: 'notification-reply-channel-read', id, sessionId: id };
+  assert.ok(accepts(read));
+  assert.equal(accepts({ ...read, sessionId: '../../other' }), false);
+  assert.equal(accepts({ ...read, path: '/api/sessions' }), false);
+  assert.ok(accepts({ type: 'notification-reply-channel-result', id, desktop: false }));
+  assert.equal(accepts({ type: 'notification-reply-channel-result', id, desktop: 'true' }), false);
+  const reply = {
+    type: 'notification-reply', id, requestId: id, prompt: '继续',
+    user: { id, username: 'owner', role: 'admin' },
+  };
+  assert.ok(accepts({ ...reply, sessionId: id }));
+  assert.ok(accepts({ ...reply, sessionId: id, channel: 'desktop', nextTurn: true }));
+  assert.equal(accepts({ ...reply, sessionId: id, channel: 'other' }), false);
+  assert.equal(accepts({ ...reply, projectId: id, channel: 'desktop' }), false);
+});
+
 test('fixed AES-256-GCM keys encrypt both directions and reject tampering, replay and cross-connection frames', () => {
   const key = randomBytes(32).toString('base64url'),
     connectionId = randomBytes(32).toString('base64url');

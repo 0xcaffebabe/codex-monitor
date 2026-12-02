@@ -11,7 +11,7 @@ import { appendAudit } from './audit.js';
 import type { UploadStore } from './uploads.js';
 import { MAX_ATTACHMENTS } from '../src/attachment-types.js';
 import { imageMime } from './media.js';
-import { LARK_REPLY_MAX_ERROR_LENGTH, type LarkReplyAttachment, type LarkReplyResult, type LarkStartProject, type LarkStartResult } from './notifications/lark-replies.js';
+import { LARK_REPLY_MAX_ERROR_LENGTH, type LarkReplyAttachment, type LarkReplyResult, type LarkReplySubmission, type LarkStartProject, type LarkStartResult } from './notifications/lark-replies.js';
 import { reasoningEfforts, type SessionModelSettings } from '../src/types.js';
 import { validateModelSettings } from './model-settings.js';
 import { sessionPermissionModes } from '../src/approval-types.js';
@@ -33,6 +33,7 @@ type ClientLarkStartResult = LarkStartResult & {
 type ClientLarkReplyResult = LarkReplyResult & {
   result: 'sent' | 'queued' | 'unavailable' | 'failed' | 'unknown' | 'imageFailed' | 'attachmentFailed';
 };
+type ClientLarkReplyInput = Pick<LarkReplySubmission, 'requestId' | 'prompt' | 'channel'> & { nextTurn?: true };
 
 export function installControl(
   app: Express,
@@ -118,6 +119,14 @@ export function installControl(
     return latest.sessions[0].id;
   };
   const messages = new MessageQueue(db, source, bridge, context, inLane, authorization?.user);
+  const inspectControlState = async (id: string) => bridge.state(await context(id), id, { inspectOwner: true });
+  async function larkReplyDesktopChannel(id: string) {
+    if (closed || !bridge.desktopChannel || !validId(id)) return false;
+    const session = await source.get(id);
+    if (closed || !session || session.archived || session.subagent) return false;
+    const state = await inspectControlState(id);
+    return state.owner === 'desktop';
+  }
   const adminUser = db.prepare("SELECT 1 FROM users WHERE id=? AND role='admin'");
   const larkRequests = new Map<string, ReturnType<typeof submitLarkReply>>();
   const larkReceipt = db.prepare('SELECT user_id, state, result_json FROM control_requests WHERE id=?');
@@ -158,7 +167,7 @@ export function installControl(
   async function submitLarkReply(
     userId: string,
     id: string,
-    { requestId, prompt, nextTurn }: { requestId: string; prompt: string; nextTurn?: true },
+    { requestId, prompt, nextTurn, channel }: ClientLarkReplyInput,
     files: LarkReplyAttachment[],
     signal: AbortSignal,
   ): Promise<ClientLarkReplyResult> {
@@ -180,6 +189,7 @@ export function installControl(
         requestId,
         prompt: uploads?.compose(userId, requestId, prompt, attachments) ?? prompt,
         nextTurn,
+        channel,
       });
       return larkResult(state, error);
     } catch (error) {
@@ -194,7 +204,7 @@ export function installControl(
   function sendLarkReply(
     userId: string,
     id: string,
-    input: { requestId: string; prompt: string; nextTurn?: true },
+    input: ClientLarkReplyInput,
     files: LarkReplyAttachment[],
     signal: AbortSignal,
   ) {
@@ -402,7 +412,7 @@ export function installControl(
           : '内部子代理会话不支持从网页发送消息。',
       });
     try {
-      const state = await bridge.state(await context(id), id, { inspectOwner: true });
+      const state = await inspectControlState(id);
       if (state.compacting)
         return res.json({
           available: true,
@@ -912,5 +922,5 @@ export function installControl(
     messages.close();
     bridge.close?.();
   };
-  return { close, projectPath, sendLarkReply, larkReplyStatus, startLarkSession };
+  return { close, projectPath, sendLarkReply, larkReplyStatus, larkReplyDesktopChannel, startLarkSession };
 }

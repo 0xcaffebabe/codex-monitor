@@ -60,6 +60,8 @@ type Peer = {
   notificationReplyFiles: boolean;
   notificationReplyStatus: boolean;
   notificationReplyErrors: boolean;
+  notificationReplyDesktopChannel: boolean;
+  replyChannelReads: Map<string, (desktop?: boolean) => void>;
   notificationStarts: boolean;
   notificationNamedStarts: boolean;
   larkHelp: boolean;
@@ -242,6 +244,8 @@ export class WorkspaceGateway {
       notificationReplyFiles: false,
       notificationReplyStatus: false,
       notificationReplyErrors: false,
+      notificationReplyDesktopChannel: false,
+      replyChannelReads: new Map(),
       notificationStarts: false,
       notificationNamedStarts: false,
       larkHelp: false,
@@ -286,6 +290,7 @@ export class WorkspaceGateway {
           peer.notificationReplyFiles = !!frame.capabilities?.notificationReplyFiles;
           peer.notificationReplyStatus = !!frame.capabilities?.notificationReplyStatus;
           peer.notificationReplyErrors = !!frame.capabilities?.notificationReplyErrors;
+          peer.notificationReplyDesktopChannel = !!frame.capabilities?.notificationReplyDesktopChannel;
           peer.notificationStarts = !!frame.capabilities?.notificationStarts;
           peer.notificationNamedStarts = !!frame.capabilities?.notificationNamedStarts;
           peer.larkHelp = !!frame.capabilities?.larkHelp;
@@ -325,6 +330,7 @@ export class WorkspaceGateway {
         );
       peer.grants.clear();
       for (const reply of peer.replies.values()) reply.finish();
+      for (const finish of peer.replyChannelReads.values()) finish();
       for (const finish of peer.helpReads.values()) finish();
       for (const finish of peer.nowReads.values()) finish();
       for (const policy of peer.notificationPolicies.values()) policy.done();
@@ -342,6 +348,10 @@ export class WorkspaceGateway {
     }
     if (frame.type === 'notification-reply-result') {
       peer.replies.get(frame.id)?.finish(frame);
+      return;
+    }
+    if (frame.type === 'notification-reply-channel-result') {
+      peer.replyChannelReads.get(frame.id)?.(frame.desktop);
       return;
     }
     if (frame.type === 'lark-help-result') {
@@ -510,6 +520,26 @@ export class WorkspaceGateway {
   async submitLarkReply(input: LarkReplySubmission, signal: AbortSignal): Promise<LarkReplyResult> {
     return this.submitLarkMessage(input, signal);
   }
+  larkReplyDesktopChannel(workspaceId: string, sessionId: string, signal: AbortSignal) {
+    const peer = this.peers.get(workspaceId);
+    if (this.closed || signal.aborted || !peer?.ready || !peer.notificationReplyDesktopChannel ||
+        peer.replyChannelReads.size >= 2) return Promise.resolve(false);
+    const id = randomUUID();
+    return new Promise<boolean>((resolve) => {
+      const finish = (desktop = false) => {
+        if (!peer.replyChannelReads.delete(id)) return;
+        clearTimeout(timer);
+        signal.removeEventListener('abort', abort);
+        resolve(desktop);
+      };
+      const abort = () => finish();
+      const timer = setTimeout(abort, 2500);
+      timer.unref();
+      signal.addEventListener('abort', abort, { once: true });
+      peer.replyChannelReads.set(id, finish);
+      void sendFrame(peer.socket, { type: 'notification-reply-channel-read', id, sessionId }).catch(abort);
+    });
+  }
   async startLarkSession(input: LarkStartSubmission, signal: AbortSignal): Promise<LarkStartResult> {
     const response = await this.submitLarkMessage(input, signal);
     return response.result === 'sent' && !response.sessionId ? { result: 'unknown' } : response;
@@ -523,6 +553,7 @@ export class WorkspaceGateway {
     if (!peer?.ready) return { result: 'offline' };
     if (creating ? !peer.notificationStarts : !peer.notificationReplies) return { result: 'upgrade' };
     if (!creating && input.requireNextTurn && !peer.notificationReplyFiles) return { result: 'upgrade' };
+    if (!creating && input.channel && !peer.notificationReplyDesktopChannel) return { result: 'upgrade' };
     if (creating && input.projectName && !peer.notificationNamedStarts) return { result: 'upgrade' };
     const hasFiles = attachments.some(({ name }) => !!name);
     if (hasFiles && !peer.notificationReplyFiles) return { result: 'upgrade' };
@@ -543,6 +574,7 @@ export class WorkspaceGateway {
               ? { imageSizes: attachments.map(({ data }) => data.length) }
               : {}),
           ...(!creating && input.nextTurn && peer.notificationReplyFiles && { nextTurn: true }),
+          ...(!creating && input.channel && { channel: input.channel }),
           ...(!creating && peer.notificationReplyErrors && { includeError: true }),
         });
         for (const { data } of attachments) {

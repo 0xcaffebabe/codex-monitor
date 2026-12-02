@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import type { WSClient } from '@larksuiteoapi/node-sdk';
 import { z } from 'zod';
 import { gitCommitShortcuts } from '../../src/shared/git-commit-shortcuts.js';
+import type { SessionMessageSettings } from '../../src/types.js';
 import { notificationConfigured, type NotificationConfig } from './store.js';
 import { larkDocuments, type LarkDocument } from './lark-documents.js';
 import { larkReplyForm } from './lark.js';
@@ -79,6 +80,7 @@ const cardActionSchema = z.object({
 const cardShortcutValue = z.object({ shortcut: z.string() });
 const cardReplyValue = z.object({
   [larkReplyForm.inputName]: z.string().max(larkReplyForm.maxLength).trim().min(1),
+  [larkReplyForm.desktopChannelName]: z.boolean().optional(),
 });
 
 export function larkCardAction(config: NotificationConfig, event: unknown) {
@@ -95,8 +97,12 @@ export function larkCardAction(config: NotificationConfig, event: unknown) {
 export function larkCompletionAction(event: NonNullable<ReturnType<typeof larkCardAction>>) {
   const { action, ...target } = event;
   if (action.name === larkReplyForm.submitName) {
-    const form = cardReplyValue.safeParse(action.form_value);
-    return { ...target, prompt: form.data?.[larkReplyForm.inputName] };
+    const { data } = cardReplyValue.safeParse(action.form_value);
+    return {
+      ...target,
+      prompt: data?.[larkReplyForm.inputName],
+      channel: data?.[larkReplyForm.desktopChannelName] ? 'desktop' as const : undefined,
+    };
   }
   const value = cardShortcutValue.safeParse(action.value);
   const shortcut = gitCommitShortcuts.find(({ id }) => id === value.data?.shortcut);
@@ -329,7 +335,7 @@ export function larkRepliesEnabled(config: NotificationConfig) {
   );
 }
 
-export type LarkReplySubmission = {
+export type LarkReplySubmission = Pick<SessionMessageSettings, 'channel'> & {
   workspaceId: string;
   sessionId: string;
   userId: string;
@@ -343,7 +349,7 @@ export type LarkReplySubmission = {
 export type LarkStartProject =
   | { projectId: string; projectName?: never }
   | { projectId?: never; projectName: string };
-export type LarkStartSubmission = Omit<LarkReplySubmission, 'sessionId' | 'nextTurn' | 'requireNextTurn'> & LarkStartProject;
+export type LarkStartSubmission = Omit<LarkReplySubmission, 'sessionId' | 'nextTurn' | 'requireNextTurn' | 'channel'> & LarkStartProject;
 export type LarkReplyResult = { result: LarkReplyReceipt; error?: string };
 export type LarkStartResult = LarkReplyResult & { sessionId?: string; projectName?: string };
 
