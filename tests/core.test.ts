@@ -482,17 +482,21 @@ test('native names and index titles refresh metadata versions without changing c
 });
 
 test('local source reads modern/legacy formats, history pagination and real appended events', async () => {
-  const f = fixture(),
-    source = new CodexSource(f.home);
+  const f = fixture();
+  f.state.exec('ALTER TABLE threads ADD COLUMN reasoning_effort TEXT');
+  f.state.prepare('UPDATE threads SET reasoning_effort=? WHERE id=?').run('high', ids.modern);
+  const source = new CodexSource(f.home);
   try {
     const first = await source.detail(ids.modern, undefined, 2);
     assert.equal(first!.total, 5);
     assert.equal(first!.before, 4);
+    assert.equal(first!.reasoningEffort, 'high');
     const older = await source.detail(ids.modern, first!.before!, 2);
     assert.equal(older!.events[0].kind, 'assistant');
     assert.equal(older!.before, 2);
     const legacy = await source.detail(ids.legacy);
     assert.equal(legacy!.session.status, 'completed');
+    assert.equal(legacy!.reasoningEffort, undefined);
     assert.equal(legacy!.events.find((e) => e.kind === 'tool')!.output, undefined);
     assert.ok(!JSON.stringify(legacy).includes('legacy tests passed'));
     const v = await source.version(ids.modern);
@@ -527,6 +531,11 @@ test('local source reads modern/legacy formats, history pagination and real appe
       }) + '\n',
     );
     assert.ok(!(await source.detail(ids.modern))!.events.some((e) => e.transient));
+    const beforeSettingsChange = await source.version(ids.modern);
+    f.state.prepare('UPDATE threads SET reasoning_effort=? WHERE id=?').run('ultra', ids.modern);
+    await source.refresh(true);
+    assert.notEqual(await source.version(ids.modern), beforeSettingsChange);
+    assert.equal((await source.detail(ids.modern))!.reasoningEffort, 'ultra');
     const archived = await source.list({ archived: 'true' });
     assert.equal(archived.total, 1);
     const children = await source.list({ subagents: 'true', archived: 'all' });

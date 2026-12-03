@@ -107,6 +107,7 @@ export interface ComputerUsePage {
 }
 export interface SessionPage {
   session: Session;
+  reasoningEffort?: string;
   events: TimelineEvent[];
   total: number;
   before: number | null;

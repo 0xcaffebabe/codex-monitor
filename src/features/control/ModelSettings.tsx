@@ -1,21 +1,13 @@
 import type { ReasoningEffort } from '../../types';
+import { reasoningEffortLabel } from '../../shared/format';
 import type { useModelSettings } from './useModelSettings';
 import { Brain, ChevronDown, Cpu, RefreshCw } from 'lucide-react';
 
-const effortLabels: Record<ReasoningEffort, string> = {
-  none: '不思考',
-  minimal: '最低',
-  low: '低',
-  medium: '中',
-  high: '高',
-  xhigh: '更高',
-  max: '最高',
-  ultra: '极高',
-};
-
 export function modelSettingsSummary(settings: ReturnType<typeof useModelSettings>) {
   const model = settings.selectedModel?.displayName;
-  return model && (settings.thinking ? `${model} · ${effortLabels[settings.thinking]}` : model);
+  return (
+    model && (settings.thinking ? `${model} · ${reasoningEffortLabel(settings.thinking)}` : model)
+  );
 }
 
 export function ModelSettings({
@@ -55,7 +47,7 @@ export function ModelSettings({
       aria-label={`${prefix}思考级别`}
       title={
         settings.thinking
-          ? `思考级别：${effortLabels[settings.thinking]}`
+          ? `思考级别：${reasoningEffortLabel(settings.thinking)}`
           : settings.model
             ? defaultLabel
             : '选择模型后可设置思考级别'
@@ -69,7 +61,7 @@ export function ModelSettings({
       </option>
       {settings.selectedModel?.supportedReasoningEfforts.map((effort) => (
         <option key={effort} value={effort}>
-          {effortLabels[effort]}（{effort}）
+          {reasoningEffortLabel(effort)}（{effort}）
         </option>
       ))}
     </select>
@@ -101,7 +93,7 @@ export function ModelSettings({
         >
           <Brain size={15} aria-hidden="true" />
           <span className="composer-choice-label" aria-hidden="true">
-            {settings.thinking ? effortLabels[settings.thinking] : '思考级别'}
+            {settings.thinking ? reasoningEffortLabel(settings.thinking) : '思考级别'}
           </span>
           <ChevronDown size={11} aria-hidden="true" />
           {thinkingSelect}

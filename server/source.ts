@@ -6,7 +6,7 @@ import type {
   SessionTurnTiming,
   TimelineEvent,
 } from '../src/types.js';
-import { contextFromRollout } from './context.js';
+import { metadataFromRollout } from './context.js';
 import { localImage, normalizeImagePath } from './media.js';
 import { normalizeItem } from './normalize.js';
 import type { SourceDatabases } from './source/databases.js';
@@ -120,11 +120,9 @@ export class CodexSource {
       const stat = statSync(file);
       fingerprint = `${stat.size}-${stat.mtimeMs}`;
     }
-    return JSON.stringify([s.updatedAt, s.status, s.title, s.cwd, fingerprint]);
+    return JSON.stringify([s.updatedAt, s.status, s.title, s.cwd, fingerprint, s.reasoningEffort]);
   }
-  private async sessionContext(s: InternalSession): Promise<SessionContext | undefined> {
-    const file = this.rollouts.safeFile(s.file);
-    const context = file ? await contextFromRollout(file).catch(() => undefined) : undefined;
+  private sessionContext(s: InternalSession, context?: SessionContext): SessionContext | undefined {
     const { history, historyColumns } = this.databases;
     if (!history || s.historyMode === 'legacy') return context;
     try {
@@ -247,8 +245,11 @@ export class CodexSource {
       events.sort((a, b) => a.timestamp - b.timestamp);
     }
     const version = await this.version(id);
+    const file = this.rollouts.safeFile(s.file);
+    const metadata = file ? await metadataFromRollout(file).catch(() => undefined) : undefined;
     return {
       session: publicSession(s),
+      reasoningEffort: s.reasoningEffort ?? metadata?.reasoningEffort,
       events: events.map((event) => withMessageFiles(withMessageImages(event))),
       total,
       before: next,
@@ -259,7 +260,7 @@ export class CodexSource {
         events.some((event) => event.computerUse) ||
         this.computerUseReader.has(s, version),
       warnings: [...new Set(warnings)],
-      context: await this.sessionContext(s),
+      context: this.sessionContext(s, metadata?.context),
     };
   }
   async outline(id: string): Promise<SessionOutline | null> {

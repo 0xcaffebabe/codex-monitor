@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef } from 'react';
 import { ContextMeter } from '../../context-meter';
-import { number } from '../../shared/format';
+import { number, reasoningEffortLabel } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import type { SessionPage } from '../../types';
 import { SessionUsage } from '../usage/SessionUsage';
@@ -20,8 +20,9 @@ export function SessionInformation({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const headingId = useId();
-  const { session } = page;
+  const { session, reasoningEffort } = page;
   const compactions = page.context?.compactionCount;
+  const effortLabel = reasoningEffort ? reasoningEffortLabel(reasoningEffort) : '未知';
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -67,6 +68,14 @@ export function SessionInformation({
         <div>
           <dt>模型</dt>
           <dd>{session.model || 'Codex'}</dd>
+        </div>
+        <div>
+          <dt>思考级别</dt>
+          <dd>
+            {reasoningEffort && effortLabel !== reasoningEffort
+              ? `${effortLabel}（${reasoningEffort}）`
+              : effortLabel}
+          </dd>
         </div>
         <div>
           <dt>Token 总量</dt>

@@ -128,6 +128,10 @@ test('the overview opens session information and usage for the selected pane', a
   const remoteName = '远程会话信息工作空间';
   const remoteTitle = '远程会话信息测试';
   const remote = await monitor.addWorkspace(remoteName, remoteTitle);
+  await appendFile(
+    path.join(remote.data.home, 'sessions', `rollout-${ids.modern}.jsonl`),
+    JSON.stringify({ type: 'turn_context', payload: { model: 'gpt-6.1-sol', effort: 'xhigh' } }) + '\n',
+  );
   await page.goto('/overview?workspace=local&view=all');
   const overviewUrl = page.url();
   const overview = page.getByRole('dialog', { name: '任务全览' });
@@ -135,6 +139,7 @@ test('the overview opens session information and usage for the selected pane', a
   const remoteTrigger = remotePane.getByRole('button', { name: '会话信息' });
   const info = page.getByRole('dialog', { name: '会话信息' });
   const usage = info.getByRole('button', { name: /会话用量/ });
+  const effort = info.locator('dl > div').filter({ hasText: '思考级别' }).locator('dd');
 
   await remotePane.getByRole('button', { name: '放大此会话' }).click();
   const usageResponse = page.waitForResponse((response) => {
@@ -146,6 +151,7 @@ test('the overview opens session information and usage for the selected pane', a
   await expect(info.locator('.detail-full-title')).toHaveText(remoteTitle);
   await expect(info.getByText(remoteName, { exact: true })).toBeVisible();
   await expect(info.getByText(ids.modern, { exact: true })).toBeVisible();
+  await expect(effort).toHaveText('更高（xhigh）');
   await expect(info.getByText('上下文压缩', { exact: true })).toBeVisible();
   await expect(usage).toContainText('tokens');
   await usage.click();
@@ -159,6 +165,7 @@ test('the overview opens session information and usage for the selected pane', a
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   await localPane.getByRole('button', { name: '会话信息' }).click();
   await expect(info.locator('.detail-full-title')).toHaveText(localTitle);
+  await expect(effort).toHaveText('未知');
   await expect(info.getByText('本机工作空间', { exact: true })).toBeVisible();
   await info.getByRole('button', { name: '关闭会话信息' }).click();
   await expect(info).toBeHidden();

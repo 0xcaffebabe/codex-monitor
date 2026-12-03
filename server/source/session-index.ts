@@ -64,6 +64,7 @@ export class SessionIndex {
         'source',
         optional('name', "''"),
         optional('model', "''"),
+        optional('reasoning_effort', 'NULL'),
         optional('preview', "''"),
         optional('first_user_message', "''"),
         optional('agent_role', 'NULL'),
@@ -107,6 +108,10 @@ export class SessionIndex {
             updatedAt,
             archived: !!r.archived,
             model: String(r.model || ''),
+            reasoningEffort:
+              typeof r.reasoning_effort === 'string'
+                ? r.reasoning_effort.trim() || undefined
+                : undefined,
             tokens: Number(r.tokens_used) || 0,
             preview: textOf(String(r.preview || r.first_user_message || '')).slice(0, 400),
             status,

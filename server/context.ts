@@ -3,13 +3,17 @@ import type { SessionContext } from '../src/types.js';
 import { jsonLines } from './jsonl.js';
 
 type CompactionRecord = 'checkpoint' | 'event' | 'item';
+type RolloutMetadata = {
+  context: SessionContext;
+  reasoningEffort?: string;
+};
 type ContextSnapshot = {
   version: string;
   identity: string;
   size: number;
   offset: number;
   counts: Record<CompactionRecord, number>;
-  context: SessionContext;
+  metadata: RolloutMetadata;
 };
 
 const cache = new Map<string, ContextSnapshot>();
@@ -28,13 +32,13 @@ function compactionRecord(record: any): CompactionRecord | undefined {
     return 'item';
 }
 
-export async function contextFromRollout(file: string): Promise<SessionContext> {
+export async function metadataFromRollout(file: string): Promise<RolloutMetadata> {
   const info = await stat(file),
     identity = `${info.dev}:${info.ino}:${info.birthtimeMs}`,
     version = `${info.size}-${info.mtimeMs}`,
     saved = cache.get(file);
   const sameFile = saved?.identity === identity ? saved : undefined;
-  if (sameFile?.version === version) return sameFile.context;
+  if (sameFile?.version === version) return sameFile.metadata;
   const previous = sameFile && sameFile.size < info.size ? sameFile : undefined;
   const counts = previous ? { ...previous.counts } : { checkpoint: 0, event: 0, item: 0 };
   const start = previous?.offset ?? 0;
@@ -45,6 +49,7 @@ export async function contextFromRollout(file: string): Promise<SessionContext> 
     limit: number | null = null,
     updatedAt: number | null = null,
     offset = start;
+  let reasoningEffort = previous?.metadata.reasoningEffort;
   try {
     const { bytesRead } = await handle.read(buffer, 0, size, info.size - size);
     const tail = buffer.subarray(0, bytesRead);
@@ -96,10 +101,20 @@ export async function contextFromRollout(file: string): Promise<SessionContext> 
         /^\s*\{\s*(?:"timestamp"\s*:\s*"[^"]*"\s*,\s*)?"type"\s*:\s*"compacted"\s*,/.test(line)
       ) {
         counts.checkpoint++;
-      } else if (/compact/i.test(line)) {
+      } else if (/compact|"turn_context"|"thread_settings_applied"/i.test(line)) {
         try {
-          const kind = compactionRecord(JSON.parse(line));
+          const record = JSON.parse(line);
+          const kind = compactionRecord(record);
           if (kind) counts[kind]++;
+          const p = record.payload;
+          if (
+            record.type === 'turn_context' ||
+            (record.type === 'event_msg' && p?.type === 'thread_settings_applied')
+          ) {
+            const effort =
+              record.type === 'turn_context' ? p?.effort : p.thread_settings?.reasoning_effort;
+            reasoningEffort = typeof effort === 'string' ? effort.trim() || undefined : undefined;
+          }
         } catch {}
       }
     }
@@ -112,8 +127,9 @@ export async function contextFromRollout(file: string): Promise<SessionContext> 
     // The checkpoint and completion notifications may describe the same compaction.
     compactionCount: Math.max(counts.checkpoint, counts.event, counts.item),
   };
-  if (saved !== cache.get(file)) return context;
+  const metadata = { context, reasoningEffort };
+  if (saved !== cache.get(file)) return metadata;
   if (cache.size >= 32) cache.delete(cache.keys().next().value!);
-  cache.set(file, { version, identity, size: info.size, offset, counts, context });
-  return context;
+  cache.set(file, { version, identity, size: info.size, offset, counts, metadata });
+  return metadata;
 }

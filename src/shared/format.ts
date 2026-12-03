@@ -1,3 +1,19 @@
+import type { ReasoningEffort } from '../types';
+
+const effortLabels: Record<ReasoningEffort, string> = {
+  none: '不思考',
+  minimal: '最低',
+  low: '低',
+  medium: '中',
+  high: '高',
+  xhigh: '更高',
+  max: '最高',
+  ultra: '极高',
+};
+
+export const reasoningEffortLabel = (effort: string) =>
+  Object.hasOwn(effortLabels, effort) ? effortLabels[effort as ReasoningEffort] : effort;
+
 export const cx = (...values: (string | false | undefined)[]) => values.filter(Boolean).join(' ');
 export const number = (n: number) =>
   new Intl.NumberFormat('zh-CN', {
