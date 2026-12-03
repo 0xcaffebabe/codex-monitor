@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Copy, Monitor, Plus, RefreshCw, X } from 'lucide-react';
+import { Check, Copy, Monitor, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import type { WorkspacesModel } from './useWorkspaces';
 import {
   clientUpdateInProgress,
@@ -9,6 +9,7 @@ import {
 } from '../../workspaces';
 import { relative } from '../../shared/format';
 import { ResourceMetrics } from './ResourceMetrics';
+import { ProcessCleanup } from '../processes/ProcessCleanup';
 
 const buildTime = new Intl.DateTimeFormat('zh-CN', {
   year: 'numeric',
@@ -102,6 +103,7 @@ function UpdateConfirmation({
 function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: WorkspacesModel }) {
   const [name, setName] = useState(workspace.name);
   const [confirming, setConfirming] = useState<'rotate' | 'remove' | 'update' | ''>('');
+  const [cleaning, setCleaning] = useState(false);
   const update = workspace.clientUpdate;
   const updating = clientUpdateInProgress(update);
   const canUpdate = workspace.online && !!workspace.clientUpdateSupported && !updating;
@@ -196,6 +198,12 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
         >
           保存名称
         </button>
+        {workspace.workspaceProcessCleanup && (
+          <button type="button" aria-haspopup="dialog" onClick={() => setCleaning(true)}>
+            <Trash2 size={15} aria-hidden="true" />
+            清理残留进程
+          </button>
+        )}
         {workspace.id !== 'local' && (
           <>
             <button
@@ -226,6 +234,9 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
           </>
         )}
       </div>
+      {cleaning && (
+        <ProcessCleanup workspaceId={workspace.id} workspaceName={workspace.name} onClose={() => setCleaning(false)} />
+      )}
       {copy?.status === 'error' && (
         <p className="alert error" role="alert">
           {copy.message}

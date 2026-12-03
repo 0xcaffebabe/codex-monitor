@@ -157,6 +157,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       larkHelp: z.boolean().optional(),
       larkNow: z.boolean().optional(),
       privacyWork: z.boolean().optional(),
+      workspaceProcessCleanup: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),
   }),

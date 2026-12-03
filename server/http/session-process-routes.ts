@@ -1,6 +1,7 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import type { Express } from 'express';
 import { z } from 'zod';
+import type { WorkspaceProcessGroup } from '../../src/types.js';
 import {
   isAuthorizedDevice,
   type ControlAuthorization,
@@ -10,12 +11,14 @@ import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import {
   sessionProcessLimit,
+  scanWindowsSessionProcesses,
+  stopWindowsSessionProcesses,
   supportsProcessCleanup,
-  windowsSessionProcesses,
 } from '../windows-session-processes.js';
 import { admin, fail } from './access.js';
 
 const route = '/api/sessions/:id/processes';
+const workspaceRoute = '/api/sessions/process-cleanup';
 const cleanup = z
   .object({
     revision: z.hash('sha256'),
@@ -33,6 +36,22 @@ const cleanup = z
       .refine((list) => new Set(list.map(({ pid }) => pid)).size === list.length),
   })
   .strict();
+const workspaceCleanup = z
+  .object({
+    groups: z
+      .array(cleanup.extend({ sessionId: z.string().refine(validId) }))
+      .min(1)
+      .max(sessionProcessLimit)
+      .refine((groups) => {
+        const pids = groups.flatMap(({ processes }) => processes.map(({ pid }) => pid));
+        return (
+          pids.length <= sessionProcessLimit &&
+          new Set(pids).size === pids.length &&
+          new Set(groups.map(({ sessionId }) => sessionId)).size === groups.length
+        );
+      }),
+  })
+  .strict();
 
 export function installSessionProcessRoutes(
   app: Express,
@@ -43,12 +62,27 @@ export function installSessionProcessRoutes(
 ) {
   const previewKey = randomBytes(32);
   let busy = false;
-  app.all(route, admin, async (req, res, next) => {
+  const ended = (page: NonNullable<Awaited<ReturnType<typeof source.detail>>>) =>
+    ['completed', 'interrupted', 'failed'].includes(page.session.status) &&
+    page.turnTiming?.finishedAt !== null &&
+    !source.activity(page.session.id)?.running;
+  const revisionFor = (page: NonNullable<Awaited<ReturnType<typeof source.detail>>>) =>
+    createHash('sha256').update(page.session.id).update('\0').update(page.version).digest('hex');
+  app.all([route, workspaceRoute], admin, async (req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'POST') return next();
-    const id = String(req.params.id);
-    const selection = req.method === 'POST' ? cleanup.safeParse(req.body) : undefined;
-    if (!validId(id) || Object.keys(req.query).length || selection?.success === false)
+    const id = req.params.id === undefined ? undefined : String(req.params.id);
+    const single =
+      req.method === 'POST' && id !== undefined ? cleanup.safeParse(req.body) : undefined;
+    const batch =
+      req.method === 'POST' && id === undefined ? workspaceCleanup.safeParse(req.body) : undefined;
+    if (
+      (id !== undefined && !validId(id)) ||
+      Object.keys(req.query).length ||
+      single?.success === false ||
+      batch?.success === false
+    )
       return fail(res, 400, '进程清理参数无效');
+    const selection = single ? [{ sessionId: id!, ...single.data }] : batch?.data.groups;
     if (!supportsProcessCleanup) return fail(res, 409, '此工作空间暂不支持进程清理');
     if (busy) return fail(res, 429, '工作空间正在检查或清理进程，请稍后重试');
     const disconnected = new AbortController();
@@ -57,56 +91,109 @@ export function installSessionProcessRoutes(
     const identity = req.identity!;
     const authorize = () =>
       isAuthorizedDevice(auth.db, identity, authorization, () => !signal.aborted);
+    const read = async (sessionId: string) => {
+      const page = source.allowsSession(sessionId)
+        ? await source.detail(sessionId, undefined, 1)
+        : null;
+      signal.throwIfAborted();
+      return page;
+    };
+    const sign = (revision: string, pid: number, startedAt: string) =>
+      createHmac('sha256', previewKey)
+        .update(
+          JSON.stringify([
+            identity.sessionId,
+            revision,
+            pid,
+            startedAt,
+            ...(id ? [] : ['workspace']),
+          ]),
+        )
+        .digest('hex');
+    const preview = (
+      revision: string,
+      candidates: Awaited<ReturnType<typeof scanWindowsSessionProcesses>>,
+    ) =>
+      candidates.map(({ pid, startedAt, name }) => ({
+        pid,
+        name,
+        token: `${startedAt}.${sign(revision, pid, startedAt)}`,
+      }));
     busy = true;
     try {
       if (!(await authorize())) return fail(res, 403, '进程清理权限已失效，请重新登录');
-      const page = source.allowsSession(id) ? await source.detail(id, undefined, 1) : null;
-      signal.throwIfAborted();
-      if (!page) return fail(res, 404, '找不到此会话');
-      if (
-        !['completed', 'interrupted', 'failed'].includes(page.session.status) ||
-        page.turnTiming?.finishedAt === null ||
-        source.activity(id)?.running
-      )
-        return fail(res, 409, '请等当前会话结束后再清理进程');
-      const revision = createHash('sha256')
-        .update(id)
-        .update('\0')
-        .update(page.version)
-        .digest('hex');
-      const sign = (pid: number, startedAt: string) =>
-        createHmac('sha256', previewKey)
-          .update(JSON.stringify([identity.sessionId, revision, pid, startedAt]))
-          .digest('hex');
       res.setHeader('Cache-Control', 'no-store');
       if (!selection) {
-        const processes = (await windowsSessionProcesses(id, signal)).map(
-          ({ pid, startedAt, name }) => ({
-            pid,
-            name,
-            token: `${startedAt}.${sign(pid, startedAt)}`,
-          }),
-        );
-        if (await authorize()) return res.json({ revision, processes });
-        return fail(res, 403, '进程清理权限已失效，请重新登录');
+        if (id) {
+          const page = await read(id);
+          if (!page) return fail(res, 404, '找不到此会话');
+          if (!ended(page)) return fail(res, 409, '请等当前会话结束后再清理进程');
+          const revision = revisionFor(page);
+          const processes = preview(revision, await scanWindowsSessionProcesses(signal, id));
+          if (!(await authorize())) return fail(res, 403, '进程清理权限已失效，请重新登录');
+          return res.json({ revision, processes });
+        }
+        const candidates = new Map<string, Awaited<ReturnType<typeof scanWindowsSessionProcesses>>>();
+        for (const candidate of await scanWindowsSessionProcesses(signal)) {
+          const group = candidates.get(candidate.sessionId);
+          if (group) group.push(candidate);
+          else candidates.set(candidate.sessionId, [candidate]);
+        }
+        const groups: WorkspaceProcessGroup[] = [];
+        let remaining = sessionProcessLimit;
+        let truncated = false;
+        for (const [sessionId, processes] of candidates) {
+          const page = await read(sessionId);
+          if (!page || !ended(page)) continue;
+          if (processes.length > remaining) truncated = true;
+          if (!remaining) break;
+          const { id, title, status, project } = page.session;
+          const revision = revisionFor(page);
+          const visible = processes.slice(0, remaining);
+          groups.push({
+            session: { id, title, status, project },
+            revision,
+            processes: preview(revision, visible),
+          });
+          remaining -= visible.length;
+        }
+        if (!(await authorize())) return fail(res, 403, '进程清理权限已失效，请重新登录');
+        return res.json({ groups, truncated });
       }
-      if (selection.data.revision !== revision) return fail(res, 409, '会话有更新，请重新扫描进程');
-      const targets = [];
-      for (const { pid, token } of selection.data.processes) {
-        const [startedAt, signature] = token.split('.');
-        if (
-          !timingSafeEqual(Buffer.from(signature, 'hex'), Buffer.from(sign(pid, startedAt), 'hex'))
-        )
-          return fail(res, 409, '进程列表已失效，请重新扫描进程');
-        targets.push({ pid, startedAt });
+      const versions = new Map<string, string>();
+      const targets: Parameters<typeof stopWindowsSessionProcesses>[0] = [];
+      for (const { sessionId, revision, processes } of selection) {
+        const page = await read(sessionId);
+        if (!page) return fail(res, 404, '找不到此会话');
+        if (!ended(page)) return fail(res, 409, '会话仍在运行，请重新扫描进程');
+        if (revision !== revisionFor(page)) return fail(res, 409, '会话有更新，请重新扫描进程');
+        for (const { pid, token } of processes) {
+          const [startedAt, signature] = token.split('.');
+          if (
+            !timingSafeEqual(
+              Buffer.from(signature, 'hex'),
+              Buffer.from(sign(revision, pid, startedAt), 'hex'),
+            )
+          )
+            return fail(res, 409, '进程列表已失效，请重新扫描进程');
+          targets.push({ sessionId, pid, startedAt });
+        }
+        versions.set(sessionId, page.version);
       }
       if (!(await authorize())) return fail(res, 403, '进程清理权限已失效，请重新登录');
-      if (!source.allowsSession(id) || (await source.version(id)) !== page.version)
-        return fail(res, 409, '会话有更新，请重新扫描进程');
+      for (const [sessionId, version] of versions) {
+        if (!source.allowsSession(sessionId) || (await source.version(sessionId)) !== version)
+          return fail(res, 409, '会话有更新，请重新扫描进程');
+      }
       signal.throwIfAborted();
-      if (source.activity(id)?.running) return fail(res, 409, '请等当前会话结束后再清理进程');
-      auth.log('session-process-cleanup', identity.user.username, req.ip || '');
-      const results = await windowsSessionProcesses(id, signal, targets);
+      if ([...versions.keys()].some((sessionId) => source.activity(sessionId)?.running))
+        return fail(res, 409, '会话仍在运行，请重新扫描进程');
+      auth.log(
+        id ? 'session-process-cleanup' : 'workspace-process-cleanup',
+        identity.user.username,
+        req.ip || '',
+      );
+      const results = await stopWindowsSessionProcesses(targets, signal);
       return res.json({ results });
     } catch {
       if (signal.aborted) {

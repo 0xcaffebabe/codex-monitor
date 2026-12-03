@@ -70,6 +70,7 @@ type Peer = {
   nowReads: Map<string, (result?: LarkNowResult) => void>;
   replies: Map<string, PendingLarkReply>;
   privacyWork: boolean;
+  workspaceProcessCleanup: boolean;
   clientUpdate: boolean;
   attachments: Map<string, (frame: Frame) => void>;
   resources: (HostResourceSample & { receivedAt: number }) | null;
@@ -141,6 +142,7 @@ export class WorkspaceGateway {
         ...workspace,
         online: !!peer?.ready,
         privacyWorkSupported: !!(peer?.ready && peer.privacyWork),
+        ...(peer?.ready && peer.workspaceProcessCleanup && { workspaceProcessCleanup: true }),
         ...(includeUpdates && workspace.id !== 'local' && {
           clientUpdateSupported: !!(peer?.ready && peer.clientUpdate),
           clientUpdate: this.clientUpdate(workspace.id)?.status,
@@ -254,6 +256,7 @@ export class WorkspaceGateway {
       nowReads: new Map(),
       replies: new Map(),
       privacyWork: false,
+      workspaceProcessCleanup: false,
       clientUpdate: false,
       attachments: new Map(),
       resources: null,
@@ -296,6 +299,7 @@ export class WorkspaceGateway {
           peer.larkHelp = !!frame.capabilities?.larkHelp;
           peer.larkNow = !!frame.capabilities?.larkNow;
           peer.privacyWork = frame.platform === 'win32' && !!frame.capabilities?.privacyWork;
+          peer.workspaceProcessCleanup = frame.platform === 'win32' && !!frame.capabilities?.workspaceProcessCleanup;
           peer.clientUpdate = id !== 'local' && !!frame.capabilities?.clientUpdate;
           clearTimeout(handshake);
           void sendFrame(socket, {
@@ -812,7 +816,7 @@ export class WorkspaceGateway {
     if (!peer?.ready) return fail(res, 503, '工作空间已离线，等待 client 重新连接');
     const route = '/api' + req.url;
     if (!workspacePath(req.method, route)) return fail(res, 404, '工作空间接口不存在');
-    const adminSessionRoute = /^\/api\/sessions\/[A-Za-z0-9_-]+\/(?:file-preview|processes)(?:[/?]|$)/.test(route);
+    const adminSessionRoute = /^\/api\/sessions\/(?:process-cleanup|[A-Za-z0-9_-]+\/(?:file-preview|processes))(?:[/?]|$)/i.test(route);
     if (
       req.identity!.user.role !== 'admin' &&
       (req.method !== 'GET' || adminSessionRoute || /^\/api\/(?:control|uploads)(?:[/?]|$)/.test(route))

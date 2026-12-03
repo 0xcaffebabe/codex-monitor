@@ -123,6 +123,10 @@ export interface SessionPage {
 export type SessionProcessSelection = { pid: number; token: string };
 export type SessionProcess = SessionProcessSelection & { name: string };
 export type SessionProcessPreview = { revision: string; processes: SessionProcess[] };
+export type WorkspaceProcessGroup = SessionProcessPreview & {
+  session: Pick<Session, 'id' | 'title' | 'project' | 'status'>;
+};
+export type WorkspaceProcessPreview = { groups: WorkspaceProcessGroup[]; truncated: boolean };
 export type SessionProcessResult = {
   pid: number;
   status: 'stopped' | 'skipped' | 'failed';

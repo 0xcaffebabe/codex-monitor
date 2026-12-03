@@ -41,6 +41,7 @@ export type ManagedWorkspace = {
   buildCommitAt?: number | null;
   privacyWorkEnabled?: boolean;
   privacyWorkSupported?: boolean;
+  workspaceProcessCleanup?: boolean;
   clientUpdateSupported?: boolean;
   clientUpdate?: ClientUpdateStatus;
   resources?: WorkspaceResources | null;

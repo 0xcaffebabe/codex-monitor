@@ -15,7 +15,7 @@ import { FilePreviewDialog } from './FilePreviewDialog';
 import { MobileOutline } from './MobileOutline';
 import { Outline } from './Outline';
 import { Timeline } from './Timeline';
-import { SessionProcesses } from './SessionProcesses';
+import { ProcessCleanup } from '../processes/ProcessCleanup';
 import { useSessionActions } from './useSessionActions';
 import { DetailProps, useTimeline } from './useTimeline';
 import { ComputerUseTimeline } from './ComputerUseTimeline';
@@ -189,7 +189,7 @@ export function Detail(
         </Suspense>
       )}
       {session && processSession === session.id && (
-        <SessionProcesses
+        <ProcessCleanup
           key={session.id}
           sessionId={session.id}
           workspaceId={workspaceId}

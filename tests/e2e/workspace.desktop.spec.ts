@@ -1004,6 +1004,67 @@ test('two clients with the same session ID isolate draft, history and message de
   expect(other.control.sends).toBe(1);
 });
 
+test('workspace process cleanup groups candidates and requires an explicit selection', async ({
+  signedIn: { browserPage: page },
+  monitor,
+}) => {
+  const name = '进程清理测试工作空间';
+  const target = await monitor.addWorkspace(name, '测试会话');
+  const endpoint = `/api/workspaces/${target.id}/sessions/process-cleanup`;
+  const completed = {
+    session: { id: ids.modern, title: '前端预览', project: '前端项目', status: 'completed' },
+    revision: 'completed-revision',
+    processes: [{ pid: 4310, name: 'node.exe', token: 'front' }],
+  };
+  const failed = {
+    session: { id: ids.legacy, title: '失败的脚本', project: '服务项目', status: 'failed' },
+    revision: 'failed-revision',
+    processes: [
+      { pid: 4312, name: 'python.exe', token: 'back' },
+      { pid: 4314, name: 'node.exe', token: 'watch' },
+    ],
+  };
+  if (process.platform !== 'win32' || process.arch === 'ia32') {
+    await page.route((url) => url.pathname === '/api/workspaces', async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      for (const item of body.workspaces) {
+        if (item.id === target.id) item.workspaceProcessCleanup = true;
+      }
+      await route.fulfill({ response, json: body });
+    });
+  }
+  await page.route((url) => url.pathname === endpoint, async (route) => {
+    if (route.request().method() === 'GET')
+      return route.fulfill({ json: { groups: [completed, failed], truncated: false } });
+    await route.fulfill({ json: { results: [
+      { pid: 4310, status: 'stopped' }, { pid: 4312, status: 'stopped' },
+    ] } });
+  });
+  await page.getByRole('button', { name: '管理工作空间' }).click();
+  const row = page.getByRole('article').filter({ hasText: name });
+  await row.getByRole('button', { name: '清理残留进程' }).click();
+  const dialog = page.getByRole('dialog', { name: '清理残留进程' });
+  const front = dialog.getByRole('group', { name: completed.session.title });
+  const back = dialog.getByRole('group', { name: failed.session.title });
+  await expect(front.getByText('已完成')).toBeVisible();
+  await expect(back.getByText('执行失败')).toBeVisible();
+  await expect(dialog.getByRole('button', { name: '终止所选（0）' })).toBeDisabled();
+  await front.getByRole('checkbox', { name: /全部进程/ }).check();
+  await back.getByRole('checkbox', { name: /python\.exe.*4312/ }).check();
+  const submitted = page.waitForRequest((req) =>
+    req.method() === 'POST' && new URL(req.url()).pathname === endpoint,
+  );
+  await dialog.getByRole('button', { name: '终止所选（2）' }).click();
+  expect((await submitted).postDataJSON()).toEqual({
+    groups: [
+      { sessionId: ids.modern, revision: completed.revision, processes: [{ pid: 4310, token: 'front' }] },
+      { sessionId: ids.legacy, revision: failed.revision, processes: [{ pid: 4312, token: 'back' }] },
+    ],
+  });
+  await expect(dialog.getByRole('status')).toHaveText('已终止 2 个进程。');
+});
+
 test('an admin can copy the full connection command for an existing remote workspace', async ({
   signedIn: { browserPage: page },
   context,

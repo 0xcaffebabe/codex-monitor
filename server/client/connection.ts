@@ -31,6 +31,7 @@ import {
 import { limitMarkdown } from '../notifications/markdown-limit.js';
 import { HostResourceSampler } from './resources.js';
 import { PrivacyWork } from './privacy-work.js';
+import { supportsProcessCleanup } from '../windows-session-processes.js';
 import { HOST_RESOURCE_INTERVAL_MS } from '../../src/workspaces.js';
 import type { ClientUpdateChannel, UpdateStatus } from './update-channel.js';
 
@@ -265,6 +266,7 @@ export class MonitorClient {
               larkHelp: true,
               larkNow: true,
               privacyWork: process.platform === 'win32',
+              workspaceProcessCleanup: supportsProcessCleanup,
               clientUpdate: this.options.updates ? true : undefined,
             },
             version: PROTOCOL_VERSION,

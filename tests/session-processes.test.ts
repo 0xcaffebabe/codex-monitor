@@ -5,17 +5,48 @@ import { once } from 'node:events';
 import { rmSync } from 'node:fs';
 import net from 'node:net';
 import { createInterface } from 'node:readline';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import { createApp } from '../server/app.js';
+import type { WorkspaceProcessPreview } from '../src/types.js';
 import {
+  scanWindowsSessionProcesses,
+  stopWindowsSessionProcesses,
   supportsProcessCleanup,
-  windowsSessionProcesses,
 } from '../server/windows-session-processes.js';
 import { FixtureDesktop } from './control-fixture.js';
 import { fixture, ids } from './fixture.js';
 
+async function startListener(t: TestContext, sessionId: string) {
+  const child = spawn(
+    process.execPath,
+    [
+      '-e',
+      `const server = require('node:net').createServer();
+      server.listen(0, '127.0.0.1', () => console.log(server.address().port));`,
+    ],
+    {
+      env: { ...process.env, CODEX_THREAD_ID: sessionId },
+      windowsHide: true,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    },
+  );
+  const closed = once(child, 'close');
+  t.after(async () => {
+    child.kill();
+    await closed;
+  });
+  const lines = createInterface({ input: child.stdout! });
+  const port = await Promise.race([
+    once(lines, 'line').then(([line]) => Number(line)),
+    closed.then(() => {
+      throw new Error('Fixture listener exited early');
+    }),
+  ]);
+  return { child, pid: child.pid!, port, closed };
+}
+
 test(
-  'session process API requires an authorized device, an ended in-scope session and a signed preview',
+  'process cleanup APIs require authorization and signed previews and group only ended in-scope sessions',
   {
     skip: !supportsProcessCleanup,
   },
@@ -42,12 +73,12 @@ test(
     const owner = await service.auth.setup('owner', 'process-cleanup-test-password!');
     const { token } = service.auth.issue(owner, 'fixture');
     const base = `http://127.0.0.1:${(http.address() as net.AddressInfo).port}/api/sessions`;
-    const request = (id: string, body?: unknown, bearer = token) =>
-      fetch(`${base}/${id}/processes`, {
+    const request = (id: string | undefined, body?: unknown, bearer = token) =>
+      fetch(`${base}/${id ? id + '/processes' : 'process-cleanup'}`, {
         method: body ? 'POST' : 'GET',
         headers: { Authorization: 'Bearer ' + bearer, 'Content-Type': 'application/json' },
         body: body ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(20000),
       });
 
     assert.equal((await request(ids.modern, undefined, '')).status, 401);
@@ -77,6 +108,73 @@ test(
     });
     assert.equal(response.status, 409);
     assert.match((await response.json()).error, /进程列表已失效/);
+
+    service.source.include(ids.legacy);
+    service.source.include(ids.archived);
+    data.hist
+      .prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+      .run(ids.archived, 'running-turn', 1, 'inProgress', now, null);
+    data.hist
+      .prepare('UPDATE thread_turns SET status=? WHERE thread_id=?')
+      .run('failed', ids.modern);
+    await service.source.refresh(true);
+    const failed = await startListener(t, ids.modern);
+    const completed = await startListener(t, ids.legacy);
+    const running = await startListener(t, ids.archived);
+    const outsideScope = await startListener(t, ids.child);
+
+    const scan = async () => {
+      const result = await request(undefined);
+      assert.equal(result.status, 200);
+      const { groups, truncated }: WorkspaceProcessPreview = await result.json();
+      assert.equal(truncated, false);
+      assert.deepEqual(
+        new Map(
+          groups.map(({ session, processes }) => [
+            session.id,
+            [session.status, ...processes.map(({ pid }) => pid)],
+          ]),
+        ),
+        new Map([
+          [ids.modern, ['failed', failed.pid]],
+          [ids.legacy, ['completed', completed.pid]],
+        ]),
+      );
+      return groups.map(({ session, revision, processes }) => ({
+        sessionId: session.id,
+        revision,
+        processes: processes.map(({ pid, token }) => ({ pid, token })),
+      }));
+    };
+    const groups = await scan();
+    data.hist
+      .prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+      .run(ids.modern, 'resumed-turn', 2, 'inProgress', now, null);
+    assert.equal((await request(undefined, { groups })).status, 409);
+    assert.equal(completed.child.exitCode, null);
+    assert.equal(failed.child.exitCode, null);
+    data.hist
+      .prepare('DELETE FROM thread_turns WHERE thread_id=? AND turn_id=?')
+      .run(ids.modern, 'resumed-turn');
+    await service.source.refresh(true);
+
+    const result = await request(undefined, { groups: await scan() });
+    assert.equal(result.status, 200);
+    assert.deepEqual(
+      new Map(
+        (await result.json()).results.map(({ pid, status }: { pid: number; status: string }) => [
+          pid,
+          status,
+        ]),
+      ),
+      new Map([
+        [failed.pid, 'stopped'],
+        [completed.pid, 'stopped'],
+      ]),
+    );
+    await Promise.all([failed.closed, completed.closed]);
+    assert.equal(running.child.exitCode, null);
+    assert.equal(outsideScope.child.exitCode, null);
   },
 );
 
@@ -88,39 +186,8 @@ test(
   },
   async (t) => {
     const id = randomUUID();
-    const start = async (marker: string) => {
-      const child = spawn(
-        process.execPath,
-        [
-          '-e',
-          `
-      const server = require('node:net').createServer();
-      server.listen(0, '127.0.0.1', () => console.log(server.address().port));
-    `,
-        ],
-        {
-          env: { ...process.env, CODEX_THREAD_ID: marker },
-          windowsHide: true,
-          stdio: ['ignore', 'pipe', 'ignore'],
-        },
-      );
-      const closed = once(child, 'close');
-      t.after(async () => {
-        child.kill();
-        await closed;
-      });
-      const lines = createInterface({ input: child.stdout! });
-      const port = await Promise.race([
-        once(lines, 'line').then(([line]) => Number(line)),
-        closed.then(() => {
-          throw new Error('Fixture listener exited early');
-        }),
-      ]);
-      return { child, pid: child.pid!, port, closed };
-    };
-
-    const match = await start(id);
-    const other = await start(randomUUID());
+    const match = await startListener(t, id);
+    const other = await startListener(t, randomUUID());
     const times = execFileSync(
       'powershell.exe',
       [
@@ -138,15 +205,18 @@ test(
     const matchTime = times.get(match.pid)!;
     const otherTime = times.get(other.pid)!;
 
-    assert.deepEqual(await windowsSessionProcesses(id, AbortSignal.timeout(18000)), [
-      { pid: match.pid, startedAt: matchTime, name: 'node.exe' },
+    assert.deepEqual(await scanWindowsSessionProcesses(AbortSignal.timeout(18000), id), [
+      { sessionId: id, pid: match.pid, startedAt: matchTime, name: 'node.exe' },
     ]);
 
     const signal = AbortSignal.timeout(18000);
-    const skipped = await windowsSessionProcesses(id, signal, [
-      { pid: match.pid, startedAt: String(BigInt(matchTime) - 1n) },
-      { pid: other.pid, startedAt: otherTime },
-    ]);
+    const skipped = await stopWindowsSessionProcesses(
+      [
+        { sessionId: id, pid: match.pid, startedAt: String(BigInt(matchTime) - 1n) },
+        { sessionId: id, pid: other.pid, startedAt: otherTime },
+      ],
+      signal,
+    );
     assert.deepEqual(skipped, [
       { pid: match.pid, status: 'skipped' },
       { pid: other.pid, status: 'skipped' },
@@ -155,9 +225,10 @@ test(
     assert.equal(other.child.exitCode, null);
 
     assert.deepEqual(
-      await windowsSessionProcesses(id, AbortSignal.timeout(18000), [
-        { pid: match.pid, startedAt: matchTime },
-      ]),
+      await stopWindowsSessionProcesses(
+        [{ sessionId: id, pid: match.pid, startedAt: matchTime }],
+        AbortSignal.timeout(18000),
+      ),
       [{ pid: match.pid, status: 'stopped' }],
     );
     await match.closed;

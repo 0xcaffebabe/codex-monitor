@@ -5,7 +5,7 @@ import type { SessionProcessResult } from '../src/types.js';
 
 export const supportsProcessCleanup = process.platform === 'win32' && process.arch !== 'ia32';
 export const sessionProcessLimit = 64;
-type ProcessIdentity = { pid: number; startedAt: string };
+type ProcessIdentity = { pid: number; startedAt: string; sessionId: string };
 type ProcessCandidate = ProcessIdentity & { name: string };
 const execute = promisify(execFile);
 
@@ -88,21 +88,21 @@ public static class CodexSessionProcess {
         return new IntPtr(size == 4 ? BitConverter.ToUInt32(bytes, 0) : BitConverter.ToInt64(bytes, 0));
     }
 
-    static bool HasThread(SafeProcessHandle process, string id) {
+    static string ReadThread(SafeProcessHandle process) {
         var wow64 = ReadProcessInfo(process, Wow64Information, 1);
-        if (wow64 == null) return false;
+        if (wow64 == null) return null;
         var peb = wow64[0] != IntPtr.Zero ? wow64 : ReadProcessInfo(process, BasicInformation, 6);
         var isWow64 = wow64[0] != IntPtr.Zero;
         var address = peb == null ? IntPtr.Zero : peb[isWow64 ? 0 : 1];
-        if (address == IntPtr.Zero) return false;
+        if (address == IntPtr.Zero) return null;
         int size = isWow64 ? 4 : 8;
         var parameters = ReadPointer(process, IntPtr.Add(address, isWow64 ? 0x10 : 0x20), size);
-        if (parameters == IntPtr.Zero) return false;
+        if (parameters == IntPtr.Zero) return null;
         var environment = ReadPointer(process, IntPtr.Add(parameters, isWow64 ? 0x48 : 0x80), size);
-        if (environment == IntPtr.Zero || (environment.ToInt64() & 1) != 0) return false;
+        if (environment == IntPtr.Zero || (environment.ToInt64() & 1) != 0) return null;
 
         // Read to page boundaries and keep only entries the length of the marker.
-        var entry = new StringBuilder(ThreadVariable.Length + id.Length);
+        var entry = new StringBuilder(ThreadVariable.Length + 36);
         var page = new byte[Environment.SystemPageSize];
         int length = 0;
         for (int offset = 0; offset < 256 * 1024;) {
@@ -110,7 +110,7 @@ public static class CodexSessionProcess {
             int count = page.Length - (int)(start.ToInt64() & (page.Length - 1));
             IntPtr read;
             if (!ReadProcessMemory(process, start, page, new IntPtr(count), out read) || read.ToInt64() != count)
-                return false;
+                return null;
             for (int i = 0; i < count; i += 2) {
                 var character = (char)(page[i] | (page[i + 1] << 8));
                 if (character != '\0') {
@@ -118,18 +118,21 @@ public static class CodexSessionProcess {
                     length++;
                     continue;
                 }
-                if (length == 0) return false;
+                if (length == 0) return null;
                 if (length == entry.Capacity) {
                     string value = entry.ToString();
-                    if (value.StartsWith(ThreadVariable, StringComparison.OrdinalIgnoreCase) &&
-                        value.Substring(ThreadVariable.Length) == id) return true;
+                    if (value.StartsWith(ThreadVariable, StringComparison.OrdinalIgnoreCase)) {
+                        string thread = value.Substring(ThreadVariable.Length);
+                        Guid parsed;
+                        return Guid.TryParseExact(thread, "D", out parsed) ? thread : null;
+                    }
                 }
                 entry.Clear();
                 length = 0;
             }
             offset += count;
         }
-        return false;
+        return null;
     }
 
     static bool SameUser(SafeProcessHandle process, SecurityIdentifier owner) {
@@ -152,8 +155,10 @@ public static class CodexSessionProcess {
             int size = image.Capacity;
             if (!QueryFullProcessImageName(process, 0, image, ref size)) return null;
             string name = Path.GetFileName(image.ToString());
-            if (ProtectedImages.Contains(name) || !HasThread(process, id)) return null;
-            if (!stop) return new[] { startedAt, name };
+            if (ProtectedImages.Contains(name)) return null;
+            string thread = ReadThread(process);
+            if (thread == null || (!String.IsNullOrEmpty(id) && thread != id)) return null;
+            if (!stop) return new[] { startedAt, name, thread };
 
             // The same kernel handle is used for validation and termination.
             if (WaitForSingleObject(process, 0) == 0) return null;
@@ -172,7 +177,7 @@ $result = if ($null -ne $request.targets) {
   foreach ($target in $request.targets) {
     $status = 'skipped'
     if (!$protected.Contains($target.pid)) {
-      $match = [CodexSessionProcess]::Inspect($target.pid, $request.id, $target.startedAt, $owner)
+      $match = [CodexSessionProcess]::Inspect($target.pid, $target.sessionId, $target.startedAt, $owner)
       if ($null -ne $match) { $status = $match[0] }
     }
     [pscustomobject]@{ pid = $target.pid; status = $status }
@@ -184,27 +189,22 @@ $result = if ($null -ne $request.targets) {
     if ($protected.Contains($candidatePid)) { continue }
     $match = [CodexSessionProcess]::Inspect($candidatePid, $request.id, $null, $owner)
     if ($null -eq $match) { continue }
-    [pscustomobject]@{ pid = $candidatePid; startedAt = $match[0]; name = $match[1] }
-    if (++$count -ge $request.limit) { break }
+    [pscustomobject]@{ pid = $candidatePid; startedAt = $match[0]; name = $match[1]; sessionId = $match[2] }
+    if ($request.id -and ++$count -ge $request.limit) { break }
   }
 }
 [Console]::WriteLine((ConvertTo-Json -InputObject @($result | Where-Object { $null -ne $_ }) -Compress))
 `;
 
-export function windowsSessionProcesses(
-  id: string,
+export const scanWindowsSessionProcesses = (signal: AbortSignal, id?: string) =>
+  runWindowsSessionProcesses<ProcessCandidate>({ id }, signal);
+export const stopWindowsSessionProcesses = (targets: ProcessIdentity[], signal: AbortSignal) =>
+  runWindowsSessionProcesses<SessionProcessResult>({ targets }, signal);
+
+async function runWindowsSessionProcesses<T>(
+  request: { id?: string; targets?: ProcessIdentity[] },
   signal: AbortSignal,
-): Promise<ProcessCandidate[]>;
-export function windowsSessionProcesses(
-  id: string,
-  signal: AbortSignal,
-  targets: ProcessIdentity[],
-): Promise<SessionProcessResult[]>;
-export async function windowsSessionProcesses(
-  id: string,
-  signal: AbortSignal,
-  targets?: ProcessIdentity[],
-) {
+): Promise<T[]> {
   const powershell = path.join(
     process.env.SystemRoot || 'C:\\Windows',
     'System32/WindowsPowerShell/v1.0/powershell.exe',
@@ -217,11 +217,11 @@ export async function windowsSessionProcesses(
       '-EncodedCommand',
       Buffer.from(script, 'utf16le').toString('base64'),
     ],
-    { windowsHide: true, signal, timeout: 25000, maxBuffer: 64 * 1024, encoding: 'utf8' },
+    { windowsHide: true, signal, timeout: 25000, maxBuffer: 1024 * 1024, encoding: 'utf8' },
   );
   task.child.stdin?.on('error', () => {});
   task.child.stdin?.end(
-    JSON.stringify({ id, targets, monitorPid: process.pid, limit: sessionProcessLimit }),
+    JSON.stringify({ ...request, monitorPid: process.pid, limit: sessionProcessLimit }),
   );
   const { stdout } = await task;
   return JSON.parse(stdout);
