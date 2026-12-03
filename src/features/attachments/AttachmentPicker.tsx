@@ -2,6 +2,7 @@ import { LoaderCircle, MessageSquareQuote, Paperclip, Plus, X } from 'lucide-rea
 import { useState, type ReactNode } from 'react';
 import { Popover } from '../../shared/ui/Popover';
 import { sizeLabel } from './attachment-model';
+import { AttachmentPreviewDialog } from './AttachmentPreviewDialog';
 import { ProjectFilePicker, type ProjectFileOptions } from './ProjectFilePicker';
 import { Thumbnail } from './Thumbnail';
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES, type Attachment } from '../../attachment-types';
@@ -28,6 +29,8 @@ export function AttachmentPicker({
 }) {
   const { input, progress, upload, remove } = picker;
   const [referencing, setReferencing] = useState(false);
+  const [previewId, setPreviewId] = useState<string>();
+  const preview = attachments.find((attachment) => attachment.id === previewId);
   const attachmentsDisabled = disabled || !!progress || attachments.length >= MAX_ATTACHMENTS;
   return (
     <div className="attachment-picker">
@@ -105,13 +108,25 @@ export function AttachmentPicker({
         <ul className="attachment-list" aria-label="待发送附件">
           {attachments.map((attachment) => (
             <li key={attachment.id}>
-              <span className="attachment-thumbnail">
-                <Thumbnail attachment={attachment} workspaceId={workspaceId} />
-              </span>
-              <span className="attachment-meta">
-                <strong title={attachment.name}>{attachment.name}</strong>
-                <small>{sizeLabel(attachment.size)}</small>
-              </span>
+              <button
+                type="button"
+                className="attachment-preview-trigger"
+                aria-label={`预览附件 ${attachment.name}`}
+                aria-haspopup="dialog"
+                title={`预览附件 ${attachment.name}`}
+                onClick={(event) => {
+                  event.currentTarget.focus({ preventScroll: true });
+                  setPreviewId(attachment.id);
+                }}
+              >
+                <span className="attachment-thumbnail" aria-hidden="true">
+                  <Thumbnail attachment={attachment} workspaceId={workspaceId} />
+                </span>
+                <span className="attachment-meta">
+                  <strong>{attachment.name}</strong>
+                  <small>{sizeLabel(attachment.size)}</small>
+                </span>
+              </button>
               <button
                 type="button"
                 className="icon-button"
@@ -130,6 +145,14 @@ export function AttachmentPicker({
           <LoaderCircle className="spin" size={13} />
           {progress}
         </p>
+      )}
+      {preview && (
+        <AttachmentPreviewDialog
+          key={preview.id}
+          attachment={preview}
+          workspaceId={workspaceId}
+          onClose={() => setPreviewId(undefined)}
+        />
       )}
       {referencing && (
         <SessionPickerDialog

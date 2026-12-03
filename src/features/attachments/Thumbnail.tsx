@@ -1,5 +1,5 @@
 import { FileText, Image } from 'lucide-react';
-import { imageType } from './attachment-model';
+import { attachmentKind } from './attachment-model';
 import { ThumbnailProps, useThumbnail } from './useThumbnail';
 
 export function Thumbnail(props: ThumbnailProps) {
@@ -7,7 +7,7 @@ export function Thumbnail(props: ThumbnailProps) {
   const { url } = useThumbnail(props);
   return url ? (
     <img src={url} alt={attachment.name} />
-  ) : imageType(attachment.type) ? (
+  ) : attachmentKind(attachment) === 'image' ? (
     <Image size={19} />
   ) : (
     <FileText size={19} />
