@@ -1,7 +1,13 @@
 import { Popover } from '../../shared/ui/Popover';
 import type { SessionContext } from '../../types';
 
-export function ContextUsageRing({ context }: { context?: SessionContext }) {
+export function ContextUsageRing({
+  context,
+  placement,
+}: {
+  context?: SessionContext;
+  placement?: 'above' | 'below';
+}) {
   const percent = context?.percent;
   const used = context?.usedTokens;
   const limit = context?.limitTokens;
@@ -19,6 +25,7 @@ export function ContextUsageRing({ context }: { context?: SessionContext }) {
       displayLabel=""
       description={usage ? `${status}，${usage}` : status}
       className={`context-ring-trigger${severity}`}
+      placement={placement}
       icon={
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
           <circle

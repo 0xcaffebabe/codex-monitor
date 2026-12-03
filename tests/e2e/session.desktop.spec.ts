@@ -64,6 +64,7 @@ test('the conversation outline leaves space before messages in desktop layouts',
   await expectOutlineGutter(localPane);
   await expectOutlineGutter(remotePane);
 
+  await localPane.getByRole('button', { name: '更多会话操作' }).click();
   await localPane.getByRole('button', { name: '放大此会话' }).click();
   await expect(remotePane).toBeHidden();
   await expectOutlineGutter(localPane);

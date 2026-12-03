@@ -8,8 +8,6 @@ import {
   GripVertical,
   History,
   LayoutGrid,
-  Maximize2,
-  Minimize2,
   Monitor,
   MessageCircleQuestion,
   SquarePen,
@@ -31,6 +29,7 @@ import type { AttentionSession, AttentionWorkspace } from '../../attention-types
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { useTaskWatches } from '../attention/useTaskWatches';
+import { ContextUsageRing } from '../control/ContextUsageRing';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { UsageDialog } from '../usage/UsageDialog';
@@ -690,6 +689,7 @@ function OverviewPane({
           hidden,
           approval,
           anchor: pane,
+          resize: focusMode ? undefined : { expanded, toggle: onExpand },
           leading: reorder && (
             <button
               type="button"
@@ -722,15 +722,7 @@ function OverviewPane({
                   </div>}
                 </Popover>
               )}
-              {!focusMode && <button
-                type="button"
-                className="icon-button"
-                title={expanded ? '恢复分屏' : '放大此会话'}
-                aria-label={expanded ? '恢复分屏' : '放大此会话'}
-                onClick={onExpand}
-              >
-                {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-              </button>}
+              <ContextUsageRing context={page?.context} placement="below" />
               <button
                 type="button"
                 className="icon-button"

@@ -4,6 +4,11 @@ import type { Locator } from '@playwright/test';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
+async function openOverviewPaneActions(pane: Locator) {
+  await pane.getByRole('button', { name: '更多会话操作' }).click();
+  return pane.getByRole('dialog', { name: '更多会话操作' });
+}
+
 async function openOverviewEditor(pane: Locator) {
   await pane.getByRole('button', { name: /^(追加|发送)消息$/ }).click();
   const editor = pane.locator('dialog.overview-compose-dialog');
@@ -88,8 +93,10 @@ test('overview shortcuts open usage and workspace management over an expanded se
   const overviewUrl = page.url();
   const overview = page.getByRole('dialog', { name: '任务全览' });
   const pane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
+  const remotePane = overview.getByRole('region', { name: `${remoteName} · ${remoteTitle}` });
   await overview.getByRole('button', { name: '切换到分屏' }).click();
-  await pane.getByRole('button', { name: '放大此会话' }).click();
+  await expect(remotePane).toBeVisible();
+  await (await openOverviewPaneActions(pane)).getByRole('button', { name: '放大此会话' }).click();
   const more = overview.getByRole('button', { name: '更多全览操作' });
   const usageTrigger = overview.getByRole('button', { name: '用量统计', exact: true });
   const usage = page.getByRole('dialog', { name: '用量统计', exact: true });
@@ -113,7 +120,7 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await page.keyboard.press('Escape');
   await expect(usage).toBeHidden();
   await expect(more).toBeFocused();
-  await expect(pane.getByRole('button', { name: '恢复分屏' })).toBeVisible();
+  await expect(remotePane).toBeHidden();
   await expect(page).toHaveURL(overviewUrl);
 
   const workspaceTrigger = overview.getByRole('button', { name: '工作空间', exact: true });
@@ -126,7 +133,7 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await page.keyboard.press('Escape');
   await expect(manager).toBeHidden();
   await expect(workspaceTrigger).toBeFocused();
-  await expect(pane.getByRole('button', { name: '恢复分屏' })).toBeVisible();
+  await expect(remotePane).toBeHidden();
   await expect(page).toHaveURL(overviewUrl);
 
   await page.setViewportSize({ width: 390, height: 844 });
@@ -136,7 +143,7 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await usage.getByRole('button', { name: '关闭用量统计' }).click();
   await workspaceTrigger.click();
   await manager.getByRole('button', { name: '关闭工作空间管理' }).click();
-  await expect(pane.getByRole('button', { name: '恢复分屏' })).toBeVisible();
+  await expect(remotePane).toBeHidden();
 
   await more.click();
   await usageTrigger.click();
@@ -167,7 +174,7 @@ test('the overview opens session information and usage for the selected pane', a
   const effort = info.locator('dl > div').filter({ hasText: '思考级别' }).locator('dd');
 
   await overview.getByRole('button', { name: '切换到分屏' }).click();
-  await remotePane.getByRole('button', { name: '放大此会话' }).click();
+  await (await openOverviewPaneActions(remotePane)).getByRole('button', { name: '放大此会话' }).click();
   const usageResponse = page.waitForResponse((response) => {
     const url = new URL(response.url());
     return url.pathname.endsWith('/usage') && url.searchParams.get('session') === ids.modern;
@@ -187,7 +194,7 @@ test('the overview opens session information and usage for the selected pane', a
   await expect(remoteTrigger).toBeFocused();
   await expect(page).toHaveURL(overviewUrl);
 
-  await remotePane.getByRole('button', { name: '恢复分屏' }).click();
+  await (await openOverviewPaneActions(remotePane)).getByRole('button', { name: '恢复分屏' }).click();
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   await localPane.getByRole('button', { name: '会话信息' }).click();
   await expect(info.locator('.detail-full-title')).toHaveText(localTitle);
@@ -222,7 +229,7 @@ test('the overview previews linked files from the workspace of each pane', async
   const targetLine = preview.locator('[data-target-line]');
 
   await overview.getByRole('button', { name: '切换到分屏' }).click();
-  await remotePane.getByRole('button', { name: '放大此会话' }).click();
+  await (await openOverviewPaneActions(remotePane)).getByRole('button', { name: '放大此会话' }).click();
   await expect(remotePane.getByRole('link', { name: '网页' })).toHaveAttribute(
     'href',
     'https://example.com/docs',
@@ -238,7 +245,7 @@ test('the overview previews linked files from the workspace of each pane', async
   await expect(remoteLink).toBeFocused();
   await expect(page).toHaveURL(overviewUrl);
 
-  await remotePane.getByRole('button', { name: '恢复分屏' }).click();
+  await (await openOverviewPaneActions(remotePane)).getByRole('button', { name: '恢复分屏' }).click();
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   await localPane.getByRole('button', { name: '结果日志' }).click();
   await expect(targetLine).toContainText('本机文件内容');
@@ -434,6 +441,7 @@ test('overview focus mode preserves reading position and highlights questions an
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   const remotePane = overview.getByRole('region', { name: `${remoteName} · ${remoteTitle}` });
   const timeline = localPane.getByRole('region', { name: '会话时间线' });
+  await expect(localPane.getByRole('button', { name: '上下文用量', exact: true })).toBeVisible();
   await expect(timeline.getByText('全览阅读位置 37', { exact: true })).toBeVisible();
   await timeline.hover();
   await page.mouse.wheel(0, -400);
@@ -484,7 +492,10 @@ test('long overview titles leave the pane controls clickable', async ({
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
     expect(await heading.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
-    await pane.getByRole('button', { name: '放大此会话' }).click({ trial: true });
+    await pane.getByRole('button', { name: '上下文用量', exact: true }).click();
+    const usage = pane.getByRole('dialog', { name: '上下文用量' });
+    await expect(usage).toBeInViewport();
+    await usage.getByRole('button', { name: '关闭上下文用量' }).click();
     await pane.getByRole('button', { name: '打开会话详情' }).click({ trial: true });
     await pane.getByRole('button', { name: '追加消息' }).click({ trial: true });
   }
@@ -552,13 +563,14 @@ test('running overview follows and sends messages independently across workspace
   await expectOverviewDraft(localPane, '本机分屏草稿');
   await expectOverviewDraft(remotePane, '远程分屏草稿');
 
-  await remotePane.getByRole('button', { name: '放大此会话' }).click();
+  const localContext = localPane.getByRole('button', { name: '上下文用量', exact: true });
+  const remoteContext = remotePane.getByRole('button', { name: '上下文用量', exact: true });
+  await expect(localContext).toHaveAccessibleDescription(/上下文窗口上限未知/);
+  await expect(remoteContext).toHaveAccessibleDescription(/上下文窗口上限未知/);
+  await (await openOverviewPaneActions(remotePane)).getByRole('button', { name: '放大此会话' }).click();
   await expect(localPane).toBeHidden();
-  const remoteEditor = await openOverviewEditor(remotePane);
-  await expect(remoteEditor.getByRole('textbox')).toHaveValue('远程分屏草稿');
-  const contextUsage = remoteEditor.getByRole('button', { name: '上下文用量' });
-  await contextUsage.click();
-  const usageDetails = remoteEditor.getByRole('dialog', { name: '上下文用量' });
+  await remoteContext.click();
+  const usageDetails = remotePane.getByRole('dialog', { name: '上下文用量' });
   await expect(usageDetails.getByText('上下文窗口上限未知')).toBeVisible();
   await appendFile(
     path.join(remote.data.home, 'sessions', `rollout-${ids.modern}.jsonl`),
@@ -573,11 +585,14 @@ test('running overview follows and sends messages independently across workspace
   );
   await expect(usageDetails.getByRole('meter')).toHaveText('已用 75.0%');
   await expect(usageDetails.getByText('150,000 / 200,000 tokens')).toBeVisible();
+  await expect(remoteContext).toHaveAccessibleDescription(/已用 75\.0%/);
+  await expect(remoteContext.locator('circle[pathLength]')).toHaveAttribute('stroke-dasharray', '75 100');
   await page.keyboard.press('Escape');
   await expect(usageDetails).toBeHidden();
   await expect(localPane).toBeHidden();
-  await remoteEditor.getByRole('button', { name: '收起消息编辑器' }).click();
+  await expectOverviewDraft(remotePane, '远程分屏草稿');
   await page.keyboard.press('Escape');
+  await expect(localContext).toHaveAccessibleDescription(/上下文窗口上限未知/);
   const localEditor = await openOverviewEditor(localPane);
   await expect(localEditor.getByRole('textbox')).toHaveValue('本机分屏草稿');
   await expect(localEditor.getByRole('button', { name: '上下文用量' }))

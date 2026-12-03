@@ -40,6 +40,7 @@ export function Detail(
       hidden: boolean;
       approval: boolean;
       anchor: RefObject<HTMLElement | null>;
+      resize?: { expanded: boolean; toggle: () => void };
       leading?: ReactNode;
       trailing: ReactNode;
     };

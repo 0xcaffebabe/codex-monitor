@@ -6,6 +6,8 @@ import {
   FileDiff,
   GitBranch,
   Info,
+  Maximize2,
+  Minimize2,
   Monitor,
   TerminalSquare,
   Trash2,
@@ -49,7 +51,13 @@ export function DetailHeader({
   mobileOutline?: ReactNode;
   workspaceName?: string;
   workspaceId?: string;
-  overview?: { title: string; updatedAt: number; leading?: ReactNode; trailing: ReactNode };
+  overview?: {
+    title: string;
+    updatedAt: number;
+    leading?: ReactNode;
+    trailing: ReactNode;
+    resize?: { expanded: boolean; toggle: () => void };
+  };
   offline?: boolean;
   desktopOwned?: boolean;
   creating?: boolean;
@@ -61,6 +69,7 @@ export function DetailHeader({
   const desktopOwnerLabel = 'Codex 桌面端持有';
   const title = creating ? '新建会话' : overview?.title || session?.title || '读取会话…';
   const lastActive = overview && new Date(overview.updatedAt);
+  const resize = overview?.resize;
 
   return (
     <header className="detail-header">
@@ -120,7 +129,7 @@ export function DetailHeader({
                 <Info size={16} />
               </button>
             )}
-            {session && <Popover
+            {(session || resize) && <Popover
               label="更多会话操作"
               className="session-actions-trigger"
               placement="below"
@@ -133,6 +142,12 @@ export function DetailHeader({
                 };
                 return (
                   <div className="session-action-options">
+                    {resize && (
+                      <button onClick={run(resize.toggle)}>
+                        {resize.expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+                        {resize.expanded ? '恢复分屏' : '放大此会话'}
+                      </button>
+                    )}
                     {!overview && (
                       <button aria-haspopup="dialog" onClick={run(() => setShowInfo(true))}>
                         <Info size={16} />
@@ -161,7 +176,7 @@ export function DetailHeader({
                         清理残留进程
                       </button>
                     )}
-                    {session.cwd && (onGitDiff || onBranches || onTerminal) && (
+                    {session?.cwd && (onGitDiff || onBranches || onTerminal) && (
                       <div className="session-project-actions" role="group" aria-label="项目工具">
                         {onGitDiff && (
                           <button onClick={run(onGitDiff)}>
