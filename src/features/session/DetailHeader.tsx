@@ -8,6 +8,7 @@ import {
   Info,
   Monitor,
   TerminalSquare,
+  Trash2,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { relative } from '../../shared/format';
@@ -24,6 +25,7 @@ export function DetailHeader({
   session,
   onComputerUse,
   onTerminal,
+  onProcessCleanup,
   onGitDiff,
   onBranches,
   taskWatch,
@@ -39,6 +41,7 @@ export function DetailHeader({
   session?: Session;
   onComputerUse: () => void;
   onTerminal?: () => void;
+  onProcessCleanup?: () => void;
   onGitDiff?: () => void;
   onBranches?: () => void;
   taskWatch?: { watched: boolean; busy: boolean; toggle: () => void };
@@ -150,6 +153,12 @@ export function DetailHeader({
                       <button onClick={run(onComputerUse)}>
                         <Monitor size={16} />
                         操作回放
+                      </button>
+                    )}
+                    {onProcessCleanup && (
+                      <button aria-haspopup="dialog" onClick={run(onProcessCleanup)}>
+                        <Trash2 size={16} />
+                        清理残留进程
                       </button>
                     )}
                     {session.cwd && (onGitDiff || onBranches || onTerminal) && (

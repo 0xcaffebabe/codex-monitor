@@ -15,6 +15,7 @@ import { FilePreviewDialog } from './FilePreviewDialog';
 import { MobileOutline } from './MobileOutline';
 import { Outline } from './Outline';
 import { Timeline } from './Timeline';
+import { SessionProcesses } from './SessionProcesses';
 import { useSessionActions } from './useSessionActions';
 import { DetailProps, useTimeline } from './useTimeline';
 import { ComputerUseTimeline } from './ComputerUseTimeline';
@@ -79,12 +80,14 @@ export function Detail(
   const actions = useSessionActions(notify);
   const [computerUseSession, setComputerUseSession] = useState('');
   const [terminalSession, setTerminalSession] = useState('');
+  const [processSession, setProcessSession] = useState('');
   const [gitSession, setGitSession] = useState('');
   const [branchSession, setBranchSession] = useState('');
   const [filePreview, setFilePreview] = useState<{ sessionId: string; itemId: string; link: SessionFileLink }>();
   const [savingWatch, setSavingWatch] = useState(false);
   useEffect(() => setComputerUseSession(''), [session?.id]);
   useEffect(() => setTerminalSession(''), [session?.id]);
+  useEffect(() => setProcessSession(''), [session?.id]);
   useEffect(() => setGitSession(''), [session?.id]);
   useEffect(() => setBranchSession(''), [session?.id]);
   useEffect(() => setFilePreview(undefined), [session?.id]);
@@ -119,6 +122,11 @@ export function Detail(
         )}
         onComputerUse={() => setComputerUseSession(session?.id ?? '')}
         onTerminal={!offline && user.role === 'admin' ? () => setTerminalSession(session?.id ?? '') : undefined}
+        onProcessCleanup={
+          !offline && user.role === 'admin' && page?.hasProcessCleanup && session
+            ? () => setProcessSession(session.id)
+            : undefined
+        }
         onGitDiff={!offline && user.role === 'admin' ? () => setGitSession(session?.id ?? '') : undefined}
         onBranches={!offline && user.role === 'admin' ? () => setBranchSession(session?.id ?? '') : undefined}
         taskWatch={session && props.taskWatch && {
@@ -167,6 +175,15 @@ export function Detail(
             onClose={() => setTerminalSession('')}
           />
         </Suspense>
+      )}
+      {session && processSession === session.id && (
+        <SessionProcesses
+          key={session.id}
+          sessionId={session.id}
+          workspaceId={workspaceId}
+          workspaceName={props.workspaceName}
+          onClose={() => setProcessSession('')}
+        />
       )}
       {page && session && computerUseSession === session.id && (
         <ComputerUseTimeline

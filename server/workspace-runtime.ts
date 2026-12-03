@@ -7,6 +7,8 @@ import type { DesktopControl } from './desktop.js';
 import { createDesktopControl } from './desktop-control.js';
 import { DesktopWatchdog } from './desktop-watchdog.js';
 import { installSessionRoutes } from './http/session-routes.js';
+import { installSessionProcessRoutes } from './http/session-process-routes.js';
+import { supportsProcessCleanup } from './windows-session-processes.js';
 import { installUsageRoutes } from './http/usage-routes.js';
 import { installRealtime } from './realtime.js';
 import { CodexSource } from './source.js';
@@ -66,6 +68,8 @@ export function installWorkspaceRuntime(
   const control = installControl(app, auth.db, source, desktop, uploads, services.authorization);
   const git = new ProjectGit(source, control.projectPath);
   installGitRoutes(app, git, auth, services.authorization);
+  const processCleanup = new AbortController();
+  installSessionProcessRoutes(app, source, auth, processCleanup.signal, services.authorization);
   const recentCreation = auth.db.prepare(`SELECT 1 FROM control_requests WHERE state='succeeded'
     AND json_extract(result_json,'$.mode')='create' AND json_extract(result_json,'$.threadId')=?
     AND json_extract(result_json,'$.acceptedAt')>? LIMIT 1`);
@@ -75,6 +79,7 @@ export function installWorkspaceRuntime(
     (id) => !!recentCreation.get(id, Date.now() - 120000),
     previews,
     realtime.getReconnect,
+    supportsProcessCleanup,
   );
   installUsageRoutes(app, usage);
   const desktopWatchdog = config.desktopAutoStart
@@ -86,6 +91,7 @@ export function installWorkspaceRuntime(
   let closing: Promise<void> | undefined;
   const close = () => {
     if (closing) return closing;
+    processCleanup.abort();
     control.close();
     realtime.close();
     terminals.close();

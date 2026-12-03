@@ -23,6 +23,7 @@ export function installSessionRoutes(
   isPendingCreation: (id: string) => boolean = () => false,
   previews = new ImagePreviews(),
   getReconnect?: (id: string) => SessionReconnect | undefined,
+  hasProcessCleanup = false,
 ) {
   app.get('/api/overview', async (_req, res) => res.json(await source.overview()));
   app.get('/api/sessions', async (req, res) => {
@@ -69,7 +70,7 @@ export function installSessionRoutes(
       return res.status(202).set('Retry-After', '1').json({ state: 'syncing' });
     if (!detail) return fail(res, 404, '找不到此会话');
     const reconnect = getReconnect?.(id);
-    res.json(reconnect ? { ...detail, reconnect } : detail);
+    res.json({ ...detail, ...(reconnect && { reconnect }), ...(hasProcessCleanup && { hasProcessCleanup }) });
   });
   app.get('/api/sessions/:id/export', async (req, res) => {
     const id = String(req.params.id);

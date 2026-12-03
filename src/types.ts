@@ -115,9 +115,18 @@ export interface SessionPage {
   warnings: string[];
   context?: SessionContext;
   hasComputerUse?: boolean;
+  hasProcessCleanup?: boolean;
   turnTiming?: SessionTurnTiming;
   reconnect?: SessionReconnect;
 }
+
+export type SessionProcessSelection = { pid: number; token: string };
+export type SessionProcess = SessionProcessSelection & { name: string };
+export type SessionProcessPreview = { revision: string; processes: SessionProcess[] };
+export type SessionProcessResult = {
+  pid: number;
+  status: 'stopped' | 'skipped' | 'failed';
+};
 
 export type LarkNowRead = { kind: 'list'; offset: number } | { kind: 'detail'; sessionId: string };
 export type LarkNowSession = Pick<Session, 'id' | 'title' | 'project' | 'status' | 'updatedAt'>;
