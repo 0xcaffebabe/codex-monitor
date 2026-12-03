@@ -1050,6 +1050,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(desks[1].sends, 7);
     assert.equal(cardPatchAttempts, 3);
 
+    desks[1].owner = 'monitor';
     b.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
       .run(ids.modern, 'running-during-form', 1003, 'inProgress', Math.floor(Date.now() / 1000), null);
     const { larkDestination: destination, replyAdminId } = store.config();
@@ -1066,7 +1067,6 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     ])) assert.equal(receipt?.toast.content, '已加入 Monitor 消息队列。');
     assert.deepEqual(desks.map(({ sends }) => sends), [0, 7]);
     assert.equal(cardPatchAttempts, 3);
-    desks[1].owner = 'monitor';
     b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
       .run(Math.floor(Date.now() / 1000), 'running-during-form');
     await until(() => desks[1].sends === 8);
@@ -1114,10 +1114,33 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(desks[0].lastSend.channel, undefined);
 
     desks[1].owner = 'desktop';
+    const activeDesktopTurn = 'running-desktop-during-form';
+    b.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+      .run(ids.modern, activeDesktopTurn, 1004, 'inProgress', Math.floor(Date.now() / 1000), null);
+    const appendText = '追加到正在运行的桌面轮次';
+    const append = () => click('append-desktop-form', undefined, {
+      formText: appendText, desktopChannel: true,
+    });
+    const appended = await Promise.all([append(), append()]);
+    assert.ok(appended.every((receipt) => receipt?.toast.type === 'success' || receipt?.toast.type === 'info'));
+    await waitForCardReply('om_card_2', appendText);
+    assert.equal(desks[1].sends, 9);
+    assert.equal(desks[1].lastSend.channel, 'desktop');
+    const appendedInput = b.hist.prepare(
+      "SELECT turn_id FROM thread_items WHERE thread_id=? AND json_extract(item_json, '$.type')='userMessage' AND json_extract(item_json, '$.content[0].text')=?",
+    ).all(ids.modern, appendText);
+    assert.deepEqual(appendedInput.map(({ turn_id }) => turn_id), [activeDesktopTurn]);
+
     const uncheckedText = '取消勾选后发送';
+    const activeUncheckedTurn = 'running-during-unchecked-form';
+    b.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+      .run(ids.modern, activeUncheckedTurn, 1005, 'inProgress', Math.floor(Date.now() / 1000), null);
     assert.equal((await click('unchecked-form', undefined, {
       formText: uncheckedText, desktopChannel: false,
-    }))?.toast.type, 'success');
+    }))?.toast.content, '已加入 Monitor 消息队列。');
+    assert.equal(desks[1].sends, 9);
+    b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
+      .run(Math.floor(Date.now() / 1000), activeUncheckedTurn);
     await waitForCardReply('om_card_2', uncheckedText);
     assert.equal(desks[1].lastSend.channel, undefined);
     assert.equal(JSON.parse(updatedCards.get('om_card_2')!).body.elements[2].elements[1].checked, true);
@@ -1140,14 +1163,14 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(failureReplyAttempts, 2);
 
     b.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
-      .run(ids.modern, 'running-during-failed-form', 1004, 'inProgress', Math.floor(Date.now() / 1000), null);
+      .run(ids.modern, 'running-during-failed-form', 1006, 'inProgress', Math.floor(Date.now() / 1000), null);
     assert.equal((await click('queued-failed-form', undefined, { formText: '排队后失败' }))?.toast.content, '已加入 Monitor 消息队列。');
     assert.equal(failureReplies.size, 1);
     b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
       .run(Math.floor(Date.now() / 1000), 'running-during-failed-form');
     await until(() => pollForFailures(2));
     assert.deepEqual([...failureReplies.values()], [errorText(reason), errorText(delayedReason)]);
-    assert.equal(cardPatchAttempts, 5);
+    assert.equal(cardPatchAttempts, 6);
 
     await clients.pop()!.close();
     await until(() => !server.service.gateway.list().find((item) => item.id === workspaces[1].workspace.id)?.online);

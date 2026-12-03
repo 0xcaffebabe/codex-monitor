@@ -258,6 +258,7 @@ export class NotificationService {
     messageId: string, completionCard?: Pick<LarkReplySubmission, 'channel'> & { updateToken?: string; replyText?: string }): Promise<LarkActionResponse> {
     const destination = config.larkDestination;
     const receiptId = `card:${eventId}`;
+    const channel = completionCard?.channel;
     const { result, error } = await this.submitReply!({
       workspaceId: target.workspaceId,
       sessionId: target.sessionId,
@@ -265,9 +266,8 @@ export class NotificationService {
       requestId: larkRequestId(destination, receiptId),
       prompt,
       attachments: [],
-      channel: completionCard?.channel,
-      nextTurn: true,
-      requireNextTurn: true,
+      // The workspace Client resolves append or start from the live desktop state.
+      ...(channel ? { channel, nextTurn: false } : { nextTurn: true, requireNextTurn: true }),
     }, signal).catch((): LarkReplyResult => ({ result: 'unknown' }));
     const accepted = result === 'sent' || result === 'queued';
     if (!signal.aborted && (completionCard || result !== 'sent')) {
