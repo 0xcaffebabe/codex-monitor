@@ -1,9 +1,15 @@
+.timeline-reader:has(> .outline) {
+  --outline-width: 34px;
+}
+.timeline-reader:has(> .outline) .timeline {
+  padding-inline-start: max(var(--conversation-gutter, 36px), calc(var(--outline-width) + 14px));
+}
 .outline {
   position: absolute;
-  left: max(0px, calc((100% - var(--conversation-width, 56rem)) / 2 - 8px));
+  inset-inline-start: max(4px, calc((100% - var(--conversation-width, 100%)) / 2));
   top: 50%;
   transform: translateY(-50%);
-  width: 34px;
+  width: var(--outline-width);
   max-height: calc(100% - 24px);
   display: flex;
   flex-direction: column;

@@ -1,8 +1,41 @@
+import type { Locator } from '@playwright/test';
 import { randomUUID } from 'node:crypto';
 import { appendFile, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
+
+test('the conversation outline leaves space before messages in desktop layouts', async ({
+  signedIn: { browserPage, session },
+  local,
+  monitor,
+}) => {
+  async function expectOutlineGutter(pane: Locator) {
+    const outline = pane.getByRole('complementary', { name: '对话目录' });
+    const message = pane.getByRole('article').first();
+    await expect(outline.getByRole('button', { name: '定位第 1 次提问' })).toBeVisible();
+    await expect(message).toBeVisible();
+    const rail = (await outline.boundingBox())!;
+    const content = (await message.boundingBox())!;
+    expect(content.x - (rail.x + rail.width)).toBeGreaterThanOrEqual(8);
+  }
+
+  await session.open(local.id, ids.modern);
+  await expectOutlineGutter(session.detail);
+
+  await monitor.addWorkspace('目录测试工作空间', '目录测试会话');
+  await browserPage.setViewportSize({ width: 2048, height: 1000 });
+  await browserPage.goto('/overview?workspace=local&view=all');
+  const overview = browserPage.getByRole('dialog', { name: '任务全览' });
+  const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
+  const remotePane = overview.getByRole('region', { name: '目录测试工作空间 · 目录测试会话' });
+  await expectOutlineGutter(localPane);
+  await expectOutlineGutter(remotePane);
+
+  await localPane.getByRole('button', { name: '放大此会话' }).click();
+  await expect(remotePane).toBeHidden();
+  await expectOutlineGutter(localPane);
+});
 
 test('browser completion commentary shows its title in the session and running overview', async ({
   signedIn: { browserPage, session },
