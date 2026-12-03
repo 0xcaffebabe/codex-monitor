@@ -460,6 +460,8 @@ test('overview focus mode preserves reading position and highlights questions an
   await expectOverviewDraft(localPane, '切换会话后继续编辑');
   await page.reload();
   await expect(overview.getByRole('button', { name: '切换到主会话' })).toBeVisible();
+  // Reload starts another attention poll. Let its route finish before context teardown.
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('long overview titles leave the pane controls clickable', async ({
