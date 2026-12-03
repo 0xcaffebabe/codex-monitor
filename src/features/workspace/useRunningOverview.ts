@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useState } from 'react';
-import { taskKey, type RunningTask } from './running-overview-model';
+import { taskKey, type OverviewTask } from './running-overview-model';
+
+type OverviewLayout = 'focus' | 'grid';
+
+function readLayout(storageKey: string): OverviewLayout {
+  try {
+    return localStorage.getItem(storageKey) === 'grid' ? 'grid' : 'focus';
+  } catch {
+    return 'focus';
+  }
+}
 
 function readTaskOrder(storageKey: string): string[] {
   try {
@@ -11,28 +21,39 @@ function readTaskOrder(storageKey: string): string[] {
 }
 
 /** Track panes for this visit while preserving only explicit user reordering across visits. */
-export function useRunningOverview(userId: string, running: RunningTask[]) {
+export function useRunningOverview(userId: string, active: OverviewTask[]) {
   const storageKey = `codex-monitor.overview-order.v1.${userId}`;
-  const [trackedTasks, setTrackedTasks] = useState(running);
+  const layoutKey = `codex-monitor.overview-layout.${userId}`;
+  const [layout, setLayout] = useState(() => readLayout(layoutKey));
+  const [trackedTasks, setTrackedTasks] = useState(active);
   const [preferredOrder, setPreferredOrder] = useState(() => readTaskOrder(storageKey));
   const [sortStatus, setSortStatus] = useState('');
 
   useEffect(() => {
     setTrackedTasks((previous) => {
       const known = new Set(previous.map(taskKey));
-      const added = running.filter((task) => !known.has(taskKey(task)));
+      const added = active.filter((task) => !known.has(taskKey(task)));
       return added.length ? [...previous, ...added] : previous;
     });
-  }, [running]);
+  }, [active]);
 
   const tasks = useMemo(() => {
     const rank = new Map(preferredOrder.map((key, index) => [key, index]));
-    const position = (task: RunningTask) => rank.get(taskKey(task)) ?? preferredOrder.length;
+    const position = (task: OverviewTask) => rank.get(taskKey(task)) ?? preferredOrder.length;
     return [...trackedTasks].sort((left, right) => position(left) - position(right));
   }, [trackedTasks, preferredOrder]);
-  const current = new Map(running.map((item) => [taskKey(item), item]));
+  const current = new Map(active.map((item) => [taskKey(item), item]));
 
-  function showTask(task: RunningTask) {
+  function changeLayout(next: OverviewLayout) {
+    setLayout(next);
+    try {
+      localStorage.setItem(layoutKey, next);
+    } catch {
+      // The layout is still available for this visit.
+    }
+  }
+
+  function showTask(task: OverviewTask) {
     const key = taskKey(task);
     setTrackedTasks((previous) =>
       previous.some((item) => taskKey(item) === key) ? previous : [...previous, task],
@@ -63,5 +84,5 @@ export function useRunningOverview(userId: string, running: RunningTask[]) {
     return true;
   }
 
-  return { tasks, current, sortStatus, showTask, dismissTask, moveTask };
+  return { tasks, current, sortStatus, showTask, dismissTask, moveTask, layout, changeLayout };
 }

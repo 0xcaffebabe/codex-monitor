@@ -58,6 +58,7 @@ test('the conversation outline leaves space before messages in desktop layouts',
   await browserPage.setViewportSize({ width: 2048, height: 1000 });
   await browserPage.goto('/overview?workspace=local&view=all');
   const overview = browserPage.getByRole('dialog', { name: '任务全览' });
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   const remotePane = overview.getByRole('region', { name: '目录测试工作空间 · 目录测试会话' });
   await expectOutlineGutter(localPane);

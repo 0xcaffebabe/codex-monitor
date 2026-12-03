@@ -17,6 +17,7 @@ export function Timeline({
   reconnect,
   workspaceId,
   historyEnabled = true,
+  embedded = false,
   model,
   copied,
   onOpenFile,
@@ -27,6 +28,7 @@ export function Timeline({
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
   workspaceId?: string;
   historyEnabled?: boolean;
+  embedded?: boolean;
   children?: ReactNode;
 }) {
   const {
@@ -125,7 +127,7 @@ export function Timeline({
                     {retryDetail && <div className="turn-reconnect-detail">{retryDetail}</div>}
                   </div>
                 </div>
-              ) : session?.status === 'running' && (
+              ) : !embedded && session?.status === 'running' && (
                 <div className="working-indicator">
                   <span className="assistant-avatar">
                     <Code2 size={17} />

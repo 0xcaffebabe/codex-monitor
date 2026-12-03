@@ -1,7 +1,27 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { Locator } from '@playwright/test';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
+
+async function openOverviewEditor(pane: Locator) {
+  await pane.getByRole('button', { name: /^(追加|发送)消息$/ }).click();
+  const editor = pane.locator('dialog.overview-compose-dialog');
+  await expect(editor).toBeVisible();
+  return editor;
+}
+
+async function saveOverviewDraft(pane: Locator, text: string) {
+  const editor = await openOverviewEditor(pane);
+  await editor.getByRole('textbox').fill(text);
+  await editor.getByRole('button', { name: '收起消息编辑器' }).click();
+}
+
+async function expectOverviewDraft(pane: Locator, text: string) {
+  const editor = await openOverviewEditor(pane);
+  await expect(editor.getByRole('textbox')).toHaveValue(text);
+  await editor.getByRole('button', { name: '收起消息编辑器' }).click();
+}
 
 test('the desktop dock stays fixed on usage and opens a running session across workspaces', async ({
   signedIn: { browserPage: page, session, usage, workspace },
@@ -68,13 +88,16 @@ test('overview shortcuts open usage and workspace management over an expanded se
   const overviewUrl = page.url();
   const overview = page.getByRole('dialog', { name: '任务全览' });
   const pane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
   await pane.getByRole('button', { name: '放大此会话' }).click();
+  const more = overview.getByRole('button', { name: '更多全览操作' });
   const usageTrigger = overview.getByRole('button', { name: '用量统计', exact: true });
   const usage = page.getByRole('dialog', { name: '用量统计', exact: true });
   const tokens = usage.locator('.usage-stat').filter({ hasText: '消耗 Tokens' }).locator('strong');
   const workspaceSelect = usage.getByLabel('统计工作空间');
   const range = usage.getByLabel('统计时间范围');
 
+  await more.click();
   await usageTrigger.click();
   await expect(workspaceSelect).toHaveValue('local');
   await expect(tokens).toHaveText(/^\d/);
@@ -89,7 +112,7 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await expect(tokens).toHaveText(/^\d/);
   await page.keyboard.press('Escape');
   await expect(usage).toBeHidden();
-  await expect(usageTrigger).toBeFocused();
+  await expect(more).toBeFocused();
   await expect(pane.getByRole('button', { name: '恢复分屏' })).toBeVisible();
   await expect(page).toHaveURL(overviewUrl);
 
@@ -107,6 +130,7 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await expect(page).toHaveURL(overviewUrl);
 
   await page.setViewportSize({ width: 390, height: 844 });
+  await more.click();
   await usageTrigger.click();
   await expect(tokens).toHaveText(/^\d/);
   await usage.getByRole('button', { name: '关闭用量统计' }).click();
@@ -114,6 +138,7 @@ test('overview shortcuts open usage and workspace management over an expanded se
   await manager.getByRole('button', { name: '关闭工作空间管理' }).click();
   await expect(pane.getByRole('button', { name: '恢复分屏' })).toBeVisible();
 
+  await more.click();
   await usageTrigger.click();
   await workspaceSelect.selectOption(remote.id);
   await usage.getByRole('button', { name: remoteTitle, exact: true }).click();
@@ -141,6 +166,7 @@ test('the overview opens session information and usage for the selected pane', a
   const usage = info.getByRole('button', { name: /会话用量/ });
   const effort = info.locator('dl > div').filter({ hasText: '思考级别' }).locator('dd');
 
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
   await remotePane.getByRole('button', { name: '放大此会话' }).click();
   const usageResponse = page.waitForResponse((response) => {
     const url = new URL(response.url());
@@ -195,6 +221,7 @@ test('the overview previews linked files from the workspace of each pane', async
   const preview = page.getByRole('dialog', { name: '文件预览' });
   const targetLine = preview.locator('[data-target-line]');
 
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
   await remotePane.getByRole('button', { name: '放大此会话' }).click();
   await expect(remotePane.getByRole('link', { name: '网页' })).toHaveAttribute(
     'href',
@@ -327,14 +354,13 @@ test('the running overview keeps reordered panes and their drafts with the right
   await page.getByRole('button', { name: '全览', exact: true }).click();
 
   const overview = page.getByRole('dialog', { name: '任务全览' });
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
   const headings = overview.getByRole('heading', { level: 3 });
   await expect(headings).toHaveCount(3);
   const [first, middle, last] = await headings.allTextContents();
   const handle = overview.getByRole('button', { name: `调整 ${first} 的顺序` });
-  const draft = overview
-    .getByRole('region', { name: new RegExp(` · ${first}$`) })
-    .getByRole('textbox');
-  await draft.fill('排序后保留这条草稿');
+  const draftPane = overview.getByRole('region', { name: new RegExp(` · ${first}$`) });
+  await saveOverviewDraft(draftPane, '排序后保留这条草稿');
 
   const source = (await handle.boundingBox())!;
   const target = (await headings.last().boundingBox())!;
@@ -344,7 +370,7 @@ test('the running overview keeps reordered panes and their drafts with the right
   await expect(overview.locator('[data-drag-state="target"] h3')).toHaveText(last);
   await page.mouse.up();
   await expect(headings).toHaveText([middle, last, first]);
-  await expect(draft).toHaveValue('排序后保留这条草稿');
+  await expectOverviewDraft(draftPane, '排序后保留这条草稿');
 
   await handle.focus();
   await handle.press('ArrowLeft');
@@ -377,6 +403,65 @@ test('the running overview keeps reordered panes and their drafts with the right
   await expect(headings).toHaveText([first, middle]);
 });
 
+test('overview focus mode preserves reading position and highlights questions and approvals', async ({
+  signedIn: { browserPage: page },
+  monitor,
+  local,
+}) => {
+  const remoteName = '等待处理工作空间';
+  const remoteTitle = '需要确认的会话';
+  const remote = await monitor.addWorkspace(remoteName, remoteTitle);
+  for (let index = 0; index < 38; index++) local.data.append(`全览阅读位置 ${index}`);
+  await page.route(`**/api/workspaces/${remote.id}/sessions/attention`, async (route) => {
+    const response = await route.fetch();
+    const snapshot = await response.json();
+    const session = { ...snapshot.running[0], status: 'waiting' };
+    snapshot.running = [];
+    snapshot.approvals.requests = [{ id: 'overview-approval', threadId: session.id, session, title: '确认执行' }];
+    snapshot.questions = [{
+      id: 'overview-question', session, title: '如何继续', questions: [{ text: '选择范围', options: ['本次', '全部'] }],
+    }];
+    await route.fulfill({ response, json: snapshot });
+  });
+  await page.goto('/overview?workspace=local&view=all');
+  const overview = page.getByRole('dialog', { name: '任务全览' });
+  const list = overview.getByRole('navigation', { name: '全览会话' });
+  const localRow = list.getByRole('button', { name: new RegExp(localTitle) });
+  const remoteRow = list.getByRole('button', { name: new RegExp(remoteTitle) });
+  await expect(remoteRow).toContainText('待审批 · 待答复');
+  await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(1);
+  await localRow.click();
+  const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
+  const remotePane = overview.getByRole('region', { name: `${remoteName} · ${remoteTitle}` });
+  const timeline = localPane.getByRole('region', { name: '会话时间线' });
+  await expect(timeline.getByText('全览阅读位置 37', { exact: true })).toBeVisible();
+  await timeline.hover();
+  await page.mouse.wheel(0, -400);
+  await expect(localPane.getByRole('button', { name: '回到最新' })).toBeVisible();
+  const scrollTop = await timeline.evaluate((element) => element.scrollTop);
+  expect(scrollTop).toBeGreaterThan(0);
+  await saveOverviewDraft(localPane, '切换会话后继续编辑');
+
+  await remoteRow.click();
+  await expect(localPane).toBeHidden();
+  await expect(remotePane.getByRole('button', { name: '待审批', exact: true })).toBeVisible();
+  await remotePane.getByRole('button', { name: '待答复问题', exact: true }).click();
+  const questions = remotePane.getByRole('dialog', { name: '待答复问题' });
+  await expect(questions.getByText('选择范围', { exact: true })).toBeVisible();
+  await expect(questions.getByText('请在 等待处理工作空间 的 Codex 客户端答复。')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await localRow.click();
+  await expect(timeline).toBeVisible();
+  await expect.poll(() => timeline.evaluate((element) => element.scrollTop)).toBe(scrollTop);
+  await expect(localPane.getByRole('button', { name: '回到最新' })).toBeVisible();
+
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
+  await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(2);
+  await expectOverviewDraft(localPane, '切换会话后继续编辑');
+  await page.reload();
+  await expect(overview.getByRole('button', { name: '切换到主会话' })).toBeVisible();
+});
+
 test('long overview titles leave the pane controls clickable', async ({
   signedIn: { browserPage: page },
   monitor,
@@ -389,9 +474,10 @@ test('long overview titles leave the pane controls clickable', async ({
   await trigger.click();
   await page.getByRole('button', { name: '全览', exact: true }).click();
 
+  await page.getByRole('button', { name: '切换到分屏' }).click();
   const pane = page.getByRole('region', { name: `${workspace} · ${title}` });
   const heading = pane.getByRole('heading', { name: title });
-  await pane.getByRole('textbox').fill('测试长标题下的发送按钮');
+  await saveOverviewDraft(pane, '测试长标题下的发送按钮');
 
   for (const width of [1440, 390]) {
     await page.setViewportSize({ width, height: 900 });
@@ -418,6 +504,7 @@ test('running overview follows and sends messages independently across workspace
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   const remotePane = overview.getByRole('region', { name: '远程全览工作空间 · 远程全览任务' });
   const thirdPane = overview.getByRole('region', { name: '第三个全览工作空间 · 第三个全览任务' });
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
   await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(3);
   await expect(remotePane.locator('.message').first()).toBeVisible();
   const lastActive = remotePane.getByTitle(/^最后活跃时间/);
@@ -433,11 +520,8 @@ test('running overview follows and sends messages independently across workspace
   await command.getByRole('button', { name: '复制工具调用' }).click();
   await expect(overview.getByText('已复制到剪贴板')).toBeVisible();
   expect(await page.evaluate(() => navigator.clipboard.readText())).toBe('npm test');
-  const localInput = localPane.getByRole('textbox');
-  const remoteInput = remotePane.getByRole('textbox');
-
-  await localInput.fill('本机分屏草稿');
-  await remoteInput.fill('远程分屏草稿');
+  await saveOverviewDraft(localPane, '本机分屏草稿');
+  await saveOverviewDraft(remotePane, '远程分屏草稿');
   local.data.append('来自本机的实时进展');
   remote.data.hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?)').run(
     ids.modern,
@@ -463,15 +547,16 @@ test('running overview follows and sends messages independently across workspace
   await expect(remoteTools.locator('.tool-preview')).toHaveText('echo remote-only');
   await expect(remoteTools.getByLabel('执行中')).toBeVisible();
   await expect(localPane.getByText('echo remote-only')).toHaveCount(0);
-  await expect(localInput).toHaveValue('本机分屏草稿');
-  await expect(remoteInput).toHaveValue('远程分屏草稿');
+  await expectOverviewDraft(localPane, '本机分屏草稿');
+  await expectOverviewDraft(remotePane, '远程分屏草稿');
 
   await remotePane.getByRole('button', { name: '放大此会话' }).click();
   await expect(localPane).toBeHidden();
-  await expect(remoteInput).toHaveValue('远程分屏草稿');
-  const contextUsage = remotePane.getByRole('button', { name: '上下文用量' });
+  const remoteEditor = await openOverviewEditor(remotePane);
+  await expect(remoteEditor.getByRole('textbox')).toHaveValue('远程分屏草稿');
+  const contextUsage = remoteEditor.getByRole('button', { name: '上下文用量' });
   await contextUsage.click();
-  const usageDetails = remotePane.getByRole('dialog', { name: '上下文用量' });
+  const usageDetails = remoteEditor.getByRole('dialog', { name: '上下文用量' });
   await expect(usageDetails.getByText('上下文窗口上限未知')).toBeVisible();
   await appendFile(
     path.join(remote.data.home, 'sessions', `rollout-${ids.modern}.jsonl`),
@@ -489,10 +574,13 @@ test('running overview follows and sends messages independently across workspace
   await page.keyboard.press('Escape');
   await expect(usageDetails).toBeHidden();
   await expect(localPane).toBeHidden();
+  await remoteEditor.getByRole('button', { name: '收起消息编辑器' }).click();
   await page.keyboard.press('Escape');
-  await expect(localInput).toHaveValue('本机分屏草稿');
-  await expect(localPane.getByRole('button', { name: '上下文用量' }))
+  const localEditor = await openOverviewEditor(localPane);
+  await expect(localEditor.getByRole('textbox')).toHaveValue('本机分屏草稿');
+  await expect(localEditor.getByRole('button', { name: '上下文用量' }))
     .toHaveAccessibleDescription(/上下文窗口上限未知/);
+  await localEditor.getByRole('button', { name: '收起消息编辑器' }).click();
 
   await page.setViewportSize({ width: 800, height: 500 });
   await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(2);
@@ -500,11 +588,11 @@ test('running overview follows and sends messages independently across workspace
   await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(1);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(thirdPane).toBeVisible();
-  await expect(localInput).toHaveValue('本机分屏草稿');
-  await expect(remoteInput).toHaveValue('远程分屏草稿');
+  await expectOverviewDraft(localPane, '本机分屏草稿');
+  await expectOverviewDraft(remotePane, '远程分屏草稿');
 
-  await localPane.getByRole('button', { name: '追加消息' }).click();
-  await remotePane.getByRole('button', { name: '追加消息' }).click();
+  await (await openOverviewEditor(localPane)).getByRole('button', { name: '追加消息', exact: true }).click();
+  await (await openOverviewEditor(remotePane)).getByRole('button', { name: '追加消息', exact: true }).click();
   await expect(localPane.getByText('测试回复：本机分屏草稿')).toBeVisible();
   await expect(remotePane.getByText('测试回复：远程分屏草稿')).toBeVisible();
   expect(local.control.sends).toBe(1);
@@ -538,7 +626,8 @@ test('creating from the overview adds a remote session pane even before attentio
   const start = overview.getByRole('button', { name: '新建会话', exact: true });
   const editor = overview.getByRole('dialog', { name: '新建会话', exact: true });
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
-  await localPane.getByRole('textbox').fill('原会话草稿');
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
+  await saveOverviewDraft(localPane, '原会话草稿');
   await start.click();
   await expect(editor.locator('.overview-compose-header')).toHaveCSS('padding-inline', '16px');
   await expect(editor.locator('.new-session-workspaces')).toHaveCSS('padding-inline', '16px');
@@ -580,7 +669,7 @@ test('creating from the overview adds a remote session pane even before attentio
   await expect(overview).toBeVisible();
   const pane = overview.getByRole('region', { name: `${remoteName} · ${prompt}` });
   await expect(pane.getByText(`测试回复：${prompt}`)).toBeVisible();
-  await expect(localPane.getByRole('textbox')).toHaveValue('原会话草稿');
+  await expectOverviewDraft(localPane, '原会话草稿');
   await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(3);
   expect(remote.control.creates).toBe(1);
   expect(local.control.creates).toBe(0);
@@ -604,6 +693,7 @@ test('the overview continues an existing remote session without adding duplicate
   await page.getByRole('button', { name: '查看运行中的会话' }).click();
   await page.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览' });
+  const more = overview.getByRole('button', { name: '更多全览操作' });
   const open = overview.getByRole('button', { name: '继续历史会话', exact: true });
   const picker = overview.getByRole('dialog', { name: '继续历史会话' });
   const search = picker.getByRole('textbox', { name: '搜索历史会话' });
@@ -611,6 +701,7 @@ test('the overview continues an existing remote session without adding duplicate
   const pane = overview.getByRole('region', { name: `${remoteName} · ${title}` });
   await expect(pane).toHaveCount(0);
 
+  await more.click();
   await open.click();
   await expect(search).toBeFocused();
   await picker.getByRole('combobox', { name: '历史会话工作空间' }).selectOption(remote.id);
@@ -620,20 +711,22 @@ test('the overview continues an existing remote session without adding duplicate
   await expect(row).toBeEnabled();
   await row.click();
   await expect(picker).toBeHidden();
-  await expect(open).toBeFocused();
+  await expect(more).toBeFocused();
   await expect(pane.getByRole('region', { name: '会话时间线' })).toBeVisible();
 
+  await more.click();
   await open.click();
   await row.click();
   await expect(pane).toHaveCount(1);
 
   const message = '从全览继续这条历史会话';
-  await pane.getByRole('textbox').fill(message);
+  const editor = await openOverviewEditor(pane);
+  await editor.getByRole('textbox').fill(message);
   const sent = page.waitForResponse((response) =>
     new URL(response.url()).pathname === `/api/workspaces/${remote.id}/sessions/${ids.modern}/messages` &&
     response.request().method() === 'POST',
   );
-  await pane.getByRole('button', { name: '发送消息', exact: true }).click();
+  await editor.getByRole('button', { name: '发送消息', exact: true }).click();
   expect((await sent).ok()).toBe(true);
   await expect(pane.getByText(`测试回复：${message}`)).toBeVisible();
   await expect(overview).toBeVisible();
@@ -655,19 +748,18 @@ test('the overview composer floats over the remote pane and retains its draft an
   await page.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览' });
   const pane = overview.getByRole('region', { name: '远程编辑工作空间 · 远程编辑任务' });
-  const expand = pane.getByRole('button', { name: '展开消息编辑器' });
-  const compactInput = pane.getByRole('textbox');
+  const expand = pane.getByRole('button', { name: /^(追加|发送)消息$/ });
   const composer = page.getByRole('dialog', { name: '远程编辑工作空间 · 远程编辑任务' });
   const input = composer.getByRole('textbox', { name: '发送给 Codex 的消息' });
+  await overview.getByRole('navigation', { name: '全览会话' }).getByRole('button', { name: /远程编辑任务/ }).click();
   await expect(pane.getByRole('button', { name: '快捷操作' })).toHaveCount(0);
-  await compactInput.fill('远程编辑草稿');
+  await expect(pane.getByRole('textbox')).toHaveCount(0);
   const expandBounds = (await expand.boundingBox())!;
-  const compactInputBounds = (await compactInput.boundingBox())!;
-  expect(expandBounds.x + expandBounds.width).toBeLessThan(compactInputBounds.x);
-  expect(expandBounds.y).toBeCloseTo(compactInputBounds.y, 0);
+  const headingBounds = (await pane.getByRole('heading').boundingBox())!;
+  expect(Math.abs(expandBounds.y - headingBounds.y)).toBeLessThan(20);
   await expand.click();
-  await expect(input).toHaveValue('远程编辑草稿');
   await expect(input).toBeFocused();
+  await input.fill('远程编辑草稿');
   const paneBounds = (await pane.boundingBox())!;
   const composerBounds = (await composer.boundingBox())!;
   const inputBounds = (await input.boundingBox())!;
@@ -719,18 +811,30 @@ test('the overview composer floats over the remote pane and retains its draft an
   await page.keyboard.press('Escape');
   await expect(composer).toBeHidden();
   await expect(expand).toBeFocused();
-  await expect(pane.getByRole('textbox')).toHaveValue('修改后的远程编辑草稿');
+  await expect(pane.getByRole('textbox')).toHaveCount(0);
   await expand.click();
+  await expect(input).toHaveValue('修改后的远程编辑草稿');
   await expect(composer.getByText('draft.txt', { exact: true })).toBeVisible();
   await page.mouse.click(composerBounds.x - 5, composerBounds.y);
   await expect(composer).toBeHidden();
   await expect(expand).toBeFocused();
   await expand.click();
+  await page.route(`**/api/workspaces/${remote.id}/sessions/${ids.modern}/messages`, (route) =>
+    route.fulfill({ status: 400, json: { error: '暂时无法发送' } }), { times: 1 });
+  await composer.getByRole('button', { name: '追加消息' }).click();
+  await expect(composer.getByRole('alert')).toHaveText('暂时无法发送');
+  await composer.getByRole('button', { name: '收起消息编辑器' }).click();
+  const failed = pane.getByRole('button', { name: '查看发送错误' });
+  await expect(failed).toHaveAccessibleDescription(/暂时无法发送/);
+  await failed.click();
+  await expect(input).toHaveValue('修改后的远程编辑草稿');
   await composer.getByRole('button', { name: '追加消息' }).click();
   await expect(composer).toBeHidden();
   await expect(expand).toBeFocused();
-  await expect(compactInput).toHaveValue('');
-  await expect(pane.getByText(/Codex 已接收/)).toBeVisible();
+  await expect(overview.getByText(/Codex 已接收/)).toBeVisible();
+  const newEditor = await openOverviewEditor(pane);
+  await expect(newEditor.getByRole('textbox')).toHaveValue('');
+  await newEditor.getByRole('button', { name: '收起消息编辑器' }).click();
   expect(remote.control.sends).toBe(1);
   expect(local.control.sends).toBe(0);
   await expect(overview).toBeVisible();

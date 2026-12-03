@@ -16,7 +16,7 @@ export type PromptFormProps = {
   extra?: object;
   label: string;
   enabled: boolean;
-  onAccepted: (receipt: Receipt) => void;
+  onAccepted: (receipt: Receipt, message?: string) => void;
   onSubmitStart?: () => void;
   children?: React.ReactNode;
   inputLabel?: string;
@@ -191,15 +191,15 @@ export function usePromptForm({
       sessionStorage.removeItem(storageKey);
       setError('');
       setQueueState('');
-      setNotice(
+      const message =
         result.message ||
-          (result.mode === 'append'
-            ? 'Codex 已接收追加消息'
-            : result.mode === 'create'
-              ? '会话已创建'
-              : 'Codex 已接收消息'),
-      );
-      onAccepted(result);
+        (result.mode === 'append'
+          ? 'Codex 已接收追加消息'
+          : result.mode === 'create'
+            ? '会话已创建'
+            : 'Codex 已接收消息');
+      setNotice(message);
+      onAccepted(result, message);
       return true;
     }
     setQueueState('');

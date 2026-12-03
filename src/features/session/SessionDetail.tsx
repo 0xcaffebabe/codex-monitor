@@ -38,6 +38,7 @@ export function Detail(
       updatedAt: number;
       sessionId: string;
       hidden: boolean;
+      approval: boolean;
       anchor: RefObject<HTMLElement | null>;
       leading?: ReactNode;
       trailing: ReactNode;
@@ -85,6 +86,7 @@ export function Detail(
   const [branchSession, setBranchSession] = useState('');
   const [filePreview, setFilePreview] = useState<{ sessionId: string; itemId: string; link: SessionFileLink }>();
   const [savingWatch, setSavingWatch] = useState(false);
+  const [composerTarget, setComposerTarget] = useState<HTMLSpanElement | null>(null);
   useEffect(() => setComputerUseSession(''), [session?.id]);
   useEffect(() => setTerminalSession(''), [session?.id]);
   useEffect(() => setProcessSession(''), [session?.id]);
@@ -107,7 +109,16 @@ export function Detail(
         mobile={mobile}
         workspaceName={props.workspaceName}
         workspaceId={workspaceId}
-        overview={overview}
+        overview={overview && {
+          ...overview,
+          trailing: (
+            <>
+              {user.role === 'admin' ? <span ref={setComposerTarget} className="overview-compose-slot" /> :
+                overview.approval && <span className="running-overview-attention">待审批</span>}
+              {overview.trailing}
+            </>
+          ),
+        }}
         offline={offline}
         session={session}
         desktopOwned={control.state?.owner === 'desktop'}
@@ -241,6 +252,7 @@ export function Detail(
               connected={connected}
               workspaceId={workspaceId}
               historyEnabled={!offline}
+              embedded={!!overview}
               reconnect={props.reconnect}
               model={model}
               copied={actions.copied}
@@ -267,10 +279,12 @@ export function Detail(
               context={page?.context}
               overview={overview && {
                 title: `${props.workspaceName} · ${overview.title}`,
-                inputLabel: `向 ${overview.title} 发送消息`,
                 online: connected,
                 hidden: overview.hidden,
+                approval: overview.approval,
                 anchor: overview.anchor,
+                triggerTarget: composerTarget,
+                notify,
               }}
               onAccepted={() => {
                 setFollow(true);

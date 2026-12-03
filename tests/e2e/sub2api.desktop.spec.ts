@@ -10,6 +10,7 @@ test('the overview usage dialog reuses Sub2API configuration and reports', async
     await page.goto('/overview?workspace=local&view=all');
     const overviewUrl = page.url();
     const overview = page.getByRole('dialog', { name: '任务全览' });
+    await overview.getByRole('button', { name: '更多全览操作' }).click();
     await overview.getByRole('button', { name: '用量统计', exact: true }).click();
     const dialog = page.getByRole('dialog', { name: '用量统计', exact: true });
     const relay = dialog.getByRole('region', { name: 'Sub2API 用量', exact: true });

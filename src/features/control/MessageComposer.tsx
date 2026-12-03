@@ -1,5 +1,6 @@
 import { Minimize2, Pause, Pencil, Play, RefreshCw, Square, Target, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { CommandButton } from './CommandButton';
 import { goalDuration, goalStatuses } from './goal';
 import { GoalDialog } from './GoalDialog';
@@ -15,10 +16,12 @@ import { ContextUsageRing } from './ContextUsageRing';
 type ComposerProps = MessageComposerProps & {
   overview?: {
     title: string;
-    inputLabel: string;
     online: boolean;
     hidden: boolean;
+    approval: boolean;
     anchor: RefObject<HTMLElement | null>;
+    triggerTarget: HTMLElement | null;
+    notify: (message: string) => void;
   };
 };
 
@@ -66,8 +69,9 @@ function SessionMessageComposer(props: ComposerProps) {
     allowPermissionChanges: canChangeModel && !!state?.messagePermissions,
     extra: canChangeModel ? modelSettings.overrides : undefined,
     onSubmitStart: () => setControlNotice(''),
-    onAccepted: () => {
+    onAccepted: (_, message) => {
       setExpanded(false);
+      if (overview && message) overview.notify(message);
       modelSettings.reset();
       setRefresh((value) => value + 1);
       onAccepted();
@@ -111,44 +115,26 @@ function SessionMessageComposer(props: ComposerProps) {
   }, [anchorRef, expanded]);
 
   const controlHint = state?.reason || '正在连接 Codex…';
-  const expandedSettings = [
-    form.attachments.length > 0 && `${form.attachments.length} 个附件`,
-    form.draft.desktopChannel && '桌面通道',
-    form.draft.permissionMode && '会话权限',
-    modelSummary,
-  ]
-    .filter(Boolean)
-    .join(' · ');
-  const compactComposer = overview && (
-    <div className="running-overview-composer" inert={expanded}>
-      {overview.online && !overview.hidden && (!state?.available || state.compacting) && (
-        <p className="running-overview-control-note" role="status" title={state?.reason}>
-          {controlHint}
-        </p>
-      )}
-      <PromptFormFields
-        {...formProps}
-        form={form}
-        allowAttachments={false}
-        inputLabel={overview.inputLabel}
-        leadingActions={<ContextUsageRing context={context} />}
-      >
-        <button
-          ref={expandButton}
-          type="button"
-          className="icon-button overview-compose-expand"
-          aria-label="展开消息编辑器"
-          aria-description={expandedSettings || undefined}
-          aria-haspopup="dialog"
-          aria-expanded={expanded}
-          title={expandedSettings ? `展开消息编辑器（${expandedSettings}）` : '展开消息编辑器'}
-          onClick={() => setExpanded(true)}
-        >
-          <Pencil size={16} aria-hidden="true" />
-          {expandedSettings && <span className="composer-tool-dot" />}
-        </button>
-      </PromptFormFields>
-    </div>
+  const pending = !!form.draft.requestId;
+  const feedback = form.error || (pending ? form.notice || '消息回执待确认' : '');
+  const editorLabel = overview?.approval ? '待审批' : form.error ? '查看发送错误'
+    : pending ? '查看消息回执' : state?.running ? '追加消息' : '发送消息';
+  const editorTrigger = (
+    <button
+      ref={expandButton}
+      type="button"
+      className="overview-compose-expand"
+      data-attention={!!(overview?.approval || feedback)}
+      aria-label={editorLabel}
+      aria-description={[feedback, form.draft.prompt && '有草稿'].filter(Boolean).join(' · ') || undefined}
+      aria-haspopup="dialog"
+      aria-expanded={expanded}
+      title={feedback || editorLabel}
+      onClick={() => setExpanded(true)}
+    >
+      <Pencil size={15} aria-hidden="true" />
+      <span>{editorLabel}</span>
+    </button>
   );
 
   const composer = (
@@ -365,7 +351,7 @@ function SessionMessageComposer(props: ComposerProps) {
 
   return (
     <>
-      {compactComposer}
+      {overview.triggerTarget && createPortal(editorTrigger, overview.triggerTarget)}
       {expanded && (
         <dialog
           className="overview-compose-dialog"
