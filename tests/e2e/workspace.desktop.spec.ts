@@ -738,7 +738,7 @@ test('the overview continues an existing remote session without adding duplicate
   expect(local.control.sends).toBe(0);
 });
 
-test('the overview composer floats over the remote pane and retains its draft and controls', async ({
+test('the overview composer opens below the pane header and retains its draft and controls', async ({
   signedIn: { browserPage: page },
   local,
   monitor,
@@ -769,11 +769,19 @@ test('the overview composer floats over the remote pane and retains its draft an
   expect(composerBounds.height).toBeLessThan(260);
   expect(composerBounds.x).toBeGreaterThan(paneBounds.x);
   expect(composerBounds.x + composerBounds.width).toBeLessThan(paneBounds.x + paneBounds.width);
-  expect(composerBounds.y + composerBounds.height).toBeCloseTo(
-    paneBounds.y + paneBounds.height - 8,
-    0,
-  );
+  expect(composerBounds.y).toBeCloseTo(expandBounds.y + expandBounds.height + 8, 0);
   expect(inputBounds.height).toBeLessThan(100);
+
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 390, height: 500 });
+  await expect(input).toBeFocused();
+  await expect(input).toBeInViewport();
+  await expect.poll(async () => {
+    const bounds = (await composer.boundingBox())!;
+    return bounds.y + bounds.height;
+  }).toBeLessThanOrEqual(500);
+  await page.setViewportSize(viewport);
+
   await expect(composer.getByRole('button', { name: '上下文用量' })).toBeVisible();
   await expect(composer.getByRole('button', { name: '发送设置' })).toBeVisible();
 

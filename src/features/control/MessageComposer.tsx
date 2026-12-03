@@ -91,7 +91,7 @@ function SessionMessageComposer(props: ComposerProps) {
       const { offsetWidth, offsetHeight } = element;
       const gutter = 12;
       const left = pane.left + (pane.width - offsetWidth) / 2;
-      const top = pane.bottom - offsetHeight - 8;
+      const top = (expandButton.current?.getBoundingClientRect().bottom ?? pane.top) + 8;
       element.style.left = `${Math.max(gutter, Math.min(left, innerWidth - offsetWidth - gutter))}px`;
       element.style.top = `${Math.max(gutter, Math.min(top, innerHeight - offsetHeight - gutter))}px`;
     };
