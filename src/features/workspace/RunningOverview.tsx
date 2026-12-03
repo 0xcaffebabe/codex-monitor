@@ -1,15 +1,11 @@
 import {
   Activity,
-  ArrowDown,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
-  Clock,
   GripVertical,
   History,
-  Info,
   LayoutGrid,
-  LoaderCircle,
   Maximize2,
   Minimize2,
   Monitor,
@@ -17,8 +13,6 @@ import {
   X,
 } from 'lucide-react';
 import {
-  memo,
-  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,40 +20,33 @@ import {
   type KeyboardEvent,
   type PointerEvent,
 } from 'react';
-import type { SessionFileLink } from '../../file-preview-types';
-import { relative, time } from '../../shared/format';
-import { Status } from '../../shared/ui/Status';
-import { browserCompletionTitle, type TimelineEvent, type User } from '../../types';
+import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { closeOverview, navigateWorkspace } from '../../workspace-scope';
-import type { AttentionWorkspace } from '../../attention-types';
-import { MessageComposer } from '../control/MessageComposer';
-import { useSessionControl } from '../control/useSessionControl';
-import { ActivityGroup } from '../session/ActivityGroup';
-import { FilePreviewDialog } from '../session/FilePreviewDialog';
-import { SessionInformation } from '../session/SessionInformation';
-import { SessionMessageMarkdown } from '../session/SessionMessageMarkdown';
-import { groupTimelineEvents } from '../session/session-model';
-import { useSessionActions } from '../session/useSessionActions';
+import type { AttentionSession, AttentionWorkspace } from '../../attention-types';
+import type { useTaskWatches } from '../attention/useTaskWatches';
+import { Detail } from '../session/SessionDetail';
+import { useSessionDetail } from '../session/useSessionDetail';
 import { UsageDialog } from '../usage/UsageDialog';
 import { OverviewNewSession } from './OverviewNewSession';
 import { SessionPickerDialog } from './SessionPickerDialog';
 import type { WorkspaceSession } from './session-list-model';
 import { runningTasks, taskKey, type RunningTask } from './running-overview-model';
 import { useRunningOverview } from './useRunningOverview';
-import { useOverviewSession } from './useOverviewSession';
 
 export function RunningOverviewDialog({
   user,
   groups,
   workspaceId,
   onRefresh,
+  taskWatches,
   onManageWorkspaces,
 }: {
   user: User;
   groups: AttentionWorkspace[];
   workspaceId: string;
   onRefresh: () => void;
+  taskWatches: ReturnType<typeof useTaskWatches>;
   onManageWorkspaces?: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -88,6 +75,7 @@ export function RunningOverviewDialog({
         workspaceId={workspaceId}
         unavailable={groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name)}
         onRefresh={onRefresh}
+        taskWatches={taskWatches}
         onManageWorkspaces={onManageWorkspaces}
         onClose={closeOverview}
         onOpenSession={(targetWorkspaceId, sessionId) => {
@@ -130,6 +118,7 @@ function RunningOverview({
   onClose,
   onOpenSession,
   onRefresh,
+  taskWatches,
   onManageWorkspaces,
 }: {
   user: User;
@@ -140,6 +129,7 @@ function RunningOverview({
   onClose: () => void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onRefresh: () => void;
+  taskWatches: ReturnType<typeof useTaskWatches>;
   onManageWorkspaces?: () => void;
 }) {
   const {
@@ -156,7 +146,6 @@ function RunningOverview({
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [notice, setNotice] = useState('');
   const [dragging, setDragging] = useState<{ source: string; target?: string }>();
-  const { copied } = useSessionActions(setNotice);
   const area = useRef<HTMLDivElement>(null);
   const grid = useRef<HTMLDivElement>(null);
   const press = useRef<{ key: string; pointerId: number; x: number; y: number }>(null);
@@ -430,7 +419,12 @@ function RunningOverview({
                           },
                         }
                   }
-                  onCopy={copied}
+                  notify={setNotice}
+                  activeSessions={observation?.fresh && observation.snapshot
+                    ? [...observation.snapshot.running, ...observation.snapshot.waiting]
+                    : undefined}
+                  taskWatches={taskWatches}
+                  onRefresh={onRefresh}
                   onExpand={() => setExpanded(expanded === key ? undefined : key)}
                   onOpen={() => onOpenSession(task.workspace.id, session.id)}
                   onDismiss={() => {
@@ -509,45 +503,6 @@ function RunningOverview({
   );
 }
 
-const Message = memo(
-  function OverviewMessage({
-    event,
-    onOpenFile,
-  }: {
-    event: TimelineEvent;
-    onOpenFile?: (itemId: string, file: SessionFileLink) => void;
-  }) {
-    const browserTitle = browserCompletionTitle(event);
-    return (
-      <article
-        className={
-          event.kind === 'user' ? 'overview-message overview-user-message' : 'overview-message'
-        }
-      >
-        <header>
-          <strong>
-            {event.kind === 'user' ? '你' : event.kind === 'plan' ? '执行计划' : 'Codex'}
-          </strong>
-          {event.phase === 'commentary' && <span>{browserTitle ? '浏览器操作完成' : '进展更新'}</span>}
-          <time>{time(event.timestamp)}</time>
-        </header>
-        <SessionMessageMarkdown event={event} browserTitle={browserTitle} onOpenFile={onOpenFile} />
-      </article>
-    );
-  },
-  (previous, next) =>
-    previous.event.id === next.event.id &&
-    previous.event.text === next.event.text &&
-    previous.event.kind === next.event.kind &&
-    previous.event.phase === next.event.phase &&
-    previous.event.timestamp === next.event.timestamp &&
-    previous.event.files?.length === next.event.files?.length &&
-    (previous.event.files ?? []).every(
-      (file, index) => file.id === next.event.files?.[index]?.id,
-    ) &&
-    previous.onOpenFile === next.onOpenFile,
-);
-
 function OverviewPane({
   user,
   task: { workspace, session },
@@ -558,7 +513,10 @@ function OverviewPane({
   expanded,
   dragState,
   reorder,
-  onCopy,
+  notify,
+  taskWatches,
+  activeSessions,
+  onRefresh,
   onExpand,
   onOpen,
   onDismiss,
@@ -572,45 +530,30 @@ function OverviewPane({
   expanded: boolean;
   dragState?: 'source' | 'target';
   reorder?: PaneReorder;
-  onCopy: (text: string) => void;
+  notify: (message: string) => void;
+  taskWatches: ReturnType<typeof useTaskWatches>;
+  activeSessions?: AttentionSession[];
+  onRefresh: () => void;
   onExpand: () => void;
   onOpen: () => void;
   onDismiss: () => void;
 }) {
-  const sessionId = session.id;
-  const { page, error, follow, setFollow, olderBusy, olderFailed, scroll, loadOlder, onScroll } =
-    useOverviewSession(workspace.id, sessionId, { hidden, online, expanded });
-  const [showInfo, setShowInfo] = useState(false);
-  const [filePreview, setFilePreview] = useState<{ itemId: string; link: SessionFileLink }>();
-  const openFile = useCallback((itemId: string, link: SessionFileLink) => {
-    setFilePreview({ itemId, link });
-  }, []);
+  const { id: sessionId } = session;
   const pane = useRef<HTMLElement>(null);
-  const status = page?.session.status || session.status;
-  const canWrite = user.role === 'admin';
-  const control = useSessionControl(
-    canWrite && online && !hidden ? sessionId : undefined,
-    status,
-    workspace.id,
-  );
-
+  const { page, outlineData, outlineError, detailError, detailBusy, detailSyncing, loadDetail, loadOutlineEntry } =
+    useSessionDetail(sessionId, workspace.id, { poll: true, enabled: online && !hidden });
   const title =
-    session.title || page?.session.title || (page || session.status ? '未命名会话' : '新会话');
-  const project = session.project || page?.session.project;
-  const location = project ? `${workspaceName} · ${project}` : workspaceName;
+    page?.session.title || session.title || (page || session.status ? '未命名会话' : '新会话');
   const updatedAt = Math.max(session.updatedAt, page?.session.updatedAt ?? 0);
   const lastActiveAt =
-    page?.events.reduce((latest, event) => Math.max(latest, event.timestamp), updatedAt) ??
-    updatedAt;
-  const lastActive = new Date(lastActiveAt);
-  const blocks = groupTimelineEvents(
-    (page?.events ?? []).filter(
-      (event) =>
-        event.kind === 'tool' ||
-        ((event.kind === 'assistant' || event.kind === 'user' || event.kind === 'plan') &&
-          event.text.trim()),
-    ),
+    page?.events.reduce((latest, event) => Math.max(latest, event.timestamp), updatedAt) ?? updatedAt;
+  const watched = taskWatches.watches.some(
+    (item) => item.workspaceId === workspace.id && item.sessionId === sessionId,
   );
+  const refresh = () => {
+    if (online && !hidden) void loadDetail(sessionId);
+  };
+
   return (
     <section
       className="running-overview-pane"
@@ -620,176 +563,83 @@ function OverviewPane({
       aria-label={`${workspaceName} · ${title}`}
       hidden={hidden}
     >
-      <header className="running-overview-pane-header">
-        {reorder && (
-          <button
-            type="button"
-            className="icon-button running-overview-reorder"
-            title="拖拽排序（也可使用方向键）"
-            aria-label={`调整 ${title} 的顺序`}
-            {...reorder}
-          >
-            <GripVertical size={16} aria-hidden="true" />
-          </button>
-        )}
-        <div className="running-overview-pane-name">
-          <div className="running-overview-pane-title">
-            <h3 title={title}>{title}</h3>
-            <time
-              dateTime={lastActive.toISOString()}
-              title={`最后活跃时间：${lastActive.toLocaleString('zh-CN')}`}
-            >
-              {relative(lastActiveAt)}
-            </time>
-          </div>
-          <span title={location}>{location}</span>
-        </div>
-        <button
-          type="button"
-          className="icon-button"
-          title="会话信息"
-          aria-label="会话信息"
-          aria-haspopup="dialog"
-          disabled={!page}
-          onClick={() => setShowInfo(true)}
-        >
-          <Info size={16} aria-hidden="true" />
-        </button>
-        {online ? status && <Status status={status} /> : <span className="muted">离线</span>}
-        <button
-          type="button"
-          className="icon-button"
-          title={expanded ? '恢复分屏' : '放大此会话'}
-          aria-label={expanded ? '恢复分屏' : '放大此会话'}
-          onClick={onExpand}
-        >
-          {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-        </button>
-        <button
-          type="button"
-          className="icon-button"
-          title="打开会话详情"
-          aria-label="打开会话详情"
-          onClick={onOpen}
-        >
-          <ArrowUpRight size={16} />
-        </button>
-        {dismissible && (session.status || (page && status !== 'running')) && (
-          <button
-            type="button"
-            className="icon-button"
-            title="移出全览"
-            aria-label="移出全览"
-            onClick={onDismiss}
-          >
-            <X size={16} />
-          </button>
-        )}
-      </header>
-      <div className="running-overview-reader">
-        <div
-          className="running-overview-output"
-          ref={scroll}
-          role="region"
-          aria-label="会话输出"
-          tabIndex={0}
-          onScroll={onScroll}
-          onToggle={(event) => {
-            if (event.target instanceof HTMLDetailsElement && event.target.open) setFollow(false);
-          }}
-        >
-          {page?.before != null && online && (
+      <Detail
+        user={user}
+        page={page}
+        workspaceId={workspace.id}
+        workspaceName={workspaceName}
+        activeSessions={activeSessions}
+        outlineData={outlineData}
+        outlineError={outlineError}
+        onOutlineEntry={loadOutlineEntry}
+        loading={online && detailBusy}
+        syncing={detailSyncing}
+        connected={online}
+        reconnect={online ? page?.reconnect : undefined}
+        error={detailError}
+        onRetry={refresh}
+        onOlder={() => loadDetail(sessionId, true, page?.before ?? undefined)}
+        onMessageSent={() => {
+          refresh();
+          onRefresh();
+        }}
+        notify={notify}
+        taskWatch={taskWatches.available && (!page?.session.archived || watched) ? {
+          watched,
+          toggle: () => taskWatches.toggle(workspace.id, sessionId, !watched),
+        } : undefined}
+        overview={{
+          title,
+          updatedAt: lastActiveAt,
+          sessionId,
+          hidden,
+          anchor: pane,
+          leading: reorder && (
             <button
               type="button"
-              className="load-earlier"
-              disabled={olderBusy}
-              aria-busy={olderBusy}
-              onClick={() => void loadOlder()}
+              className="icon-button running-overview-reorder"
+              title="拖拽排序（也可使用方向键）"
+              aria-label={`调整 ${title} 的顺序`}
+              {...reorder}
             >
-              {olderBusy ? <LoaderCircle className="spin" size={14} /> : <Clock size={14} />}
-              {olderBusy
-                ? '正在加载更早的记录…'
-                : olderFailed
-                  ? '重试加载更早的记录'
-                  : '加载更早的记录'}
+              <GripVertical size={16} aria-hidden="true" />
             </button>
-          )}
-          {blocks.map((block) =>
-            block.kind === 'event' ? (
-              <Message
-                key={block.id}
-                event={block.event}
-                onOpenFile={canWrite ? openFile : undefined}
-              />
-            ) : (
-              <ActivityGroup
-                key={block.id}
-                events={block.events}
-                onCopy={onCopy}
-                anchorEvents={false}
-              />
-            ),
-          )}
-          {error || !online ? (
-            <p className="running-overview-pane-note" role="status">
-              {online ? error : '工作空间已离线，等待重新连接。'}
-            </p>
-          ) : !page ? (
-            <p className="running-overview-pane-note" role="status">
-              <LoaderCircle size={15} className="spin" />
-              正在读取会话…
-            </p>
-          ) : status === 'running' ? (
-            <p className="running-overview-pane-note">Codex 正在工作</p>
-          ) : blocks.length === 0 ? (
-            <p className="running-overview-pane-note">暂无会话输出</p>
-          ) : null}
-        </div>
-        {!follow && (
-          <button
-            type="button"
-            className="secondary running-overview-latest"
-            onClick={() => setFollow(true)}
-          >
-            <ArrowDown size={14} />
-            最新输出
-          </button>
-        )}
-      </div>
-      {canWrite && (
-        <MessageComposer
-          user={user}
-          threadId={sessionId}
-          workspaceId={workspace.id}
-          control={control}
-          context={page?.context}
-          overview={{
-            title: `${workspaceName} · ${title}`,
-            inputLabel: `向 ${title} 发送消息`,
-            online,
-            hidden,
-            anchor: pane,
-          }}
-          onAccepted={() => setFollow(true)}
-        />
-      )}
-      {showInfo && page && (
-        <SessionInformation
-          page={page}
-          workspaceId={workspace.id}
-          workspaceName={workspaceName}
-          onClose={() => setShowInfo(false)}
-        />
-      )}
-      {canWrite && filePreview && (
-        <FilePreviewDialog
-          {...filePreview}
-          sessionId={sessionId}
-          workspaceId={workspace.id}
-          workspaceName={workspaceName}
-          onClose={() => setFilePreview(undefined)}
-        />
-      )}
+          ),
+          trailing: (
+            <>
+              <button
+                type="button"
+                className="icon-button"
+                title={expanded ? '恢复分屏' : '放大此会话'}
+                aria-label={expanded ? '恢复分屏' : '放大此会话'}
+                onClick={onExpand}
+              >
+                {expanded ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                title="打开会话详情"
+                aria-label="打开会话详情"
+                onClick={onOpen}
+              >
+                <ArrowUpRight size={16} />
+              </button>
+              {dismissible && (session.status || (page && page.session.status !== 'running')) && (
+                <button
+                  type="button"
+                  className="icon-button"
+                  title="移出全览"
+                  aria-label="移出全览"
+                  onClick={onDismiss}
+                >
+                  <X size={16} />
+                </button>
+              )}
+            </>
+          ),
+        }}
+      />
     </section>
   );
 }

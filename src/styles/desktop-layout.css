@@ -221,7 +221,7 @@
   .timeline {
     width: 100%;
     max-width: var(--conversation-width);
-    padding: 20px var(--conversation-gutter) 40px;
+    padding: 14px var(--conversation-gutter) 24px;
   }
 
   .message-composer {

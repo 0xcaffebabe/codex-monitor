@@ -15,14 +15,16 @@ export function ActivityGroup({
   events,
   onCopy,
   sessionId,
+  workspaceId,
   onOpenFile,
-  anchorEvents = true,
+  eventPrefix,
 }: {
   events: TimelineEvent[];
   onCopy: (s: string) => void;
   sessionId?: string;
+  workspaceId?: string;
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
-  anchorEvents?: boolean;
+  eventPrefix: string;
 }) {
   const tools = events.filter((event) => event.kind === 'tool'),
     failed = tools.filter((event) => event.status === 'failed').length,
@@ -68,8 +70,9 @@ export function ActivityGroup({
           <EventCard
             key={event.id}
             sessionId={sessionId}
+            workspaceId={workspaceId}
             event={event}
-            anchor={anchorEvents}
+            eventPrefix={eventPrefix}
             onCopy={onCopy}
             onOpenFile={onOpenFile}
           />

@@ -49,7 +49,12 @@ test('browser completion commentary shows its title in the session and running o
   await browserPage.goto('/overview?workspace=local&view=all');
   const pane = browserPage.getByRole('region', { name: '本机工作空间 · ' + localTitle });
   const overviewCompletion = pane.getByRole('article').filter({ hasText: '浏览器操作完成' });
-  await expect(overviewCompletion.getByText(title, { exact: true })).toBeVisible();
+  await expect(overviewCompletion.locator('.message-content')).toHaveText(title);
+  await browserPage.evaluate(() => navigator.clipboard.writeText(''));
+  await overviewCompletion.getByRole('button', { name: '复制消息' }).click();
+  await expect.poll(() => browserPage.evaluate(() => navigator.clipboard.readText())).toBe(title);
+  await pane.getByRole('button', { name: '定位第 1 次提问' }).hover();
+  await expect(pane.getByRole('button', { name: '跳转到第 1 次提问' })).toContainText(progress);
 });
 
 test('session information displays the completed context compaction count', async ({

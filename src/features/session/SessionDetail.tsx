@@ -1,5 +1,5 @@
 import { TriangleAlert } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
 import { cx } from '../../shared/format';
 import { markdownExcerpt } from '../../shared/ui/markdown-excerpt';
@@ -29,8 +29,18 @@ export function Detail(
     result?: { turn: string | null; observed: number };
     linkedQuestion?: { workspaceName: string; observed: boolean; current?: AttentionRequest };
     workspaceName?: string;
+    workspaceId?: string;
     activeSessions?: AttentionSession[];
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
+    overview?: {
+      title: string;
+      updatedAt: number;
+      sessionId: string;
+      hidden: boolean;
+      anchor: RefObject<HTMLElement | null>;
+      leading?: ReactNode;
+      trailing: ReactNode;
+    };
   },
 ) {
   const {
@@ -47,14 +57,24 @@ export function Detail(
     notify,
     connected,
     newSession,
+    workspaceId,
+    overview,
   } = props;
-  const model = useTimeline(props);
-  useScreenWakeLock(!newSession);
+  const offline = !!overview && !connected;
+  const model = useTimeline({
+    ...props,
+    visible: !overview?.hidden,
+    embedded: !!overview,
+    historyEnabled: !offline,
+  });
+  useScreenWakeLock(!newSession && !overview);
   const mobile = useMediaQuery('(max-width: 760px)');
   const { setFollow, session } = model;
+  const threadId = overview?.sessionId ?? session?.id;
   const control = useSessionControl(
-    !newSession && user.role === 'admin' ? session?.id : undefined,
+    !newSession && !overview?.hidden && !offline && user.role === 'admin' ? threadId : undefined,
     session?.status,
+    workspaceId,
   );
   const actions = useSessionActions(notify);
   const [computerUseSession, setComputerUseSession] = useState('');
@@ -74,7 +94,7 @@ export function Detail(
   return (
     <section
       className={cx('detail-panel', !!newSession && 'new-session-detail')}
-      aria-label={newSession ? '新建会话' : '会话详情'}
+      aria-label={overview ? undefined : newSession ? '新建会话' : '会话详情'}
     >
       <DetailHeader
         key={session?.id ?? 'empty'}
@@ -83,6 +103,9 @@ export function Detail(
         onBack={onBack}
         mobile={mobile}
         workspaceName={props.workspaceName}
+        workspaceId={workspaceId}
+        overview={overview}
+        offline={offline}
         session={session}
         desktopOwned={control.state?.owner === 'desktop'}
         mobileOutline={mobile && !newSession && session && (
@@ -95,9 +118,9 @@ export function Detail(
           />
         )}
         onComputerUse={() => setComputerUseSession(session?.id ?? '')}
-        onTerminal={user.role === 'admin' ? () => setTerminalSession(session?.id ?? '') : undefined}
-        onGitDiff={user.role === 'admin' ? () => setGitSession(session?.id ?? '') : undefined}
-        onBranches={user.role === 'admin' ? () => setBranchSession(session?.id ?? '') : undefined}
+        onTerminal={!offline && user.role === 'admin' ? () => setTerminalSession(session?.id ?? '') : undefined}
+        onGitDiff={!offline && user.role === 'admin' ? () => setGitSession(session?.id ?? '') : undefined}
+        onBranches={!offline && user.role === 'admin' ? () => setBranchSession(session?.id ?? '') : undefined}
         taskWatch={session && props.taskWatch && {
           watched: props.taskWatch.watched,
           busy: savingWatch,
@@ -114,6 +137,7 @@ export function Detail(
         <SessionBranchDialog
           key={session.id}
           session={session}
+          workspaceId={workspaceId}
           workspaceName={props.workspaceName}
           activeSessions={props.activeSessions}
           onClose={() => setBranchSession('')}
@@ -124,6 +148,7 @@ export function Detail(
           key={session.id}
           session={session}
           user={user}
+          workspaceId={workspaceId}
           onClose={() => setGitSession('')}
           onReviewSent={() => {
             setGitSession('');
@@ -138,6 +163,7 @@ export function Detail(
           <ProjectTerminal
             key={session.id}
             session={session}
+            workspaceId={workspaceId}
             onClose={() => setTerminalSession('')}
           />
         </Suspense>
@@ -146,6 +172,7 @@ export function Detail(
         <ComputerUseTimeline
           key={session.id}
           session={session}
+          workspaceId={workspaceId}
           revision={page.version}
           onClose={() => setComputerUseSession('')}
         />
@@ -154,11 +181,14 @@ export function Detail(
         <FilePreviewDialog
           key={`${filePreview.sessionId}:${filePreview.itemId}:${filePreview.link.id}`}
           {...filePreview}
+          workspaceId={workspaceId}
           workspaceName={props.workspaceName}
           onClose={() => setFilePreview(undefined)}
         />
       )}
-      {error && (
+      {offline ? (
+        <div className="alert warning" role="status">工作空间已离线，等待重新连接。</div>
+      ) : error && (
         <div className="alert error" role="alert">
           <TriangleAlert size={16} />
           {error}
@@ -192,6 +222,8 @@ export function Detail(
               syncing={syncing}
               error={error}
               connected={connected}
+              workspaceId={workspaceId}
+              historyEnabled={!offline}
               reconnect={props.reconnect}
               model={model}
               copied={actions.copied}
@@ -208,13 +240,21 @@ export function Detail(
               )}
             </Timeline>
           )}
-          {!newSession && session && (
+          {!newSession && threadId && (
             <MessageComposer
-              key={session.id}
+              key={threadId}
               user={user}
-              threadId={session.id}
+              threadId={threadId}
+              workspaceId={workspaceId}
               control={control}
               context={page?.context}
+              overview={overview && {
+                title: `${props.workspaceName} · ${overview.title}`,
+                inputLabel: `向 ${overview.title} 发送消息`,
+                online: connected,
+                hidden: overview.hidden,
+                anchor: overview.anchor,
+              }}
               onAccepted={() => {
                 setFollow(true);
                 onMessageSent();

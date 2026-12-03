@@ -247,6 +247,12 @@ test('the overview URL survives reload and follows browser navigation', async ({
   const directOverview = direct.getByRole('dialog', { name: '任务全览' });
   const directPane = directOverview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   await expect(directPane).toBeVisible();
+  await directPane.getByRole('button', { name: '展开对话目录' }).click();
+  const mobileOutline = directOverview.getByRole('complementary', { name: '对话目录' });
+  await expect(mobileOutline.getByRole('button', { name: '定位第 1 次提问' })).toBeVisible();
+  await direct.keyboard.press('Escape');
+  await expect(mobileOutline).toBeHidden();
+  await expect(directOverview).toBeVisible();
   await direct.reload();
   await expect(directPane).toBeVisible();
   await directPane.getByRole('button', { name: '打开会话详情' }).click();
@@ -272,13 +278,13 @@ test('scrolling up in the overview loads earlier messages and keeps the viewport
   const overview = page.getByRole('dialog', { name: '任务全览' });
   const output = overview
     .getByRole('region', { name: `本机工作空间 · ${localTitle}` })
-    .getByRole('region', { name: '会话输出' });
+    .getByRole('region', { name: '会话时间线' });
   await expect(output.getByText(message(100))).toBeInViewport();
   await expect(output.getByText(message(21))).toHaveCount(0);
 
-  const anchor = output.locator('.overview-message').filter({ hasText: message(61) });
+  const anchor = output.locator('.message').filter({ hasText: message(61) });
   const offset = await anchor.evaluate((element) => {
-    const output = element.parentElement!;
+    const output = element.closest('.timeline-scroll')!;
     output.scrollTop = 0;
     return element.getBoundingClientRect().top - output.getBoundingClientRect().top;
   });
@@ -286,7 +292,7 @@ test('scrolling up in the overview loads earlier messages and keeps the viewport
   await expect(output.getByText(message(1))).toHaveCount(0);
   const anchorOffset = () =>
     anchor.evaluate(
-      (element) => element.getBoundingClientRect().top - element.parentElement!.getBoundingClientRect().top,
+      (element) => element.getBoundingClientRect().top - element.closest('.timeline-scroll')!.getBoundingClientRect().top,
     );
   expect(await anchorOffset()).toBeCloseTo(offset, 0);
 
@@ -298,7 +304,7 @@ test('scrolling up in the overview loads earlier messages and keeps the viewport
   await output.evaluate((element) => (element.scrollTop = 0));
   await expect(output.getByText(message(1))).toBeAttached();
   await expect(output.getByRole('button', { name: '加载更早的记录' })).toHaveCount(0);
-  await overview.getByRole('button', { name: '最新输出' }).click();
+  await overview.getByRole('button', { name: '回到最新' }).click();
   await expect(output.getByText(message(101))).toBeInViewport();
 });
 
@@ -405,8 +411,8 @@ test('running overview follows and sends messages independently across workspace
   const localPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
   const remotePane = overview.getByRole('region', { name: '远程全览工作空间 · 远程全览任务' });
   const thirdPane = overview.getByRole('region', { name: '第三个全览工作空间 · 第三个全览任务' });
-  await expect(overview.getByRole('region', { name: '会话输出' })).toHaveCount(3);
-  await expect(remotePane.locator('.overview-message').first()).toBeVisible();
+  await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(3);
+  await expect(remotePane.locator('.message').first()).toBeVisible();
   const lastActive = remotePane.getByTitle(/^最后活跃时间/);
   await expect(lastActive).toHaveText('刚刚');
   await context.grantPermissions(['clipboard-read', 'clipboard-write']);
@@ -482,9 +488,9 @@ test('running overview follows and sends messages independently across workspace
     .toHaveAccessibleDescription(/上下文窗口上限未知/);
 
   await page.setViewportSize({ width: 800, height: 500 });
-  await expect(overview.getByRole('region', { name: '会话输出' })).toHaveCount(2);
+  await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(2);
   await overview.getByRole('button', { name: '下一页' }).click();
-  await expect(overview.getByRole('region', { name: '会话输出' })).toHaveCount(1);
+  await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(1);
   await page.setViewportSize({ width: 1440, height: 900 });
   await expect(thirdPane).toBeVisible();
   await expect(localInput).toHaveValue('本机分屏草稿');
@@ -568,11 +574,12 @@ test('creating from the overview adds a remote session pane even before attentio
   const pane = overview.getByRole('region', { name: `${remoteName} · ${prompt}` });
   await expect(pane.getByText(`测试回复：${prompt}`)).toBeVisible();
   await expect(localPane.getByRole('textbox')).toHaveValue('原会话草稿');
-  await expect(overview.getByRole('region', { name: '会话输出' })).toHaveCount(3);
+  await expect(overview.getByRole('region', { name: '会话时间线' })).toHaveCount(3);
   expect(remote.control.creates).toBe(1);
   expect(local.control.creates).toBe(0);
   await pane.getByRole('button', { name: '打开会话详情' }).click();
   await expect(workspace.workspaceSelector).toHaveValue(remote.id);
+  await page.unrouteAll({ behavior: 'wait' });
 });
 
 test('the overview continues an existing remote session without adding duplicate panes', async ({
@@ -607,7 +614,7 @@ test('the overview continues an existing remote session without adding duplicate
   await row.click();
   await expect(picker).toBeHidden();
   await expect(open).toBeFocused();
-  await expect(pane.getByRole('region', { name: '会话输出' })).toBeVisible();
+  await expect(pane.getByRole('region', { name: '会话时间线' })).toBeVisible();
 
   await open.click();
   await row.click();

@@ -72,7 +72,7 @@ flowchart TD
 | 主题、布局、新建偏好 | 对应 hook / localStorage | 用户展示偏好，不是服务器业务事实 |
 | 当前列表/详情/查询/展开 | 对应 feature hooks / React | SSE 通知失效，HTTP 重新读取，取消过期请求 |
 | 概览面板与排序 | useRunningOverview / localStorage + React | 面板为本次访问状态，只有显式重排写持久偏好，键包含用户与工作空间/会话身份 |
-| 概览历史与阅读锚点 | useOverviewSession / DetailLoader | 每面板拥有取消/轮询/历史合并，隐藏/离线停请求，放大不重建历史 |
+| 会话历史与阅读锚点 | useSessionDetail / DetailLoader、useTimeline | 全览的每个面板独立持有同一套 hooks，隐藏或离线停止详情轮询，放大沿用该面板状态 |
 
 ## 技术方案清单与兼容约束
 

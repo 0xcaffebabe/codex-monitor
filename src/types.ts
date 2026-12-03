@@ -115,6 +115,7 @@ export interface SessionPage {
   context?: SessionContext;
   hasComputerUse?: boolean;
   turnTiming?: SessionTurnTiming;
+  reconnect?: SessionReconnect;
 }
 
 export type LarkNowRead = { kind: 'list'; offset: number } | { kind: 'detail'; sessionId: string };

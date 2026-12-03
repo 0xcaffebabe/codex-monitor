@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { ComputerUsePage } from '../../types';
+import { workspaceUrl } from '../../workspace-scope';
 
-export function useComputerUse(sessionId: string, revision: string) {
+export function useComputerUse(sessionId: string, revision: string, workspaceId?: string) {
   const [page, setPage] = useState<ComputerUsePage>(),
     [selectedId, setSelectedId] = useState(''),
     [imageIndex, setImageIndex] = useState(0),
@@ -23,9 +24,10 @@ export function useComputerUse(sessionId: string, revision: string) {
       setBusy(true);
       setError('');
       const before = older ? current.current?.before : undefined;
+      const route = `/api/sessions/${sessionId}/computer-use${before == null ? '' : `?before=${before}`}`;
       try {
         const data = await api<ComputerUsePage>(
-          `/api/sessions/${sessionId}/computer-use${before == null ? '' : `?before=${before}`}`,
+          workspaceId ? workspaceUrl(route, workspaceId) : route,
           { signal: controller.signal },
         );
         if (controller.signal.aborted) return;
@@ -70,7 +72,7 @@ export function useComputerUse(sessionId: string, revision: string) {
         }
       }
     },
-    [sessionId],
+    [sessionId, workspaceId],
   );
   reload.current = () => void load();
   useEffect(() => {
@@ -80,7 +82,7 @@ export function useComputerUse(sessionId: string, revision: string) {
     () => () => {
       request.current?.abort();
     },
-    [sessionId],
+    [sessionId, workspaceId],
   );
   useEffect(() => {
     setImageIndex(0);

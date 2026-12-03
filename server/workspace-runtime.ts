@@ -74,6 +74,7 @@ export function installWorkspaceRuntime(
     source,
     (id) => !!recentCreation.get(id, Date.now() - 120000),
     previews,
+    realtime.getReconnect,
   );
   installUsageRoutes(app, usage);
   const desktopWatchdog = config.desktopAutoStart

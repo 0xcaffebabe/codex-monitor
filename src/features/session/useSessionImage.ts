@@ -1,14 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 import { fetchImagePreview } from '../../shared/image-preview';
 import type { SessionImageRef } from '../../types';
+import { workspaceUrl } from '../../workspace-scope';
 
 export type SessionImageProps = {
   sessionId: string;
+  workspaceId?: string;
   image: SessionImageRef;
   inline?: boolean;
   portalTarget?: Element;
 };
-export function useSessionImage({ sessionId, image }: SessionImageProps) {
+export function useSessionImage({ sessionId, workspaceId, image }: SessionImageProps) {
   const [visible, setVisible] = useState(false),
     [url, setUrl] = useState(''),
     [error, setError] = useState(''),
@@ -19,10 +21,11 @@ export function useSessionImage({ sessionId, image }: SessionImageProps) {
     [original, setOriginal] = useState(false);
   const ref = useRef<HTMLSpanElement>(null);
   const { id, name, index, source } = image;
-  const route =
+  const endpoint =
     source === 'computer-use'
       ? `/api/sessions/${sessionId}/computer-use/${encodeURIComponent(id)}/images/${index ?? 0}`
       : `/api/sessions/${sessionId}/images/${encodeURIComponent(id)}${index === undefined ? '' : `?index=${index}`}`;
+  const route = workspaceId ? workspaceUrl(endpoint, workspaceId) : endpoint;
   useEffect(() => {
     const observer = new IntersectionObserver(
       (entries) => {
@@ -91,11 +94,12 @@ export function useSessionImage({ sessionId, image }: SessionImageProps) {
     const key = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
+        event.stopPropagation();
         setOpen(false);
       }
     };
-    window.addEventListener('keydown', key);
-    return () => window.removeEventListener('keydown', key);
+    window.addEventListener('keydown', key, true);
+    return () => window.removeEventListener('keydown', key, true);
   }, [open]);
 
   const onImageError = () => {

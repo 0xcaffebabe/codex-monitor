@@ -10,6 +10,7 @@ import {
   TerminalSquare,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { relative } from '../../shared/format';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { Session } from '../../types';
@@ -29,6 +30,9 @@ export function DetailHeader({
   mobile,
   mobileOutline,
   workspaceName,
+  workspaceId,
+  overview,
+  offline,
   desktopOwned,
   creating = false,
 }: Pick<DetailProps, 'page' | 'onBack'> & {
@@ -41,28 +45,42 @@ export function DetailHeader({
   mobile: boolean;
   mobileOutline?: ReactNode;
   workspaceName?: string;
+  workspaceId?: string;
+  overview?: { title: string; updatedAt: number; leading?: ReactNode; trailing: ReactNode };
+  offline?: boolean;
   desktopOwned?: boolean;
   creating?: boolean;
 }) {
   const [showInfo, setShowInfo] = useState(false);
-  const location = mobile
+  const location = mobile && !overview
     ? session?.project || workspaceName
     : [workspaceName, session?.project].filter(Boolean).join(' · ');
   const desktopOwnerLabel = 'Codex 桌面端持有';
+  const title = creating ? '新建会话' : overview?.title || session?.title || '读取会话…';
+  const lastActive = overview && new Date(overview.updatedAt);
 
   return (
     <header className="detail-header">
       <div className="detail-heading-row">
-        <button className="icon-button back-button" title="返回会话列表" onClick={onBack}>
+        {overview?.leading}
+        {onBack && <button className="icon-button back-button" title="返回会话列表" onClick={onBack}>
           <ArrowLeft size={19} />
-        </button>
+        </button>}
         <div className="detail-heading">
-          <h1 title={session?.title}>{creating ? '新建会话' : session?.title || '读取会话…'}</h1>
-          {!creating && session && (
+          <div className="detail-title-row">
+            {overview ? <h3 title={title}>{title}</h3> : <h1 title={title}>{title}</h1>}
+            {lastActive && <time
+              dateTime={lastActive.toISOString()}
+              title={`最后活跃时间：${lastActive.toLocaleString('zh-CN')}`}
+            >
+              {relative(lastActive.getTime())}
+            </time>}
+          </div>
+          {!creating && (session || overview) && (
             <div className="detail-heading-meta">
-              <Status status={session.status} />
+              {offline ? <span>离线</span> : session && <Status status={session.status} />}
               {location && (
-                <span className="detail-summary-project" title={session.cwd}>
+                <span className="detail-summary-project" title={session?.cwd ?? location}>
                   {location}
                 </span>
               )}
@@ -83,10 +101,23 @@ export function DetailHeader({
             </div>
           )}
         </div>
-        {!creating && session && (
+        {!creating && (
           <div className="detail-actions" aria-label="会话操作" role="group">
             {mobileOutline}
-            <Popover
+            {overview && (
+              <button
+                type="button"
+                className="icon-button"
+                title="会话信息"
+                aria-label="会话信息"
+                aria-haspopup="dialog"
+                disabled={!page}
+                onClick={() => setShowInfo(true)}
+              >
+                <Info size={16} />
+              </button>
+            )}
+            {session && <Popover
               label="更多会话操作"
               className="session-actions-trigger"
               placement="below"
@@ -99,10 +130,12 @@ export function DetailHeader({
                 };
                 return (
                   <div className="session-action-options">
-                    <button onClick={run(() => setShowInfo(true))}>
-                      <Info size={16} />
-                      会话信息
-                    </button>
+                    {!overview && (
+                      <button aria-haspopup="dialog" onClick={run(() => setShowInfo(true))}>
+                        <Info size={16} />
+                        会话信息
+                      </button>
+                    )}
                     {taskWatch && (
                       <button
                         aria-pressed={taskWatch.watched}
@@ -113,7 +146,7 @@ export function DetailHeader({
                         关注通知（团队）
                       </button>
                     )}
-                    {page?.hasComputerUse && (
+                    {!offline && page?.hasComputerUse && (
                       <button onClick={run(onComputerUse)}>
                         <Monitor size={16} />
                         操作回放
@@ -144,13 +177,15 @@ export function DetailHeader({
                   </div>
                 );
               }}
-            </Popover>
+            </Popover>}
+            {overview?.trailing}
           </div>
         )}
       </div>
       {showInfo && page && (
         <SessionInformation
           page={page}
+          workspaceId={workspaceId}
           workspaceName={workspaceName}
           onClose={() => setShowInfo(false)}
         />

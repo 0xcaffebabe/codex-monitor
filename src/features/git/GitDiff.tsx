@@ -21,11 +21,13 @@ import { GitReview } from './GitReview';
 export default function GitDiff({
   session,
   user,
+  workspaceId,
   onClose,
   onReviewSent,
 }: {
   session: Session;
   user: User;
+  workspaceId?: string;
   onClose: () => void;
   onReviewSent: () => void;
 }) {
@@ -33,7 +35,7 @@ export default function GitDiff({
   const opener = useRef(
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  const model = useGitDiff(session.id);
+  const model = useGitDiff(session.id, workspaceId);
   const diffScroll = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -134,6 +136,7 @@ export default function GitDiff({
               key={`${model.scope}:${model.reviewTarget === 'file' ? model.selected : ':all'}`}
               user={user}
               sessionId={session.id}
+              workspaceId={workspaceId}
               status={model.status}
               file={model.reviewTarget === 'file' ? model.file : undefined}
               onClose={() => model.setReviewTarget(null)}

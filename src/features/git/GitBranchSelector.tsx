@@ -44,12 +44,15 @@ export function GitBranchSelector({
 
 export function SessionBranchDialog({
   session,
+  workspaceId,
   ...props
 }: Omit<ProjectBranchLocation, 'projectPath'> & {
   session: Pick<Session, 'id' | 'cwd'>;
+  workspaceId?: string;
   onClose: () => void;
 }) {
-  const model = useGitBranches(`/api/sessions/${session.id}/git`);
+  const route = `/api/sessions/${session.id}/git`;
+  const model = useGitBranches(workspaceId ? workspaceUrl(route, workspaceId) : route);
   return <ProjectBranchDialog {...props} projectPath={session.cwd} model={model} />;
 }
 

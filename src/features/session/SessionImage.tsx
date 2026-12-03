@@ -88,7 +88,7 @@ export function SessionImage(props: SessionImageProps) {
               </span>
             )}
           </div>,
-          props.portalTarget ?? document.body,
+          props.portalTarget ?? ref.current?.closest('dialog') ?? document.body,
         )}
     </span>
   );

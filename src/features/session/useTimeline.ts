@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react';
 import type { OutlineEntry, SessionOutline, SessionPage, SessionReconnect, User } from '../../types';
 import { groupTimelineEvents } from './session-model';
 
@@ -12,7 +12,7 @@ export type DetailProps = {
   loading: boolean;
   syncing?: boolean;
   error: string;
-  onBack: () => void;
+  onBack?: () => void;
   onRetry: () => void;
   onOlder: () => Promise<void>;
   notify: (s: string) => void;
@@ -27,7 +27,12 @@ export function useTimeline({
   onOlder,
   notify,
   reconnect,
-}: DetailProps) {
+  visible = true,
+  embedded = false,
+  historyEnabled = true,
+}: DetailProps & { visible?: boolean; embedded?: boolean; historyEnabled?: boolean }) {
+  const id = useId();
+  const eventPrefix = embedded ? `event-${id}-` : 'event-';
   const [activeEntry, setActiveEntry] = useState(''),
     [jumpingEntry, setJumpingEntry] = useState(''),
     [jumpTarget, setJumpTarget] = useState(''),
@@ -75,7 +80,7 @@ export function useTimeline({
     position.top = el.scrollTop;
   }
   async function loadOlder() {
-    if (!session || page?.before == null || olderRequest.current || scrollLock.current) return;
+    if (!historyEnabled || !visible || !session || page?.before == null || olderRequest.current || scrollLock.current) return;
     const request = {};
     olderRequest.current = request;
     olderScroll.current = {
@@ -102,7 +107,7 @@ export function useTimeline({
   }
   function readOlderFromInput(target: EventTarget | null) {
     const el = scrollRef.current;
-    if (!el || lastId.current !== session?.id || scrollLock.current) return;
+    if (!visible || !el || lastId.current !== session?.id || scrollLock.current) return;
     // Let a nested tool/code panel consume its own upward scroll first.
     for (
       let node = target instanceof Element ? target : null;
@@ -116,7 +121,7 @@ export function useTimeline({
   useLayoutEffect(() => {
     const el = scrollRef.current,
       position = olderScroll.current;
-    if (!el || !position) return;
+    if (!visible || !el || !position) return;
     if (position.sessionId !== session?.id || scrollLock.current) {
       olderScroll.current = null;
       return;
@@ -134,7 +139,7 @@ export function useTimeline({
       olderScroll.current = null;
       setOlderFailed(true);
     }
-  }, [page, olderBusy, session?.id]);
+  }, [page, olderBusy, session?.id, visible]);
   useEffect(() => {
     if (outlineData)
       setActiveEntry((previous) =>
@@ -161,41 +166,56 @@ export function useTimeline({
   }
   useEffect(() => {
     if (!jumpTarget) return;
-    const target = document.getElementById('event-' + jumpTarget);
-    if (!target) return;
-    target.scrollIntoView({ behavior: 'instant', block: 'start' });
+    const scroll = scrollRef.current;
+    const target = scroll?.querySelector('#' + CSS.escape(eventPrefix + jumpTarget));
+    if (!scroll || !target) return;
+    scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
     setJumpTarget('');
     requestAnimationFrame(() => {
       scrollLock.current = false;
     });
-  }, [jumpTarget, page]);
+  }, [eventPrefix, jumpTarget, page]);
   useEffect(() => {
-    if (follow && page) {
+    if (visible && follow && page) {
       const frame = requestAnimationFrame(() => {
         if (scrollLock.current) return;
         scrollRef.current?.scrollTo({
           top: scrollRef.current.scrollHeight,
-          behavior: lastId.current === session?.id ? 'smooth' : 'instant',
+          behavior: !embedded && lastId.current === session?.id ? 'smooth' : 'instant',
         });
         lastId.current = session?.id || '';
       });
       return () => cancelAnimationFrame(frame);
     }
-  }, [page, follow, session?.id, reconnect]);
+  }, [page, follow, session?.id, reconnect, visible, embedded]);
+  useLayoutEffect(() => {
+    const element = scrollRef.current;
+    if (!element || !visible || !follow) return;
+    const observer = new ResizeObserver(() => {
+      if (!scrollLock.current) {
+        element.scrollTop = element.scrollHeight;
+        previousScrollTop.current = element.scrollTop;
+      }
+    });
+    observer.observe(element);
+    if (element.firstElementChild) observer.observe(element.firstElementChild);
+    return () => observer.disconnect();
+  }, [visible, follow]);
   useEffect(() => {
-    if (!session || page?.before == null || olderBusy || olderFailed || error) return;
+    if (!historyEnabled || !visible || !session || page?.before == null || olderBusy || olderFailed || error) return;
     const frame = requestAnimationFrame(() => {
       const el = scrollRef.current;
       if (
         el &&
         lastId.current === session.id &&
         !scrollLock.current &&
-        (!page.events.length || (!follow && el.scrollTop <= 80))
+        el.clientHeight &&
+        (el.scrollHeight <= el.clientHeight || !page.events.length || (!follow && el.scrollTop <= 80))
       )
         void loadOlder();
     });
     return () => cancelAnimationFrame(frame);
-  }, [page, olderBusy, olderFailed, error, follow, session?.id]);
+  }, [page, olderBusy, olderFailed, error, follow, session?.id, visible, historyEnabled]);
   const events = page?.events ?? [];
   const outlineEntries = useMemo(
     () =>
@@ -212,11 +232,11 @@ export function useTimeline({
     [outlineData, page?.events, session?.status],
   );
   useEffect(() => {
-    if (!scrollRef.current) return;
+    if (!visible || !scrollRef.current) return;
     const el = scrollRef.current;
     const anchors = outlineEntries.flatMap((entry) => {
-      const node = document.getElementById('event-' + entry.id);
-      return node && el.contains(node) ? [{ id: entry.id, node }] : [];
+      const node = el.querySelector('#' + CSS.escape(eventPrefix + entry.id));
+      return node ? [{ id: entry.id, node }] : [];
     });
     let frame = 0;
     function schedule() {
@@ -243,7 +263,7 @@ export function useTimeline({
       el.removeEventListener('scroll', schedule);
       observer.disconnect();
     };
-  }, [outlineEntries, page]);
+  }, [eventPrefix, outlineEntries, page, visible]);
 
   const scrollHandlers: HTMLAttributes<HTMLDivElement> = {
     onWheel(event) {
@@ -268,6 +288,7 @@ export function useTimeline({
       if (['ArrowUp', 'PageUp', 'Home'].includes(event.key)) readOlderFromInput(event.target);
     },
     onScroll() {
+      if (!visible) return;
       const el = scrollRef.current;
       const downward = !!el && el.scrollTop > previousScrollTop.current;
       previousScrollTop.current = el?.scrollTop ?? 0;
@@ -286,6 +307,9 @@ export function useTimeline({
         )
           void loadOlder();
       }
+    },
+    onToggle(event) {
+      if (event.target instanceof HTMLDetailsElement && event.target.open) setFollow(false);
     },
   };
   function jumpToLatest() {
@@ -309,6 +333,7 @@ export function useTimeline({
     scrollHandlers,
     jumpToLatest,
     outlineEntries,
+    eventPrefix,
   };
 }
 export type TimelineModel = ReturnType<typeof useTimeline>;

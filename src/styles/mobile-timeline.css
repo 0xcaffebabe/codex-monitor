@@ -1,16 +1,16 @@
 @media (max-width: 760px) {
   .timeline {
-    padding: 12px var(--mobile-gutter) 34px;
+    padding: 12px var(--mobile-gutter) 22px;
   }
   .message {
-    margin: 23px 0;
+    margin: 14px 0;
   }
   .message-content {
     margin-left: 0;
-    margin-top: 9px;
+    margin-top: 5px;
   }
   .user-message .message-content {
-    padding: 12px 14px;
+    padding: 9px 12px;
     border-radius: 8px;
   }
   .message-top time {

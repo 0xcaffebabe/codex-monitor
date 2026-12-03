@@ -35,14 +35,16 @@ const status = (value: string) =>
 
 export function ComputerUseTimeline({
   session,
+  workspaceId,
   revision,
   onClose,
 }: {
   session: Session;
+  workspaceId?: string;
   revision: string;
   onClose: () => void;
 }) {
-  const model = useComputerUse(session.id, revision);
+  const model = useComputerUse(session.id, revision, workspaceId);
   const { page, selected, selectedId, imageIndex, busy, error, position } = model;
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef(
@@ -209,6 +211,7 @@ export function ComputerUseTimeline({
                 {selected.screenshots ? (
                   <div className="computer-use-screenshot">
                     <SessionImage
+                      workspaceId={workspaceId}
                       key={`${selected.id}-${Math.min(imageIndex, selected.screenshots - 1)}`}
                       sessionId={session.id}
                       image={{

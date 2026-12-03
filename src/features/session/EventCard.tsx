@@ -20,22 +20,24 @@ import { SessionMessageMarkdown } from './SessionMessageMarkdown';
 export const EventCard = React.memo(function EventCard({
   event: e,
   sessionId,
+  workspaceId,
   onCopy,
   onOpenFile,
-  anchor = true,
+  eventPrefix,
 }: {
   event: TimelineEvent;
   sessionId?: string;
+  workspaceId?: string;
   onCopy: (s: string) => void;
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
-  anchor?: boolean;
+  eventPrefix: string;
 }) {
-  const id = anchor ? 'event-' + e.id : undefined;
+  const id = eventPrefix + e.id;
   const renderImage = (offset: number | undefined, alt: string) => {
     const image =
       offset === undefined ? undefined : e.images?.find((image) => image.offset === offset);
     return sessionId && image ? (
-      <SessionImage sessionId={sessionId} image={{ ...image, name: alt || image.name }} inline />
+      <SessionImage sessionId={sessionId} workspaceId={workspaceId} image={{ ...image, name: alt || image.name }} inline />
     ) : null;
   };
   if (e.kind === 'tool')

@@ -90,7 +90,7 @@
 }
 .timeline {
   max-width: 900px;
-  padding: 22px 36px 45px;
+  padding: 14px 36px 24px;
   margin: auto;
 }
 .timeline-date {
@@ -100,7 +100,7 @@
   justify-content: center;
   font-size: var(--font-meta);
   color: var(--muted);
-  margin: 5px 0 28px;
+  margin: 4px 0 16px;
 }
 .timeline-date span {
   width: 35px;

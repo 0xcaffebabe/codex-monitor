@@ -2,9 +2,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import { DetailLoader } from '../../detail-loader';
 import type { OutlineEntry, SessionOutline, SessionPage } from '../../types';
+import { workspaceUrl } from '../../workspace-scope';
 import { mergeSessionPage } from './session-model';
 
-export function useSessionDetail(selected: string | undefined, workspaceId: string) {
+export function useSessionDetail(
+  selected: string | undefined,
+  workspaceId: string,
+  { poll = false, enabled = true }: { poll?: boolean; enabled?: boolean } = {},
+) {
   const [page, setPage] = useState<SessionPage>(),
     [outlineData, setOutlineData] = useState<SessionOutline>(),
     [outlineError, setOutlineError] = useState(''),
@@ -21,6 +26,7 @@ export function useSessionDetail(selected: string | undefined, workspaceId: stri
   const outlineRequest = useRef<{ id: string; controller: AbortController } | null>(null);
   const outlineReloadRef = useRef<((id: string) => Promise<void>) | null>(null);
   const navigatingOutline = useRef(false);
+  const pageLimit = poll ? 40 : 70;
   const detailLoader = useMemo(
     () =>
       new DetailLoader({
@@ -49,8 +55,8 @@ export function useSessionDetail(selected: string | undefined, workspaceId: stri
           setDetailBusy(false);
           setDetailSyncing(false);
         },
-      }),
-    [workspaceId],
+      }, poll ? workspaceId : undefined),
+    [poll, workspaceId],
   );
   const loadDetail = useCallback(
     (id: string, older = false, before?: number) => {
@@ -59,9 +65,9 @@ export function useSessionDetail(selected: string | undefined, workspaceId: stri
         setDetailBusy(true);
         setDetailError('');
       }
-      return detailLoader.load(id, older, before);
+      return detailLoader.load(id, older, before, pageLimit);
     },
-    [detailLoader, workspaceId],
+    [detailLoader, pageLimit, workspaceId],
   );
   const loadOutline = useCallback(
     async (id: string) => {
@@ -71,7 +77,8 @@ export function useSessionDetail(selected: string | undefined, workspaceId: stri
       const request = { id, controller: new AbortController() };
       outlineRequest.current = request;
       try {
-        const data = await api<SessionOutline>(`/api/sessions/${id}/outline`, {
+        const route = `/api/sessions/${encodeURIComponent(id)}/outline`;
+        const data = await api<SessionOutline>(poll ? workspaceUrl(route, workspaceId) : route, {
           signal: request.controller.signal,
         });
         if (
@@ -93,7 +100,7 @@ export function useSessionDetail(selected: string | undefined, workspaceId: stri
         if (outlineRequest.current === request) outlineRequest.current = null;
       }
     },
-    [workspaceId],
+    [poll, workspaceId],
   );
   outlineReloadRef.current = loadOutline;
   const loadOutlineEntry = useCallback(
@@ -128,16 +135,34 @@ export function useSessionDetail(selected: string | undefined, workspaceId: stri
     setDetailError('');
     setDetailSyncing(false);
     setDetailBusy(!!selected);
-    if (selected) {
-      void loadDetail(selected);
-    }
+    if (selected && !poll) void loadDetail(selected);
     return () => {
       detailLoader.cancel();
       outlineRequest.current?.controller.abort();
       outlineRequest.current = null;
       navigatingOutline.current = false;
     };
-  }, [detailKey, selected, detailLoader, loadDetail, loadOutline]);
+  }, [detailKey, selected, detailLoader, loadDetail, poll]);
+
+  useEffect(() => {
+    if (!poll || !enabled || !selected) return;
+    let timer: ReturnType<typeof setTimeout>;
+    let stopped = false;
+    const refresh = async () => {
+      if (!document.hidden && !navigatingOutline.current) await loadDetail(selected);
+      if (!stopped) timer = setTimeout(() => void refresh(), 1500);
+    };
+    void refresh();
+    return () => {
+      stopped = true;
+      clearTimeout(timer);
+      detailLoader.cancel();
+      outlineRequest.current?.controller.abort();
+      outlineRequest.current = null;
+      setDetailSyncing(false);
+      setDetailBusy(!detailPageRef.current);
+    };
+  }, [detailLoader, enabled, loadDetail, poll, selected]);
 
   const current = loadedKey.current === detailKey;
   return {

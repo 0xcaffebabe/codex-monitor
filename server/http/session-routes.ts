@@ -1,4 +1,5 @@
 import type { Express } from 'express';
+import type { SessionReconnect } from '../../src/types.js';
 import { z } from 'zod';
 import { MediaError } from '../media.js';
 import { ImagePreviews, imagePreviewQuery } from '../image-previews.js';
@@ -21,6 +22,7 @@ export function installSessionRoutes(
   >,
   isPendingCreation: (id: string) => boolean = () => false,
   previews = new ImagePreviews(),
+  getReconnect?: (id: string) => SessionReconnect | undefined,
 ) {
   app.get('/api/overview', async (_req, res) => res.json(await source.overview()));
   app.get('/api/sessions', async (req, res) => {
@@ -66,7 +68,8 @@ export function installSessionRoutes(
     if (!detail && isPendingCreation(id))
       return res.status(202).set('Retry-After', '1').json({ state: 'syncing' });
     if (!detail) return fail(res, 404, '找不到此会话');
-    res.json(detail);
+    const reconnect = getReconnect?.(id);
+    res.json(reconnect ? { ...detail, reconnect } : detail);
   });
   app.get('/api/sessions/:id/export', async (req, res) => {
     const id = String(req.params.id);

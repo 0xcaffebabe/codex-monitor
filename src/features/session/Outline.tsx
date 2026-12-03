@@ -1,5 +1,5 @@
 import { ArrowUpRight, BookOpen, LoaderCircle, TriangleAlert } from 'lucide-react';
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
+import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties } from 'react';
 import { cx } from '../../shared/format';
 import type { TimelineModel } from './useTimeline';
 import type { DetailProps } from './useTimeline';
@@ -9,6 +9,7 @@ export type OutlineProps = Pick<DetailProps, 'outlineData' | 'outlineError' | 'p
 };
 
 export function Outline({ outlineData, outlineError, page, model }: OutlineProps) {
+  const previewLabelId = useId();
   const { outlineEntries, activeEntry, jumpingEntry, jumpToEntry } = model;
   const [previewId, setPreviewId] = useState('');
   const [previewTop, setPreviewTop] = useState(0);
@@ -68,7 +69,6 @@ export function Outline({ outlineData, outlineError, page, model }: OutlineProps
 
   return (
     <aside
-      id="conversation-outline"
       className="outline"
       aria-label="对话目录"
       ref={railRef}
@@ -109,7 +109,7 @@ export function Outline({ outlineData, outlineError, page, model }: OutlineProps
               )}
               aria-label={`定位第 ${index + 1} 次提问`}
               aria-current={activeEntry === entry.id ? 'location' : undefined}
-              aria-describedby={previewId === entry.id ? 'outline-preview' : undefined}
+              aria-describedby={previewId === entry.id ? previewLabelId : undefined}
               disabled={!!jumpingEntry || !page}
               style={{ '--marker-width': `${Math.max(8, 26 - distance * 6)}px` } as CSSProperties}
               onPointerEnter={(event) => {
@@ -155,7 +155,7 @@ export function Outline({ outlineData, outlineError, page, model }: OutlineProps
       </div>
       {preview && (
         <button
-          id="outline-preview"
+          id={previewLabelId}
           className="outline-popover"
           ref={previewRef}
           style={{ top: previewTop }}

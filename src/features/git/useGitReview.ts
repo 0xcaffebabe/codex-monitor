@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
+import { workspaceUrl } from '../../workspace-scope';
 
-export function useGitReview(sessionId: string) {
+export function useGitReview(sessionId: string, workspaceId?: string) {
   const [state, setState] = useState<{ available: boolean; reason?: string }>();
   useEffect(() => {
     const controller = new AbortController();
-    void api<{ available: boolean; reason?: string }>(`/api/sessions/${sessionId}/control`, {
+    const route = `/api/sessions/${sessionId}/control`;
+    void api<{ available: boolean; reason?: string }>(workspaceId ? workspaceUrl(route, workspaceId) : route, {
       signal: controller.signal,
     })
       .then((result) => {
@@ -15,6 +17,6 @@ export function useGitReview(sessionId: string) {
         if (!controller.signal.aborted) setState({ available: false, reason: error.message });
       });
     return () => controller.abort();
-  }, [sessionId]);
+  }, [sessionId, workspaceId]);
   return state;
 }

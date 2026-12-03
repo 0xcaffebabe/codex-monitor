@@ -9,6 +9,7 @@ import { authenticate } from '../server/http/access.js';
 import { NativeDesktopControl } from '../server/native-control.js';
 import { ControlError } from '../server/control-error.js';
 import { installRealtime } from '../server/realtime.js';
+import { installSessionRoutes } from '../server/http/session-routes.js';
 import { CodexSource } from '../server/source.js';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
@@ -621,7 +622,7 @@ test('shared app-server sessions wait for human command, file, and permission de
   }
 });
 
-test('app-server retries reach the selected session stream and clear when the turn resumes or ends', async () => {
+test('app-server retries reach the selected session stream and detail, then clear when the turn resumes or ends', async () => {
   const f = fixture();
   const data = sessionFixture();
   const auth = new AuthStore(data.data);
@@ -629,6 +630,7 @@ test('app-server retries reach the selected session stream and clear when the tu
   const app = express();
   app.use(authenticate(auth));
   const realtime = installRealtime(app, auth, source, 20);
+  installSessionRoutes(app, source, undefined, undefined, realtime.getReconnect);
   const child = new AppServerProcess(ids.modern);
   const control = new NativeDesktopControl(
     { codexHome: data.home, activity: () => undefined, onReconnect: realtime.setReconnect },
@@ -645,6 +647,14 @@ test('app-server retries reach the selected session stream and clear when the tu
     const { port } = server.address() as { port: number };
     const owner = await auth.setup('owner', 'a-long-password');
     const { token } = auth.issue(owner, 'reconnect test');
+    const detail = async (id: string) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api/sessions/${id}`, {
+        headers: { Authorization: `Bearer ${token}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      assert.equal(response.status, 200);
+      return response.json();
+    };
     const connect = async (id: string) => {
       const response = await fetch(`http://127.0.0.1:${port}/api/stream?session=${id}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -691,6 +701,8 @@ test('app-server retries reach the selected session stream and clear when the tu
     await control.create('', 'project', 'task');
     const first = retry('Reconnecting... 1/5');
     assert.deepEqual(await retryStatus(selected), first);
+    assert.deepEqual((await detail(ids.modern)).reconnect, first);
+    assert.equal((await detail(ids.legacy)).reconnect, undefined);
     const second = retry('Reconnecting... 2/5');
     assert.deepEqual(await retryStatus(selected), second);
     const reopened = await connect(ids.modern);
@@ -702,6 +714,7 @@ test('app-server retries reach the selected session stream and clear when the tu
     }
     child.send({ method: 'item/agentMessage/delta', params });
     assert.equal(await retryStatus(selected), null);
+    assert.equal((await detail(ids.modern)).reconnect, undefined);
 
     const third = retry('Reconnecting... 1/5');
     assert.deepEqual(await retryStatus(selected), third);

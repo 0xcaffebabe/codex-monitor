@@ -6,16 +6,18 @@ import '@xterm/xterm/css/xterm.css';
 
 export default function ProjectTerminal({
   session,
+  workspaceId,
   onClose,
 }: {
   session: Session;
+  workspaceId?: string;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const opener = useRef(
     document.activeElement instanceof HTMLElement ? document.activeElement : null,
   );
-  const model = useProjectTerminal(session.id);
+  const model = useProjectTerminal(session.id, workspaceId);
   const active = model.status === 'ready';
   useLayoutEffect(() => {
     const element = dialog.current!;

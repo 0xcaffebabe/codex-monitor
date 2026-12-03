@@ -15,6 +15,8 @@ export function Timeline({
   error,
   connected,
   reconnect,
+  workspaceId,
+  historyEnabled = true,
   model,
   copied,
   onOpenFile,
@@ -23,6 +25,8 @@ export function Timeline({
   model: TimelineModel;
   copied: (text: string) => void;
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
+  workspaceId?: string;
+  historyEnabled?: boolean;
   children?: ReactNode;
 }) {
   const {
@@ -37,6 +41,7 @@ export function Timeline({
     jumpToLatest,
     session,
     loadOlder,
+    eventPrefix,
   } = model;
   const retryCount = reconnect?.message.match(/^Reconnecting(?:\.{3}|…)?\s+(\d+\/\d+)$/i)?.[1];
   const retryDetail = typeof reconnect?.details === 'string' && reconnect.details
@@ -60,7 +65,7 @@ export function Timeline({
             </div>
           ) : (
             <>
-              {page?.before != null && (
+              {page?.before != null && historyEnabled && (
                 <button
                   className="load-earlier"
                   disabled={olderBusy}
@@ -73,7 +78,7 @@ export function Timeline({
                     : olderFailed || error
                       ? '重试加载更早的记录'
                       : '加载更早的记录'}
-                  <span>{page.total} 条原始记录</span>
+                  <span aria-hidden="true">{page.total} 条原始记录</span>
                 </button>
               )}
               <div className="timeline-date">
@@ -92,16 +97,20 @@ export function Timeline({
                   <ActivityGroup
                     key={block.id}
                     sessionId={session?.id}
+                    workspaceId={workspaceId}
+                    eventPrefix={eventPrefix}
                     events={block.events}
                     onCopy={copied}
                     onOpenFile={onOpenFile}
                   />
                 ) : block.kind === 'images' && session ? (
-                  <SessionImages key={block.id} sessionId={session.id} events={block.events} />
+                  <SessionImages key={block.id} sessionId={session.id} workspaceId={workspaceId} eventPrefix={eventPrefix} events={block.events} />
                 ) : block.kind === 'event' ? (
                   <EventCard
                     key={block.id}
                     sessionId={session?.id}
+                    workspaceId={workspaceId}
+                    eventPrefix={eventPrefix}
                     event={block.event}
                     onCopy={copied}
                     onOpenFile={onOpenFile}

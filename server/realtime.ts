@@ -22,6 +22,7 @@ export function installRealtime(
   const clients = new Set<Client>(),
     counts = new Map<string, number>();
   const reconnects = new Map<string, SessionReconnect>();
+  const getReconnect = (id: string) => source.allowsSession(id) ? reconnects.get(id) : undefined;
   let timer: ReturnType<typeof setInterval> | undefined,
     busy = false,
     closed = false;
@@ -142,7 +143,7 @@ export function installRealtime(
     });
     res.flushHeaders();
     send(client, 'ready', { at: Date.now() });
-    const reconnect = id && source.allowsSession(id) && reconnects.get(id);
+    const reconnect = id && getReconnect(id);
     if (reconnect) send(client, 'turn-reconnect', reconnect);
     timer ??= setInterval(() => void poll(), pollMs);
     timer.unref();
@@ -155,5 +156,5 @@ export function installRealtime(
     counts.clear();
     reconnects.clear();
   };
-  return { close, setReconnect };
+  return { close, getReconnect, setReconnect };
 }

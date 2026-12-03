@@ -101,6 +101,7 @@ export function WorkspaceHost(props: WorkspaceProps) {
           groups={attention.groups}
           workspaceId={model.activeId}
           onRefresh={attention.refresh}
+          taskWatches={taskWatches}
           onManageWorkspaces={props.user.role === 'admin' ? () => model.setManaging(true) : undefined}
         />
       )}

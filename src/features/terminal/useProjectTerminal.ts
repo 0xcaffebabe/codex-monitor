@@ -6,7 +6,7 @@ import type { ProjectTerminal, TerminalOutput } from '../../terminal-types';
 import { newRequestId } from '../control/request-id';
 import { workspaceUrl } from '../../workspace-scope';
 
-export function useProjectTerminal(sessionId: string) {
+export function useProjectTerminal(sessionId: string, workspaceId?: string) {
   const host = useRef<HTMLDivElement>(null);
   const screen = useRef<Terminal | undefined>(undefined);
   const write = useRef<(data: string) => void>(() => {});
@@ -17,7 +17,7 @@ export function useProjectTerminal(sessionId: string) {
   useEffect(() => {
     const id = newRequestId();
     // Cleanup must still close this terminal on its original client after a switch.
-    const base = workspaceUrl(`/api/sessions/${sessionId}/terminal`);
+    const base = workspaceUrl(`/api/sessions/${sessionId}/terminal`, workspaceId);
     const url = `${base}/${id}`;
     let disposed = false,
       failed = false,
@@ -181,7 +181,7 @@ export function useProjectTerminal(sessionId: string) {
       write.current = () => {};
       if (ready) void close();
     };
-  }, [sessionId, generation]);
+  }, [sessionId, generation, workspaceId]);
   const focus = useCallback(() => screen.current?.focus(), []);
   const send = useCallback((data: string) => {
     write.current(data);

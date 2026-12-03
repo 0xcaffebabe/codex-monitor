@@ -2,7 +2,7 @@
   border: 1px dashed var(--line);
   border-radius: 6px;
   padding: 10px;
-  margin-bottom: 23px;
+  margin-bottom: 12px;
 }
 .load-earlier span {
   font-size: var(--font-meta);

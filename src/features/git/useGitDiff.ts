@@ -1,9 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { GitFileDiff, GitScope, GitStatus } from '../../git-types';
+import { workspaceUrl } from '../../workspace-scope';
 import { parseDiff } from './diff-model';
 
-export function useGitDiff(sessionId: string) {
+export function useGitDiff(sessionId: string, workspaceId?: string) {
   const [scope, setScope] = useState<GitScope>('all');
   const [revision, setRevision] = useState(0);
   const [status, setStatus] = useState<GitStatus>();
@@ -19,7 +20,8 @@ export function useGitDiff(sessionId: string) {
   const [reviewTarget, setReviewTarget] = useState<'all' | 'file' | null>(null);
   const selection = useRef('');
   selection.current = selected;
-  const base = `/api/sessions/${sessionId}/git`;
+  const route = `/api/sessions/${sessionId}/git`;
+  const base = workspaceId ? workspaceUrl(route, workspaceId) : route;
 
   useEffect(() => {
     const controller = new AbortController();

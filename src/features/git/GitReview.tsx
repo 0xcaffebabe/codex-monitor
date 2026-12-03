@@ -8,6 +8,7 @@ import { useGitReview } from './useGitReview';
 export function GitReview({
   user,
   sessionId,
+  workspaceId,
   status,
   file,
   onClose,
@@ -15,12 +16,13 @@ export function GitReview({
 }: {
   user: User;
   sessionId: string;
+  workspaceId?: string;
   status: GitStatus;
   file?: GitFile;
   onClose: () => void;
   onAccepted: () => void;
 }) {
-  const state = useGitReview(sessionId);
+  const state = useGitReview(sessionId, workspaceId);
   return (
     <section className="git-review" aria-label="代码审查请求">
       <header>
@@ -39,6 +41,7 @@ export function GitReview({
         </p>
       )}
       <PromptForm
+        workspaceId={workspaceId}
         storageKey={`codex-monitor.git-review.${user.id}.${sessionId}.${status.root}.${status.scope}.${file?.path ?? ':all'}`}
         url={`/api/sessions/${sessionId}/messages`}
         label="发送审查请求"

@@ -14,14 +14,31 @@
   flex: 1;
   min-width: 0;
 }
-.detail-heading h1 {
+.detail-title-row {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.detail-title-row time {
+  flex-shrink: 0;
+  color: var(--muted);
+  font-size: var(--font-meta);
+  white-space: nowrap;
+}
+.detail-heading h1,
+.detail-heading h3 {
   margin: 0;
+  min-width: 0;
   color: var(--ink);
   font-size: 1.1875rem;
   font-weight: 600;
   line-height: 1.35;
 }
+.detail-heading h3 {
+  font-size: var(--font-ui);
+}
 .detail-heading h1,
+.detail-heading h3,
 .detail-summary-project {
   overflow: hidden;
   text-overflow: ellipsis;

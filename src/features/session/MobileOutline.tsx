@@ -1,5 +1,5 @@
 import { BookOpen, ChevronRight, LoaderCircle, TriangleAlert, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { cx } from '../../shared/format';
 import type { OutlineProps } from './Outline';
@@ -7,6 +7,7 @@ import type { OutlineProps } from './Outline';
 export function MobileOutline({ outlineData, outlineError, page, model }: OutlineProps) {
   const { outlineEntries, activeEntry, jumpingEntry, jumpToEntry } = model;
   const [expanded, setExpanded] = useState(false);
+  const outlineId = useId();
   const launcherRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
@@ -34,8 +35,8 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
       event.stopPropagation();
       close();
     }
-    window.addEventListener('keydown', keydown);
-    return () => window.removeEventListener('keydown', keydown);
+    window.addEventListener('keydown', keydown, true);
+    return () => window.removeEventListener('keydown', keydown, true);
   }, [expanded]);
 
   useEffect(() => {
@@ -54,7 +55,7 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
         title="展开对话目录"
         aria-label="展开对话目录"
         aria-expanded={expanded}
-        aria-controls={expanded ? 'conversation-outline' : undefined}
+        aria-controls={expanded ? outlineId : undefined}
         ref={launcherRef}
         onClick={() => setExpanded(true)}
       >
@@ -64,7 +65,7 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
         createPortal(
           <>
             <button className="mobile-outline-scrim" aria-label="关闭对话目录" onClick={close} />
-            <aside id="conversation-outline" className="mobile-outline" aria-label="对话目录">
+            <aside id={outlineId} className="mobile-outline" aria-label="对话目录">
               <header className="mobile-outline-header">
                 <strong>
                   <BookOpen size={15} />
@@ -74,7 +75,7 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
                   <X size={17} />
                 </button>
               </header>
-              <div id="mobile-outline-list" className="mobile-outline-list" ref={listRef}>
+              <div className="mobile-outline-list" ref={listRef}>
                 {outlineEntries.map((entry, index) => (
                   <button
                     key={entry.id}
@@ -127,7 +128,7 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
               )}
             </aside>
           </>,
-          document.body,
+          launcherRef.current?.closest('dialog') ?? document.body,
         )}
     </>
   );
