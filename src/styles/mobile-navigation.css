@@ -1,6 +1,7 @@
 @media (max-width: 760px) {
   :root {
     --mobile-gutter: 16px;
+    --mobile-topbar-height: calc(48px + env(safe-area-inset-top));
   }
   .app-shell {
     --workspace-safe-top: env(safe-area-inset-top, 0px);
@@ -198,7 +199,7 @@
     z-index: 25;
   }
   .topbar {
-    height: calc(48px + var(--workspace-safe-top));
+    height: var(--mobile-topbar-height);
     padding: var(--workspace-safe-top) 8px 0;
     background: var(--bg);
     gap: 6px;

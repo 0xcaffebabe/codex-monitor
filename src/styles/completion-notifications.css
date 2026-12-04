@@ -109,15 +109,19 @@
   color: var(--ink);
 }
 @media (max-width: 760px) {
-  .app-shell:has(.mobile-task-dock) ~ .completion-notifications {
-    --completion-notification-bottom: calc(60px + env(safe-area-inset-bottom));
-  }
-}
-@media (max-width: 600px) {
   .completion-notifications {
-    --completion-notification-bottom: calc(14px + env(safe-area-inset-bottom));
-    right: 14px;
-    max-height: calc(100dvh - 14px - var(--completion-notification-bottom));
-    width: calc(100vw - 28px);
+    --completion-notification-top: calc(var(--mobile-topbar-height) + 8px);
+    --completion-notification-right: calc(12px + env(safe-area-inset-right));
+    top: var(--completion-notification-top);
+    right: var(--completion-notification-right);
+    bottom: auto;
+    width: min(
+      300px,
+      calc(100% - var(--completion-notification-right) - 12px - env(safe-area-inset-left))
+    );
+    max-height: min(40dvh, calc(60dvh - var(--completion-notification-top)));
+  }
+  .app-shell.has-detail ~ .completion-notifications {
+    --completion-notification-top: calc(var(--mobile-topbar-height) + 4.5rem);
   }
 }

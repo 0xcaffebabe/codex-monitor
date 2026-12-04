@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
 test('the mobile dock opens session history and the list has one labeled create button', async ({
@@ -66,6 +67,41 @@ test('a touch viewport can open a session and return to the list without horizon
   await expect(session.detail).toBeHidden();
   await expect(workspace.sessionListHeading).toBeVisible();
   await expect(workspace.sessionRow(localTitle)).toBeVisible();
+});
+
+test('stacked mobile completion notifications leave the session composer accessible', async ({
+  signedIn: { browserPage, session, workspace },
+  local,
+}) => {
+  const viewport = { width: 320, height: 568 };
+  await browserPage.setViewportSize(viewport);
+  await workspace.tapSession(localTitle);
+  await expect(session.draft).toBeVisible();
+
+  const now = Math.floor(Date.now() / 1000);
+  const complete = local.data.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)');
+  for (const ordinal of [100, 101, 102]) {
+    complete.run(ids.modern, randomUUID(), ordinal, 'completed', now - 1, now);
+  }
+
+  const notices = browserPage.getByRole('region', { name: '任务完成通知' });
+  await expect(notices.getByRole('article')).toHaveCount(3);
+  const notificationBox = (await notices.boundingBox())!;
+  const headerBox = (await session.detail.locator('.detail-header').boundingBox())!;
+  const inputBox = (await session.draft.boundingBox())!;
+  expect(notificationBox.y).toBeGreaterThanOrEqual(headerBox.y + headerBox.height);
+  expect(notificationBox.x + notificationBox.width).toBeGreaterThan(viewport.width - 24);
+  expect(notificationBox.x + notificationBox.width).toBeLessThan(viewport.width);
+  expect(notificationBox.y + notificationBox.height).toBeLessThan(inputBox.y);
+  expect(await notices.evaluate((element) => element.scrollHeight > element.clientHeight)).toBe(true);
+
+  await session.draft.tap();
+  await expect(session.draft).toBeFocused();
+  await session.draft.fill('通知出现时继续编辑');
+  await expect(session.draft).toHaveValue('通知出现时继续编辑');
+  await notices.getByRole('button', { name: '全部关闭' }).tap();
+  await expect(notices).toHaveCount(0);
+  await expect(session.draft).toHaveValue('通知出现时继续编辑');
 });
 
 test('the mobile session header keeps desktop ownership and the timer on one line', async ({
