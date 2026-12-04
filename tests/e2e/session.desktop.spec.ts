@@ -166,15 +166,22 @@ test('a Visualize reference opens an interactive preview on its workspace', asyn
   const frame = dialog.frameLocator('iframe');
   await expect(frame.getByRole('status')).toHaveText('SecurityError · 请求已拦截');
   expect(previewRequests).not.toContain('/api/health');
-  await frame.getByRole('button', { name: '显示明细' }).click();
+  const chart = frame.getByRole('button', { name: '显示明细', exact: true });
+  // Wait for Chromium to deliver pointer input to the sandboxed frame before clicking.
+  await chart.hover();
+  await expect(frame.locator('#chart:hover')).toBeVisible();
+  await chart.click();
   await expect(frame.getByRole('button', { name: '已显示明细' })).toBeVisible();
   await dialog.getByRole('button', { name: '关闭可视化预览' }).click();
   await expect(link).toBeFocused();
 
   await browserPage.goto('/overview?workspace=' + remote.id + '&view=all');
-  const pane = browserPage.getByRole('region', { name: '可视化工作空间 · 交互图表会话' });
+  const overview = browserPage.getByRole('dialog', { name: '任务全览' });
+  await overview.getByRole('navigation', { name: '全览会话' })
+    .getByRole('button', { name: /交互图表会话/ }).click();
+  const pane = overview.getByRole('region', { name: '可视化工作空间 · 交互图表会话' });
   await pane.getByRole('button', { name: '预览可视化 交互图表' }).click();
-  await expect(frame.getByRole('button', { name: '显示明细' })).toBeVisible();
+  await expect(chart).toBeVisible();
 });
 
 test('session information displays the completed context compaction count', async ({
