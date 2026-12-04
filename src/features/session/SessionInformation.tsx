@@ -1,7 +1,7 @@
 import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef } from 'react';
 import { ContextMeter } from '../../context-meter';
-import { number, reasoningEffortLabel } from '../../shared/format';
+import { number, reasoningEffortLabel, relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import type { SessionPage } from '../../types';
 import { SessionUsage } from '../usage/SessionUsage';
@@ -11,11 +11,13 @@ export function SessionInformation({
   page,
   workspaceId,
   workspaceName,
+  lastActiveAt,
   onClose,
 }: {
   page: SessionPage;
   workspaceId?: string;
   workspaceName?: string;
+  lastActiveAt?: number;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -23,6 +25,7 @@ export function SessionInformation({
   const { session, reasoningEffort } = page;
   const compactions = page.context?.compactionCount;
   const effortLabel = reasoningEffort ? reasoningEffortLabel(reasoningEffort) : '未知';
+  const lastActive = lastActiveAt === undefined ? undefined : new Date(lastActiveAt);
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -65,6 +68,16 @@ export function SessionInformation({
             <Status status={session.status} />
           </dd>
         </div>
+        {lastActive && (
+          <div>
+            <dt>最后活跃</dt>
+            <dd>
+              <time dateTime={lastActive.toISOString()} title={lastActive.toLocaleString('zh-CN')}>
+                {relative(lastActive.getTime())}
+              </time>
+            </dd>
+          </div>
+        )}
         <div>
           <dt>模型</dt>
           <dd>{session.model || 'Codex'}</dd>

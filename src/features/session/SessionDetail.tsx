@@ -35,14 +35,16 @@ export function Detail(
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
     overview?: {
       title: string;
-      updatedAt: number;
+      lastActiveAt: number;
       sessionId: string;
       hidden: boolean;
       approval: boolean;
       anchor: RefObject<HTMLElement | null>;
       resize?: { expanded: boolean; toggle: () => void };
       leading?: ReactNode;
-      trailing: ReactNode;
+      attention?: ReactNode;
+      onOpen: () => void;
+      onDismiss?: () => void;
     };
   },
 ) {
@@ -112,26 +114,23 @@ export function Detail(
         workspaceId={workspaceId}
         overview={overview && {
           ...overview,
-          trailing: (
-            <>
-              {user.role === 'admin' ? <span ref={setComposerTarget} className="overview-compose-slot" /> :
-                overview.approval && <span className="running-overview-attention">待审批</span>}
-              {overview.trailing}
-            </>
-          ),
+          composer: user.role === 'admin'
+            ? <span ref={setComposerTarget} className="overview-compose-slot" />
+            : overview.approval && <span className="running-overview-attention">待审批</span>,
         }}
         offline={offline}
         session={session}
         desktopOwned={control.state?.owner === 'desktop'}
-        mobileOutline={mobile && !newSession && session && (
+        mobileOutline={mobile && !newSession && session ? (closeMenu) => (
           <MobileOutline
             key={session.id}
             outlineData={outlineData}
             outlineError={outlineError}
             page={page}
             model={model}
+            closeMenu={closeMenu}
           />
-        )}
+        ) : undefined}
         onComputerUse={() => setComputerUseSession(session?.id ?? '')}
         onTerminal={!offline && user.role === 'admin' ? () => setTerminalSession(session?.id ?? '') : undefined}
         onProcessCleanup={

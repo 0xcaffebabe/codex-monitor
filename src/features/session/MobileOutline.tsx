@@ -4,13 +4,20 @@ import { createPortal } from 'react-dom';
 import { cx } from '../../shared/format';
 import type { OutlineProps } from './Outline';
 
-export function MobileOutline({ outlineData, outlineError, page, model }: OutlineProps) {
+export function MobileOutline({
+  outlineData,
+  outlineError,
+  page,
+  model,
+  closeMenu,
+}: OutlineProps & { closeMenu?: () => void }) {
   const { outlineEntries, activeEntry, jumpingEntry, jumpToEntry } = model;
   const [expanded, setExpanded] = useState(false);
   const outlineId = useId();
   const launcherRef = useRef<HTMLButtonElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const listRef = useRef<HTMLDivElement>(null);
+  const menuTrigger = useRef<HTMLElement | null>(null);
   const restoreFocus = useRef(false);
   const activeIndex = outlineEntries.findIndex((entry) => entry.id === activeEntry);
 
@@ -23,7 +30,7 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
     if (expanded) closeRef.current?.focus({ preventScroll: true });
     else if (restoreFocus.current) {
       restoreFocus.current = false;
-      launcherRef.current?.focus({ preventScroll: true });
+      (menuTrigger.current ?? launcherRef.current)?.focus({ preventScroll: true });
     }
   }, [expanded]);
 
@@ -51,15 +58,22 @@ export function MobileOutline({ outlineData, outlineError, page, model }: Outlin
   return (
     <>
       <button
-        className="icon-button mobile-outline-launcher"
+        className={closeMenu ? undefined : 'icon-button mobile-outline-launcher'}
         title="展开对话目录"
         aria-label="展开对话目录"
         aria-expanded={expanded}
         aria-controls={expanded ? outlineId : undefined}
         ref={launcherRef}
-        onClick={() => setExpanded(true)}
+        onClick={() => {
+          closeMenu?.();
+          menuTrigger.current = closeMenu && document.activeElement instanceof HTMLElement
+            ? document.activeElement
+            : null;
+          setExpanded(true);
+        }}
       >
-        <BookOpen size={19} />
+        <BookOpen size={closeMenu ? 16 : 19} aria-hidden="true" />
+        {closeMenu && '展开对话目录'}
       </button>
       {expanded &&
         createPortal(

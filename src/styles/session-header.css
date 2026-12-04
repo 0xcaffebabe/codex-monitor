@@ -19,12 +19,6 @@
   align-items: baseline;
   gap: 6px;
 }
-.detail-title-row time {
-  flex-shrink: 0;
-  color: var(--muted);
-  font-size: var(--font-meta);
-  white-space: nowrap;
-}
 .detail-heading h1,
 .detail-heading h3 {
   margin: 0;

@@ -1,6 +1,5 @@
 import {
   Activity,
-  ArrowUpRight,
   ChevronLeft,
   ChevronRight,
   Columns2,
@@ -29,7 +28,6 @@ import type { AttentionSession, AttentionWorkspace } from '../../attention-types
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { useTaskWatches } from '../attention/useTaskWatches';
-import { ContextUsageRing } from '../control/ContextUsageRing';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { UsageDialog } from '../usage/UsageDialog';
@@ -684,12 +682,16 @@ function OverviewPane({
         } : undefined}
         overview={{
           title,
-          updatedAt: lastActiveAt,
+          lastActiveAt,
           sessionId,
           hidden,
           approval,
           anchor: pane,
           resize: focusMode ? undefined : { expanded, toggle: onExpand },
+          onOpen,
+          onDismiss: dismissible && (session.status || (page && page.session.status !== 'running'))
+            ? onDismiss
+            : undefined,
           leading: reorder && (
             <button
               type="button"
@@ -701,49 +703,29 @@ function OverviewPane({
               <GripVertical size={16} aria-hidden="true" />
             </button>
           ),
-          trailing: (
-            <>
-              {!!questions?.length && (
-                <Popover label="待答复问题" className="running-overview-question" placement="below"
-                  icon={<MessageCircleQuestion size={16} aria-hidden="true" />}
-                >
-                  {() => <div className="running-overview-question-body">
-                    {questions.map((request) => (
-                      <div key={request.id}>
-                        {(request.questions ?? [{ text: request.title, options: [] }]).map(({ text, options }, index) => (
-                          <div key={index}>
-                            <p>{text}</p>
-                            {!!options.length && <ul>{options.map((option, i) => <li key={i}>{option}</li>)}</ul>}
-                          </div>
-                        ))}
-                      </div>
-                    ))}
-                    <p>请在 {workspaceName} 的 Codex 客户端答复。</p>
-                  </div>}
-                </Popover>
+          attention: !!questions?.length && (
+            <Popover
+              label="待答复问题"
+              className="running-overview-question"
+              placement="below"
+              icon={<MessageCircleQuestion size={16} aria-hidden="true" />}
+            >
+              {() => (
+                <div className="running-overview-question-body">
+                  {questions.map((request) => (
+                    <div key={request.id}>
+                      {(request.questions ?? [{ text: request.title, options: [] }]).map(({ text, options }, index) => (
+                        <div key={index}>
+                          <p>{text}</p>
+                          {!!options.length && <ul>{options.map((option, i) => <li key={i}>{option}</li>)}</ul>}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                  <p>请在 {workspaceName} 的 Codex 客户端答复。</p>
+                </div>
               )}
-              <ContextUsageRing context={page?.context} placement="below" />
-              <button
-                type="button"
-                className="icon-button"
-                title="打开会话详情"
-                aria-label="打开会话详情"
-                onClick={onOpen}
-              >
-                <ArrowUpRight size={16} />
-              </button>
-              {dismissible && (session.status || (page && page.session.status !== 'running')) && (
-                <button
-                  type="button"
-                  className="icon-button"
-                  title="移出全览"
-                  aria-label="移出全览"
-                  onClick={onDismiss}
-                >
-                  <X size={16} />
-                </button>
-              )}
-            </>
+            </Popover>
           ),
         }}
       />

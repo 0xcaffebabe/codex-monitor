@@ -1,5 +1,6 @@
 import {
   ArrowLeft,
+  ArrowUpRight,
   Bell,
   BellRing,
   Ellipsis,
@@ -11,12 +12,13 @@ import {
   Monitor,
   TerminalSquare,
   Trash2,
+  X,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { relative } from '../../shared/format';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { Session } from '../../types';
+import { ContextUsageRing } from '../control/ContextUsageRing';
 import { SessionInformation } from './SessionInformation';
 import { SessionTurnTimer } from './SessionTurnTimer';
 import type { DetailProps } from './useTimeline';
@@ -48,14 +50,17 @@ export function DetailHeader({
   onBranches?: () => void;
   taskWatch?: { watched: boolean; busy: boolean; toggle: () => void };
   mobile: boolean;
-  mobileOutline?: ReactNode;
+  mobileOutline?: (closeMenu?: () => void) => ReactNode;
   workspaceName?: string;
   workspaceId?: string;
   overview?: {
     title: string;
-    updatedAt: number;
+    lastActiveAt: number;
     leading?: ReactNode;
-    trailing: ReactNode;
+    attention?: ReactNode;
+    composer?: ReactNode;
+    onOpen: () => void;
+    onDismiss?: () => void;
     resize?: { expanded: boolean; toggle: () => void };
   };
   offline?: boolean;
@@ -68,8 +73,8 @@ export function DetailHeader({
     : [workspaceName, session?.project].filter(Boolean).join(' · ');
   const desktopOwnerLabel = 'Codex 桌面端持有';
   const title = creating ? '新建会话' : overview?.title || session?.title || '读取会话…';
-  const lastActive = overview && new Date(overview.updatedAt);
   const resize = overview?.resize;
+  const compactOwner = mobile || !!overview;
 
   return (
     <header className="detail-header">
@@ -81,12 +86,6 @@ export function DetailHeader({
         <div className="detail-heading">
           <div className="detail-title-row">
             {overview ? <h3 title={title}>{title}</h3> : <h1 title={title}>{title}</h1>}
-            {lastActive && <time
-              dateTime={lastActive.toISOString()}
-              title={`最后活跃时间：${lastActive.toLocaleString('zh-CN')}`}
-            >
-              {relative(lastActive.getTime())}
-            </time>}
           </div>
           {!creating && (session || overview) && (
             <div className="detail-heading-meta">
@@ -99,37 +98,27 @@ export function DetailHeader({
               {desktopOwned && (
                 <span
                   className="detail-desktop-owner"
-                  role={mobile ? 'img' : undefined}
-                  aria-label={mobile ? desktopOwnerLabel : undefined}
-                  title={mobile ? desktopOwnerLabel : undefined}
+                  role={compactOwner ? 'img' : undefined}
+                  aria-label={compactOwner ? desktopOwnerLabel : undefined}
+                  title={compactOwner ? desktopOwnerLabel : undefined}
                 >
                   <Monitor size={13} aria-hidden="true" />
-                  {!mobile && desktopOwnerLabel}
+                  {!compactOwner && desktopOwnerLabel}
                 </span>
               )}
               {page?.turnTiming?.finishedAt === null && (
                 <SessionTurnTimer timing={page.turnTiming} />
               )}
+              {overview && <ContextUsageRing context={page?.context} placement="below" showPercent />}
             </div>
           )}
         </div>
         {!creating && (
           <div className="detail-actions" aria-label="会话操作" role="group">
-            {mobileOutline}
-            {overview && (
-              <button
-                type="button"
-                className="icon-button"
-                title="会话信息"
-                aria-label="会话信息"
-                aria-haspopup="dialog"
-                disabled={!page}
-                onClick={() => setShowInfo(true)}
-              >
-                <Info size={16} />
-              </button>
-            )}
-            {(session || resize) && <Popover
+            {!overview && mobileOutline?.()}
+            {overview?.attention}
+            {overview?.composer}
+            {(session || overview) && <Popover
               label="更多会话操作"
               className="session-actions-trigger"
               placement="below"
@@ -148,12 +137,17 @@ export function DetailHeader({
                         {resize.expanded ? '恢复分屏' : '放大此会话'}
                       </button>
                     )}
-                    {!overview && (
-                      <button aria-haspopup="dialog" onClick={run(() => setShowInfo(true))}>
-                        <Info size={16} />
-                        会话信息
+                    <button aria-haspopup="dialog" disabled={!!overview && !page} onClick={run(() => setShowInfo(true))}>
+                      <Info size={16} />
+                      会话信息
+                    </button>
+                    {overview && (
+                      <button onClick={run(overview.onOpen)}>
+                        <ArrowUpRight size={16} />
+                        打开会话详情
                       </button>
                     )}
+                    {overview && mobileOutline?.(close)}
                     {taskWatch && (
                       <button
                         aria-pressed={taskWatch.watched}
@@ -198,11 +192,18 @@ export function DetailHeader({
                         )}
                       </div>
                     )}
+                    {overview?.onDismiss && (
+                      <div className="session-project-actions">
+                        <button onClick={run(overview.onDismiss)}>
+                          <X size={16} />
+                          移出全览
+                        </button>
+                      </div>
+                    )}
                   </div>
                 );
               }}
             </Popover>}
-            {overview?.trailing}
           </div>
         )}
       </div>
@@ -211,6 +212,7 @@ export function DetailHeader({
           page={page}
           workspaceId={workspaceId}
           workspaceName={workspaceName}
+          lastActiveAt={overview?.lastActiveAt}
           onClose={() => setShowInfo(false)}
         />
       )}

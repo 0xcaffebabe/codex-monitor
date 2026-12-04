@@ -4,9 +4,11 @@ import type { SessionContext } from '../../types';
 export function ContextUsageRing({
   context,
   placement,
+  showPercent = false,
 }: {
   context?: SessionContext;
   placement?: 'above' | 'below';
+  showPercent?: boolean;
 }) {
   const percent = context?.percent;
   const used = context?.usedTokens;
@@ -22,9 +24,9 @@ export function ContextUsageRing({
   return (
     <Popover
       label="上下文用量"
-      displayLabel=""
+      displayLabel={showPercent ? `上下文 ${percent == null ? '—' : `${Number(percent.toFixed(1))}%`}` : ''}
       description={usage ? `${status}，${usage}` : status}
-      className={`context-ring-trigger${severity}`}
+      className={`context-ring-trigger${showPercent ? ' with-percent' : ''}${severity}`}
       placement={placement}
       icon={
         <svg width="18" height="18" viewBox="0 0 20 20" fill="none" aria-hidden="true">
