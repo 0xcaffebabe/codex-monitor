@@ -753,6 +753,31 @@ test('the overview continues an existing remote session without adding duplicate
   await row.click();
   await expect(pane).toHaveCount(1);
 
+  await overview.getByRole('button', { name: '切换到分屏' }).click();
+  const runningPane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}` });
+  await expect(runningPane).toBeVisible();
+  await expect(runningPane.getByRole('button', { name: '移出全览' })).toHaveCount(0);
+  const paneActions = pane.getByRole('button', { name: '更多会话操作', exact: true });
+  const closePane = pane.getByRole('button', { name: '移出全览' });
+  const menu = await openOverviewPaneActions(pane);
+  await expect(menu.getByRole('button', { name: '移出全览' })).toHaveCount(0);
+  await menu.getByRole('button', { name: '关闭更多会话操作' }).click();
+  const viewport = page.viewportSize()!;
+  await page.setViewportSize({ width: 320, height: viewport.height });
+  await expect(closePane).toBeInViewport({ ratio: 1 });
+  const closeBox = (await closePane.boundingBox())!;
+  const actionsBox = (await paneActions.boundingBox())!;
+  expect(closeBox.x).toBeGreaterThanOrEqual(actionsBox.x + actionsBox.width);
+  await closePane.click();
+  await expect(pane).toHaveCount(0);
+  await expect(runningPane).toBeVisible();
+
+  await page.setViewportSize(viewport);
+  await overview.getByRole('button', { name: '切换到主会话' }).click();
+  await more.click();
+  await open.click();
+  await row.click();
+
   const message = '从全览继续这条历史会话';
   const editor = await openOverviewEditor(pane);
   await editor.getByRole('textbox').fill(message);

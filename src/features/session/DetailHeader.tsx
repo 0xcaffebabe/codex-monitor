@@ -192,18 +192,21 @@ export function DetailHeader({
                         )}
                       </div>
                     )}
-                    {overview?.onDismiss && (
-                      <div className="session-project-actions">
-                        <button onClick={run(overview.onDismiss)}>
-                          <X size={16} />
-                          移出全览
-                        </button>
-                      </div>
-                    )}
                   </div>
                 );
               }}
             </Popover>}
+            {overview?.onDismiss && (
+              <button
+                type="button"
+                className="icon-button overview-pane-close"
+                title="移出全览"
+                aria-label="移出全览"
+                onClick={overview.onDismiss}
+              >
+                <X size={16} aria-hidden="true" />
+              </button>
+            )}
           </div>
         )}
       </div>

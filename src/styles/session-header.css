@@ -61,7 +61,8 @@
   flex: 0 0 auto;
   gap: 4px;
 }
-.detail-actions .session-actions-trigger {
+.detail-actions .session-actions-trigger,
+.detail-actions > .overview-pane-close {
   width: 36px;
   height: 36px;
   padding: 0;
@@ -267,6 +268,7 @@
     margin-left: -8px;
   }
   .detail-actions .session-actions-trigger,
+  .detail-actions > .overview-pane-close,
   .detail-heading-row > .back-button,
   .session-information > header .icon-button,
   .session-actions-trigger + .composer-popover .composer-popover-heading .icon-button {
