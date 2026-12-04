@@ -1,6 +1,7 @@
 import { Download, FileText, LoaderCircle, X } from 'lucide-react';
 import { useEffect, useRef } from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
+import { cx } from '../../shared/format';
 import { Markdown } from '../../shared/ui/Markdown';
 import { useSessionFilePreview } from './useSessionFilePreview';
 
@@ -21,11 +22,14 @@ export function FilePreviewDialog({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const contents = useRef<HTMLPreElement>(null);
+  const sentVisualization = useRef(false);
   const { preview, error, retry, download, downloadError, downloading, onImageError } =
     useSessionFilePreview(sessionId, itemId, link.id, workspaceId);
   const file = preview?.file;
   const path = file?.path ?? link.path;
   const name = file?.name ?? (path.split(/[\\/]/).at(-1) || path);
+  const title = link.visualization?.title || name;
+  const label = link.visualization ? '可视化预览' : '文件预览';
 
   useEffect(() => {
     const element = dialog.current!;
@@ -46,8 +50,8 @@ export function FilePreviewDialog({
   return (
     <dialog
       ref={dialog}
-      className="file-preview-dialog"
-      aria-label="文件预览"
+      className={cx('file-preview-dialog', link.visualization && 'file-preview-visualization-dialog')}
+      aria-label={label}
       onCancel={(event) => {
         event.preventDefault();
         close();
@@ -56,7 +60,7 @@ export function FilePreviewDialog({
       <header className="file-preview-header">
         <FileText size={21} aria-hidden="true" />
         <div>
-          <h2 title={name}>{name}</h2>
+          <h2 title={title}>{title}</h2>
           <p>
             {workspaceName || '当前工作空间'}
             {link.line ? ` · 第 ${link.line}${link.endLine ? `–${link.endLine}` : ''} 行` : ''}
@@ -65,8 +69,8 @@ export function FilePreviewDialog({
         <button
           type="button"
           className="icon-button"
-          title="关闭文件预览"
-          aria-label="关闭文件预览"
+          title={'关闭' + label}
+          aria-label={'关闭' + label}
           onClick={close}
           autoFocus
         >
@@ -94,6 +98,20 @@ export function FilePreviewDialog({
             <LoaderCircle className="spin" size={20} />
             正在读取文件…
           </div>
+        ) : file.kind === 'visualization' ? (
+          <iframe
+            className="file-preview-visualization"
+            src="/visualization-preview.html"
+            title={title}
+            sandbox="allow-scripts"
+            referrerPolicy="no-referrer"
+            onLoad={(event) => {
+              if (sentVisualization.current) return;
+              sentVisualization.current = true;
+              // The fixed runner has an opaque sandbox origin and accepts just one message.
+              event.currentTarget.contentWindow?.postMessage(file.html, '*');
+            }}
+          />
         ) : file.kind === 'image' ? (
           <div className="file-preview-image">
             <img src={preview?.imageUrl} alt={name} onError={onImageError} />

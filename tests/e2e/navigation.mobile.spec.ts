@@ -181,3 +181,24 @@ test('a linked Markdown report has a full-screen file preview on a phone', async
   await expect(dialog).toBeHidden();
   await expect(session.detail.getByRole('button', { name: '交付报告', exact: true })).toBeVisible();
 });
+
+test('a Visualize preview fills the phone viewport and stays interactive', async ({
+  signedIn: { browserPage, session, workspace },
+  local,
+}) => {
+  const file = path.join(local.data.root, 'project', 'chart.html');
+  await writeFile(file, '<button onclick="this.textContent = \'已切换\'">切换</button>');
+  local.data.append('\uE200visualize\uE202' + JSON.stringify({ path: file }) + '\uE201');
+  await workspace.tapSession(localTitle);
+  await session.detail.getByRole('button', { name: '预览可视化 chart.html' }).tap();
+  const dialog = browserPage.getByRole('dialog', { name: '可视化预览' });
+  const frame = dialog.frameLocator('iframe');
+  await frame.getByRole('button', { name: '切换', exact: true }).tap();
+  await expect(frame.getByRole('button', { name: '已切换' })).toBeVisible();
+  expect(await dialog.evaluate((element) => {
+    const bounds = element.getBoundingClientRect();
+    return bounds.width === window.innerWidth && Math.abs(bounds.height - window.innerHeight) <= 1;
+  })).toBe(true);
+  await dialog.getByRole('button', { name: '关闭可视化预览' }).tap();
+  await expect(dialog).toBeHidden();
+});

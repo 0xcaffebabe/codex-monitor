@@ -45,6 +45,7 @@ flowchart TD
 | 会话残留进程 | `http/session-process-routes.ts`、`windows-session-processes.ts` | 所属 Client 发现进程后按会话状态生成分组，复核管理员设备和全部选中会话后按 Windows 账户、会话标识及进程创建时间终止已预览的进程 |
 | 会话事实 | `source.ts` + 专用 readers | Codex 原始库只读；SQLite 与 rollout 是不同版本和故障回退来源 |
 | 上传与文件读取 | uploads、project-files、file-preview、media | 上传绑定/范围/路径校验不同，不合并成万能文件服务 |
+| 会话可视化预览 | source/message-files、file-preview、visualization-preview.html | 按消息引用和会话归属读取，HTML 以 JSON 传输并在隔离框架内执行 |
 | 用量与计价 | usage、usage-parser、usage-query、pricing | parser 版本决定缓存失效；配置 JSON 是价格权威 |
 | 通知 | reporter/report-store、service/store、Lark adapters | Client 采集事实，Server 决定投递；LarkReadTracker 按私聊卡片与收件人匹配已读，CompletionNotifications 发布网页快照，不能合并两端队列 |
 | 用户操作审计 | `audit.ts` | 唯一参数化写入；调用方拥有事件含义/时机及事务，AuthStore.log保留公开契约 |

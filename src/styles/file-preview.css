@@ -107,6 +107,12 @@
   max-width: 100%;
   height: auto;
 }
+.file-preview-visualization {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+}
 .file-preview-markdown {
   padding: 20px;
   max-width: 880px;
@@ -160,5 +166,14 @@
   }
   .file-preview-body {
     padding-bottom: env(safe-area-inset-bottom);
+  }
+  .file-preview-visualization-dialog .file-preview-header {
+    order: 1;
+    border-bottom: 0;
+    border-top: 1px solid var(--line);
+    padding-block: 14px max(14px, env(safe-area-inset-bottom));
+  }
+  .file-preview-visualization-dialog .file-preview-body {
+    padding-bottom: 0;
   }
 }

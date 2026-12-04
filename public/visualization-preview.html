@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta http-equiv="Content-Security-Policy" content="
+    default-src 'none';
+    script-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://esm.sh https://unpkg.com https://persistent.oaistatic.com/plugins/visualize/;
+    style-src 'unsafe-inline' https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://esm.sh https://unpkg.com https://fonts.googleapis.com https://fonts.bunny.net https://persistent.oaistatic.com/plugins/visualize/;
+    font-src data: https://fonts.gstatic.com https://fonts.bunny.net https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com;
+    img-src data: blob: https://cdnjs.cloudflare.com https://cdn.jsdelivr.net https://unpkg.com;
+    media-src data: blob:;
+    base-uri 'none';
+    form-action 'none'">
+  <title>可视化预览</title>
+</head>
+<body>
+  <script>
+    const previewStyles = [
+      ':root { color-scheme: light dark; --font-size-base: 14px; --background: Canvas; --foreground: CanvasText;',
+      '--card: Canvas; --card-foreground: CanvasText; --popover: Canvas; --popover-foreground: CanvasText;',
+      '--primary: CanvasText; --primary-foreground: Canvas; --secondary: ButtonFace; --secondary-foreground: ButtonText;',
+      '--muted: color-mix(in srgb, Canvas 90%, CanvasText); --muted-foreground: color-mix(in srgb, CanvasText 70%, Canvas);',
+      '--accent: var(--muted); --accent-foreground: CanvasText; --border: color-mix(in srgb, Canvas 82%, CanvasText);',
+      '--input: var(--border); --ring: LinkText; --blue: #4285e3; --orange: #db832e; --green: #32966b;',
+      '--red: #db5259; --purple: #9362c9; --yellow: #c49a1d; --destructive: var(--red);',
+      '--viz-series-1: var(--blue); --viz-series-2: var(--orange); --viz-series-3: var(--green);',
+      '--viz-series-4: var(--purple); --viz-series-5: var(--red); --viz-series-6: var(--yellow); }',
+      '* { box-sizing: border-box; }',
+      'body { margin: 0; padding: 16px; background: var(--background); color: var(--foreground);',
+      'font: var(--font-size-base)/1.5 system-ui, sans-serif; overflow-wrap: anywhere; }',
+      'h1, h2, h3, p { margin: 0; } img, svg { max-width: 100%; }',
+      'button, input, select, textarea { font: inherit; }',
+      '.card { padding: 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--card); color: var(--card-foreground); }',
+      '.btn { padding: 5px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--secondary); color: var(--secondary-foreground); cursor: pointer; }',
+      '.btn-primary, .is-selected { background: var(--primary); color: var(--primary-foreground); }',
+      '.viz-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }',
+      '.viz-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr)); gap: 8px; }',
+      '.text-small { font-size: 0.86em; } .text-muted { color: var(--muted-foreground); }',
+      '.tabular-nums { font-variant-numeric: tabular-nums; }',
+    ].join('\n');
+
+    function showVisualization(event) {
+      if (window.parent === window || event.source !== window.parent ||
+          event.origin !== location.origin || typeof event.data !== 'string') return;
+      window.removeEventListener('message', showVisualization);
+      window.openai = {
+        widgetState: null,
+        async setWidgetState(state) { this.widgetState = state; },
+      };
+      document.open();
+      document.write('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">' +
+        '<style>' + previewStyles + '</style>' + event.data);
+      document.close();
+    }
+
+    window.addEventListener('message', showVisualization);
+  </script>
+</body>
+</html>

@@ -9,6 +9,7 @@ import type { CodexSource } from './source.js';
 import { isPathWithin } from './path-boundary.js';
 
 const MAX_BYTES = 20 * 1024 * 1024;
+const MAX_VISUALIZATION_BYTES = 1_000_000;
 const MAX_CHARS = 256 * 1024;
 const MAX_LINE_CHARS = 8 * 1024;
 const MAX_LINES = 2000;
@@ -120,7 +121,7 @@ export class SessionFilePreviews {
 
   constructor(
     private source: Pick<CodexSource, 'fileLink'>,
-    config: Config,
+    private config: Config,
   ) {
     this.privatePaths = [
       ...new Set(
@@ -138,6 +139,34 @@ export class SessionFilePreviews {
           .map((entry) => path.resolve(entry)),
       ),
     ];
+  }
+
+  private async visualizationResolver(file: string, cwd: string, sessionId: string) {
+    const root = path.resolve(this.config.codexHome, 'visualizations');
+    const relative = path.relative(root, file);
+    const [year, month, day, thread, name, ...rest] = relative.split(path.sep);
+    if (
+      /^\d{4}$/.test(year) && /^\d{2}$/.test(month) && /^\d{2}$/.test(day) &&
+      thread?.toLowerCase() === sessionId.toLowerCase() && name && !name.startsWith('.') &&
+      !rest.length
+    ) {
+      const expected = path.join(await realpath(this.config.codexHome), 'visualizations', relative);
+      return async (target: string) => {
+        const resolved = await realpath(target);
+        if (path.relative(expected, resolved))
+          throw new MediaError(403, '可视化文件须位于此会话的输出目录');
+        return resolved;
+      };
+    }
+    if (!localAbsolute(cwd) || !isPathWithin(cwd, file))
+      throw new MediaError(403, '可视化文件须位于此会话的输出目录或项目目录');
+    const project = await realpath(cwd);
+    return async (target: string) => {
+      const resolved = await this.resolve(target);
+      if (!isPathWithin(project, resolved))
+        throw new MediaError(403, '可视化文件须位于此会话的项目目录');
+      return resolved;
+    };
   }
 
   private async resolve(file: string, privatePaths = this.privatePaths) {
@@ -253,11 +282,30 @@ export class SessionFilePreviews {
     try {
       const target = await this.source.fileLink(sessionId, itemId, linkId);
       if (!target) throw new MediaError(404, '找不到这条文件引用，或会话内容已更新');
-      const file = await this.openFile(resolveFile(target.link.path, target.cwd), signal);
+      const candidate = resolveFile(target.link.path, target.cwd);
+      const visualization = target.link.visualization;
+      const resolve = visualization
+        ? await this.visualizationResolver(candidate, target.cwd, sessionId)
+        : undefined;
+      const file = await this.openFile(candidate, signal, resolve);
       handle = file.handle;
       const { size, name, resolved } = file;
       const extension = path.extname(name).toLowerCase();
       const metadata = { name, path: resolved, size };
+      if (visualization) {
+        if (view !== 'preview' || !['.html', '.htm'].includes(extension))
+          throw new MediaError(415, '此文件类型无法作为可视化预览');
+        if (size > MAX_VISUALIZATION_BYTES)
+          throw new MediaError(413, '可视化文件超过 1 MB，暂无法预览');
+        const data = await readBytes(handle, size, signal);
+        try {
+          const html = new TextDecoder('utf-8', { fatal: true }).decode(data);
+          if (!html.trim() || html.includes('\0')) throw new Error();
+          return { ...metadata, kind: 'visualization', html };
+        } catch {
+          throw new MediaError(415, '可视化文件为空或不是有效的 UTF-8 HTML');
+        }
+      }
       if (downloads.has(extension)) {
         if (view === 'preview') return { ...metadata, kind: 'download' };
         if (view === 'download')

@@ -63,6 +63,24 @@ test('signed-in admins can read referenced files outside the project with bounde
   const privateFile = path.join(f.home, 'private.txt');
   const privateDirAlias = path.join(deliverables, 'private-alias');
   const aliasFile = path.join(privateDirAlias, 'private.txt');
+  const visualizationRoot = path.join(f.home, 'visualizations', '2026', '12', '04');
+  const threadDirectory = path.join(visualizationRoot, ids.modern);
+  const otherThreadDirectory = path.join(visualizationRoot, ids.archived);
+  const linkedDirectory = path.join(visualizationRoot, '..', '03', ids.modern);
+  const visualization = path.join(threadDirectory, '图表.html');
+  const tooLarge = path.join(threadDirectory, 'large.html');
+  const projectVisualization = path.join(project, 'work.html');
+  const html = '<button>切换图表</button>';
+  const marker = (file: string) => '\uE200visualize\uE202' + JSON.stringify({ path: file, title: '图表预览' }) + '\uE201';
+  mkdirSync(threadDirectory, { recursive: true });
+  mkdirSync(otherThreadDirectory, { recursive: true });
+  mkdirSync(path.dirname(linkedDirectory), { recursive: true });
+  symlinkSync(otherThreadDirectory, linkedDirectory, process.platform === 'win32' ? 'junction' : 'dir');
+  writeFileSync(visualization, html);
+  writeFileSync(projectVisualization, html);
+  writeFileSync(path.join(otherThreadDirectory, 'other.html'), html);
+  writeFileSync(tooLarge, '');
+  truncateSync(tooLarge, 1_000_001);
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAKklEQVR4nGPwmJZHU8QwasGoBaMWjFowasGoBaMWDBULAEvsMEwbybntAAAAAElFTkSuQmCC',
     'base64',
@@ -86,6 +104,15 @@ test('signed-in admins can read referenced files outside the project with bounde
       ...[workbook, chart, missing, big, privateFile, aliasFile].map(
         (file) => `[引用](<${file.replaceAll('\\', '/')}>)`,
       ),
+      ...[
+        visualization,
+        projectVisualization,
+        path.join(otherThreadDirectory, 'other.html'),
+        path.join(linkedDirectory, 'other.html'),
+        tooLarge,
+        path.join(threadDirectory, 'missing.html'),
+      ].map(marker),
+      '~~~text\n' + marker(visualization) + '\n~~~',
     ].join('\n\n'),
   );
   const service = createApp(f.config);
@@ -147,6 +174,21 @@ test('signed-in admins can read referenced files outside the project with bounde
     assert.equal((await get(5)).status, 413);
     assert.equal((await get(6)).status, 403);
     assert.equal((await get(7)).status, 403);
+    assert.equal(files.length, 14);
+    assert.equal(files[8].visualization?.title, '图表预览');
+    assert.equal((await get(8, '', viewer)).status, 403);
+    assert.equal((await get(8, '?view=download')).status, 415);
+    for (const index of [8, 9]) {
+      const response = await get(index);
+      assert.match(response.headers.get('content-type')!, /^application\/json\b/);
+      const preview = (await response.json()) as SessionFilePreview;
+      assert.equal(preview.kind, 'visualization');
+      assert.equal(preview.html, html);
+    }
+    assert.equal((await get(10)).status, 403);
+    assert.equal((await get(11)).status, 403);
+    assert.equal((await get(12)).status, 413);
+    assert.equal((await get(13)).status, 404);
     f.hist
       .prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?)')
       .run(

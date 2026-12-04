@@ -123,6 +123,60 @@ test('browser completion commentary shows its title in the session and running o
   await expect(pane.getByRole('button', { name: '跳转到第 1 次提问' })).toContainText(progress);
 });
 
+test('a Visualize reference opens an interactive preview on its workspace', async ({
+  signedIn: { browserPage, session },
+  monitor,
+}) => {
+  const remote = await monitor.addWorkspace('可视化工作空间', '交互图表会话');
+  const root = path.join(remote.data.home, 'visualizations', '2026', '12', '04', ids.modern);
+  await mkdir(root, { recursive: true });
+  const previewFile = path.join(root, 'chart.html');
+  await writeFile(previewFile, [
+    '<button id="chart">显示明细</button><output id="isolation"></output>',
+    '<script>',
+    'const chart = document.getElementById("chart");',
+    'chart.onclick = () => chart.textContent = "已显示明细";',
+    'const isolation = document.getElementById("isolation");',
+    'try { void parent.document; } catch (error) { isolation.textContent = error.name; }',
+    'fetch("/api/health").catch(() => isolation.textContent += " · 请求已拦截");',
+    '</script>',
+  ].join('\n'));
+  await writeFile(path.join(remote.data.root, 'notes.md'), '# 后续引用');
+  const marker = '\uE200visualize\uE202' + JSON.stringify({
+    path: previewFile.replaceAll('\\', '/'), title: '交互图表', mode: 'wide',
+  }) + '\uE201';
+  remote.data.append(['图表已更新。', marker, '', '[打开后续引用](../notes.md)'].join('\n'));
+  await session.open(remote.id, ids.modern);
+  const link = session.detail.getByRole('button', { name: '预览可视化 交互图表' });
+  await expect(session.detail.getByText('图表已更新。')).toBeVisible();
+  await expect(session.detail.getByRole('button', { name: '打开后续引用' })).toBeVisible();
+  const previewResponse = browserPage.waitForResponse((response) => {
+    const url = new URL(response.url());
+    return url.pathname.startsWith('/api/workspaces/' + remote.id + '/sessions/') &&
+      url.pathname.includes('/file-preview/');
+  });
+  const previewRequests: string[] = [];
+  browserPage.on('request', (request) => {
+    if (!request.isNavigationRequest() && request.frame().url().endsWith('/visualization-preview.html'))
+      previewRequests.push(new URL(request.url()).pathname);
+  });
+  await link.click();
+  expect((await previewResponse).ok()).toBeTruthy();
+  const dialog = browserPage.getByRole('dialog', { name: '可视化预览' });
+  const frame = dialog.frameLocator('iframe');
+  await expect(frame.getByRole('status')).toHaveText('SecurityError · 请求已拦截');
+  expect(previewRequests).not.toContain('/api/health');
+  await frame.getByRole('button', { name: '显示明细' }).click();
+  await expect(frame.getByRole('button', { name: '已显示明细' })).toBeVisible();
+  await dialog.getByRole('button', { name: '关闭可视化预览' }).click();
+  await expect(link).toBeFocused();
+
+  await browserPage.goto('/overview?workspace=' + remote.id + '&view=all');
+  const pane = browserPage.getByRole('region', { name: '可视化工作空间 · 交互图表会话' });
+  await pane.getByRole('button', { name: '预览可视化 交互图表' }).click();
+  await expect(frame.getByRole('button', { name: '显示明细' })).toBeVisible();
+});
+
 test('session information displays the completed context compaction count', async ({
   signedIn: { browserPage, session },
   local,

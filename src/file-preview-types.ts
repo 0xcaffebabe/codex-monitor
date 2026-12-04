@@ -4,6 +4,7 @@ export type SessionFileLink = {
   path: string;
   line?: number;
   endLine?: number;
+  visualization?: { length: number; title?: string };
 };
 
 export type SessionFilePreview = {
@@ -12,6 +13,7 @@ export type SessionFilePreview = {
   size: number;
 } & (
   | { kind: 'image' | 'download' }
+  | { kind: 'visualization'; html: string }
   | {
       kind: 'text' | 'markdown';
       lines: string[];

@@ -9,6 +9,40 @@ const drive = /^\/?[a-z]:[\\/]/i;
 const control = /[\x00-\x1f\x7f]/;
 const lineFragment = /#L(\d+)(?:-L?(\d+))?$/i;
 const lineSuffix = /:(\d+)(?::\d+)?$/;
+const visualizationPrefix = '\uE200visualize\uE202';
+const visualizationMarker = /^[ \t]*(\uE200visualize\uE202([^\r\n]+)\uE201)[ \t]*\r?$/gm;
+
+function linkId(offset: number, destination: string) {
+  return createHash('sha256').update(JSON.stringify([offset, destination])).digest('hex');
+}
+
+function visualizationFiles(event: Pick<TimelineEvent, 'kind' | 'text'>): SessionFileLink[] {
+  if (event.kind !== 'assistant' || !event.text.includes(visualizationPrefix)) return [];
+  const links: SessionFileLink[] = [];
+  for (const node of fromMarkdown(event.text).children) {
+    if (node.type !== 'paragraph' || !node.position) continue;
+    const start = node.position.start.offset!;
+    const paragraph = event.text.slice(start, node.position.end.offset);
+    for (const match of paragraph.matchAll(visualizationMarker)) {
+      const [, marker, json] = match;
+      if (json.length > 8192) continue;
+      try {
+        const value = JSON.parse(json);
+        const file = value?.path;
+        if (typeof file !== 'string' || file.length > 4096 || control.test(file) ||
+            !/^(?:[a-z]:[\\/]|\/(?![\\/]))/i.test(file) || !/\.html?$/i.test(file))
+          continue;
+        const offset = start + match.index + match[0].indexOf(marker);
+        const title = typeof value.title === 'string' ? value.title.trim().slice(0, 200) : undefined;
+        links.push({ id: linkId(offset, marker), offset, path: file, visualization: { length: marker.length, title } });
+        if (links.length === 20) return links;
+      } catch {
+        // Leave malformed references in the message.
+      }
+    }
+  }
+  return links;
+}
 
 function fileTarget(destination: string): Omit<SessionFileLink, 'id' | 'offset'> | undefined {
   if (!destination || destination.length > 4096 || control.test(destination)) return;
@@ -111,9 +145,7 @@ function markdownFiles(
     const target = attachment ? attachmentTarget(destination) : fileTarget(destination);
     if (!target) continue;
     // A changing realtime message must never open a new target at an old offset.
-    const id = createHash('sha256')
-      .update(JSON.stringify([offset, destination]))
-      .digest('hex');
+    const id = linkId(offset, destination);
     files.push({ ...target, id, offset });
     if (files.length === 100) break;
   }
@@ -121,7 +153,7 @@ function markdownFiles(
 }
 
 export function messageFiles(event: TimelineEvent) {
-  return markdownFiles(event);
+  return [...markdownFiles(event), ...visualizationFiles(event)];
 }
 
 export function completionFilePaths(text: string) {
