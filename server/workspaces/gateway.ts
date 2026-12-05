@@ -69,7 +69,6 @@ type Peer = {
   larkNow: boolean;
   nowReads: Map<string, (result?: LarkNowResult) => void>;
   replies: Map<string, PendingLarkReply>;
-  privacyWork: boolean;
   workspaceProcessCleanup: boolean;
   clientUpdate: boolean;
   attachments: Map<string, (frame: Frame) => void>;
@@ -86,7 +85,6 @@ type Peer = {
   >;
 };
 const nameSchema = z.object({ name: z.string().trim().min(1).max(80) }).strict();
-const privacyWorkSchema = z.object({ enabled: z.boolean() }).strict();
 
 /** One authenticated, outbound client connection per registered workspace. */
 export class WorkspaceGateway {
@@ -141,7 +139,6 @@ export class WorkspaceGateway {
       return {
         ...workspace,
         online: !!peer?.ready,
-        privacyWorkSupported: !!(peer?.ready && peer.privacyWork),
         ...(peer?.ready && peer.workspaceProcessCleanup && { workspaceProcessCleanup: true }),
         ...(includeUpdates && workspace.id !== 'local' && {
           clientUpdateSupported: !!(peer?.ready && peer.clientUpdate),
@@ -255,7 +252,6 @@ export class WorkspaceGateway {
       larkNow: false,
       nowReads: new Map(),
       replies: new Map(),
-      privacyWork: false,
       workspaceProcessCleanup: false,
       clientUpdate: false,
       attachments: new Map(),
@@ -298,7 +294,6 @@ export class WorkspaceGateway {
           peer.notificationNamedStarts = !!frame.capabilities?.notificationNamedStarts;
           peer.larkHelp = !!frame.capabilities?.larkHelp;
           peer.larkNow = !!frame.capabilities?.larkNow;
-          peer.privacyWork = frame.platform === 'win32' && !!frame.capabilities?.privacyWork;
           peer.workspaceProcessCleanup = frame.platform === 'win32' && !!frame.capabilities?.workspaceProcessCleanup;
           peer.clientUpdate = id !== 'local' && !!frame.capabilities?.clientUpdate;
           clearTimeout(handshake);
@@ -307,9 +302,6 @@ export class WorkspaceGateway {
             version: PROTOCOL_VERSION,
             workspaceId: id,
             capabilities: { hostResources: true, hostUptime: true, longCompletionReplies: true, clientUpdate: true },
-            ...(peer.privacyWork && {
-              privacyWorkEnabled: this.store.get(id)?.privacyWorkEnabled ?? false,
-            }),
           })
             .then(() => this.sendNotificationPolicy(peer, this.notifications.policy(), false))
             .catch(() => socket.terminate());
@@ -748,25 +740,6 @@ export class WorkspaceGateway {
       const key = this.store.key(id);
       if (!key) return fail(res, 404, '找不到工作空间');
       res.json({ key });
-    });
-    app.patch('/api/workspaces/:workspace/privacy-work', admin, (req, res) => {
-      const parsed = privacyWorkSchema.safeParse(req.body);
-      if (!parsed.success) return fail(res, 400, '隐私工作开关状态无效');
-      const id = String(req.params.workspace);
-      const workspace = this.store.get(id);
-      if (!workspace) return fail(res, 404, '找不到工作空间');
-      const peer = this.peers.get(id);
-      if (parsed.data.enabled) {
-        if (workspace.platform !== 'win32') return fail(res, 409, '隐私工作仅支持 Windows');
-        if (!peer?.ready) return fail(res, 503, '工作空间已离线，请等待客户端重新连接');
-        if (!peer.privacyWork) return fail(res, 409, '请先更新此工作空间的客户端');
-      }
-      this.store.setPrivacyWork(id, parsed.data.enabled);
-      if (peer?.ready && peer.privacyWork)
-        void sendFrame(peer.socket, { type: 'privacy-work', enabled: parsed.data.enabled }).catch(
-          () => peer.socket.terminate(),
-        );
-      res.json({ ok: true });
     });
     app.post('/api/workspaces/:workspace/rotate-key', admin, (req, res) => {
       const id = String(req.params.workspace);

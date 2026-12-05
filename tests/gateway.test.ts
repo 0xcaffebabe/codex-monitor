@@ -9,7 +9,6 @@ import path from 'node:path';
 import { WebSocket } from 'ws';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMonitorServer } from '../server/server-app.js';
-import { WorkspaceStore } from '../server/workspaces/store.js';
 import {
   connectionProof,
   PROTOCOL_VERSION,
@@ -47,11 +46,11 @@ async function gatewayFixture(platform = 'test', capabilities?: Extract<Frame, {
   );
   const requests: Extract<Frame, { type: 'request' }>[] = [];
   const notificationReplies: Extract<Frame, { type: 'notification-reply' }>[] = [];
-  const privacyStates: boolean[] = [];
   let encrypted = false;
   let ready!: () => void;
-  const connected = new Promise<void>((resolve) => {
+  const connected = new Promise<void>((resolve, reject) => {
     ready = resolve;
+    socket.once('close', () => reject(new Error('Client disconnected before welcome')));
   });
   socket.on('error', () => {});
   socket.on('message', (raw) => {
@@ -74,16 +73,13 @@ async function gatewayFixture(platform = 'test', capabilities?: Extract<Frame, {
       notificationReplies.push(frame);
       void sendFrame(socket, { type: 'notification-reply-result', id: frame.id, result: 'sent' });
     }
-    if (frame.type === 'privacy-work') privacyStates.push(frame.enabled);
   });
-  await connected;
-  return {
+  const fixture = {
     url: base + '/api/workspaces/' + workspace.workspace.id,
     headers,
     service,
     workspaceId: workspace.workspace.id,
     ownerId: owner.id,
-    privacyStates,
     requests,
     notificationReplies,
     socket,
@@ -95,50 +91,45 @@ async function gatewayFixture(platform = 'test', capabilities?: Extract<Frame, {
       }
     },
     async close() {
-      socket.terminate();
-      await once(socket, 'close');
+      if (socket.readyState !== WebSocket.CLOSED) {
+        const closed = once(socket, 'close');
+        socket.terminate();
+        await closed;
+      }
       await service.close();
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
     },
   };
+  try {
+    await connected;
+    return fixture;
+  } catch (error) {
+    await fixture.close();
+    throw error;
+  }
 }
 
-test('privacy work is persisted and sent only to a supported Windows client', async () => {
-  const windows = await gatewayFixture('win32', { privacyWork: true });
-  const legacy = await gatewayFixture('win32');
-  const mac = await gatewayFixture('darwin', { privacyWork: true });
-  const setPrivacyWork = (f: typeof windows, enabled: boolean | string, authorized = true) =>
-    fetch(f.url + '/privacy-work', {
+test('older Windows clients can connect after privacy work is removed', async () => {
+  const capabilities = { clientUpdate: true, privacyWork: true };
+  const f = await gatewayFixture('win32', capabilities);
+  try {
+    const [workspace] = f.service.gateway.list();
+    assert.equal(workspace.online, true);
+    assert.equal(workspace.clientUpdateSupported, true);
+    assert.equal('privacyWorkEnabled' in workspace, false);
+    assert.equal('privacyWorkSupported' in workspace, false);
+
+    const response = await fetch(f.url + '/privacy-work', {
       method: 'PATCH',
-      headers: { ...(authorized ? f.headers : {}), 'Content-Type': 'application/json' },
-      body: JSON.stringify({ enabled }),
+      headers: { ...f.headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
       signal: AbortSignal.timeout(3000),
     });
-  try {
-    const current = () => windows.service.gateway.list()[0];
-    assert.equal(current().privacyWorkEnabled, false);
-    assert.equal(current().privacyWorkSupported, true);
-    assert.equal((await setPrivacyWork(windows, true, false)).status, 401);
-    assert.equal((await setPrivacyWork(windows, 'true')).status, 400);
-    assert.equal((await setPrivacyWork(legacy, true)).status, 409);
-    assert.equal((await setPrivacyWork(mac, true)).status, 409);
-    assert.deepEqual(windows.privacyStates, []);
-
-    assert.equal((await setPrivacyWork(windows, true)).status, 200);
-    assert.equal(current().privacyWorkEnabled, true);
-    const store = new WorkspaceStore(windows.service.auth.db);
-    assert.equal(store.get(windows.workspaceId)?.privacyWorkEnabled, true);
-    assert.equal((await setPrivacyWork(windows, false)).status, 200);
-    const deadline = Date.now() + 3000;
-    while (windows.privacyStates.length < 2 && Date.now() < deadline) await delay(10);
-    assert.deepEqual(windows.privacyStates, [true, false]);
-    assert.equal(current().privacyWorkEnabled, false);
-    assert.deepEqual(legacy.privacyStates, []);
-    assert.deepEqual(mac.privacyStates, []);
+    assert.equal(response.status, 404);
   } finally {
-    await Promise.all([windows.close(), legacy.close(), mac.close()]);
+    await f.close();
   }
 });
 

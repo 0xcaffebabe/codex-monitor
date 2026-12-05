@@ -30,7 +30,6 @@ import {
 } from '../notifications/events.js';
 import { limitMarkdown } from '../notifications/markdown-limit.js';
 import { HostResourceSampler } from './resources.js';
-import { PrivacyWork } from './privacy-work.js';
 import { supportsProcessCleanup } from '../windows-session-processes.js';
 import { HOST_RESOURCE_INTERVAL_MS } from '../../src/workspaces.js';
 import type { ClientUpdateChannel, UpdateStatus } from './update-channel.js';
@@ -41,7 +40,6 @@ export type ClientOptions = {
   key: string;
   config: Config;
   services?: WorkspaceServices & { store?: AuthStore };
-  turnOffDisplay?: (signal: AbortSignal) => Promise<void>;
   onStatus?: (status: 'connected' | 'disconnected', reason?: string) => void;
   reconnectMs?: number;
   updates?: ClientUpdateChannel;
@@ -80,7 +78,6 @@ export class MonitorClient {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
   private resourceTimer?: ReturnType<typeof setInterval>;
-  private readonly privacyWork: PrivacyWork;
   private delay: number;
   private requests = new Map<string, ActiveRequest>();
   private larkSnapshotReads = 0;
@@ -107,7 +104,6 @@ export class MonitorClient {
   private constructor(private options: ClientOptions) {
     this.url = clientConnectionUrl(options);
     this.delay = options.reconnectMs ?? 1000;
-    this.privacyWork = new PrivacyWork(options.turnOffDisplay);
     if (options.updates) options.updates.onStatus = (status) => this.reportUpdate(status);
   }
 
@@ -265,7 +261,6 @@ export class MonitorClient {
               notificationNamedStarts: true,
               larkHelp: true,
               larkNow: true,
-              privacyWork: process.platform === 'win32',
               workspaceProcessCleanup: supportsProcessCleanup,
               clientUpdate: this.options.updates ? true : undefined,
             },
@@ -291,15 +286,10 @@ export class MonitorClient {
               socket,
               process.platform === 'win32' && !!frame.capabilities.hostUptime,
             );
-          this.privacyWork.setEnabled(process.platform === 'win32' && !!frame.privacyWorkEnabled);
           this.options.onStatus?.('connected');
         } else if (!this.ready) throw new Error('Handshake required');
         else if (frame.type === 'client-update' && this.updateReporting && this.options.updates) {
           this.options.updates.start(frame.id);
-        } else if (frame.type === 'privacy-work') {
-          this.privacyWork.setEnabled(process.platform === 'win32' && frame.enabled, {
-            runImmediately: true,
-          });
         } else if (frame.type === 'notification-mark-read') {
           void this.runtime.markSessionRead(frame.sessionId).catch(() => {});
         } else if (frame.type === 'notification-policy') {
@@ -450,7 +440,6 @@ export class MonitorClient {
       clearTimeout(handshake);
       clearInterval(this.heartbeat);
       clearInterval(this.resourceTimer);
-      this.privacyWork.setEnabled(false);
       this.ready = false;
       this.runtime.access.clear();
       this.runtime.terminals.closeAll();
@@ -684,7 +673,6 @@ export class MonitorClient {
     clearTimeout(this.reconnectTimer);
     clearInterval(this.heartbeat);
     clearInterval(this.resourceTimer);
-    this.privacyWork.setEnabled(false);
     const socket = this.socket;
     if (socket && socket.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => {

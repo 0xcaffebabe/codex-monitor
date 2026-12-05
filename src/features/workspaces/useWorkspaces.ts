@@ -129,13 +129,6 @@ export function useWorkspaces(userId: string) {
     action(id, async () => {
       await api(`/api/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
     });
-  const setPrivacyWork = (id: string, enabled: boolean) =>
-    action(id, async () => {
-      await api(`/api/workspaces/${encodeURIComponent(id)}/privacy-work`, {
-        method: 'PATCH',
-        body: JSON.stringify({ enabled }),
-      });
-    });
   const updateClient = (id: string) =>
     action(id, async () => {
       await post(`/api/workspaces/${encodeURIComponent(id)}/update`);
@@ -200,7 +193,6 @@ export function useWorkspaces(userId: string) {
     rotate,
     remove,
     rename,
-    setPrivacyWork,
     updateClient,
     updateServer,
     copy,

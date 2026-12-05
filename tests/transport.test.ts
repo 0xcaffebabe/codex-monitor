@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes, randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import {
   SecureChannel,
   PROTOCOL_VERSION,
@@ -182,5 +183,26 @@ test('existing token registrations migrate once to locally stored fixed AES keys
   } finally {
     auth.close();
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('workspace registrations load with the retired privacy work column present', () => {
+  const db = new DatabaseSync(':memory:');
+  try {
+    const { workspace, key } = new WorkspaceStore(db).create('Windows client');
+    db.exec(`ALTER TABLE monitor_workspaces ADD COLUMN privacy_work_enabled INTEGER NOT NULL DEFAULT 0;
+      UPDATE monitor_workspaces SET privacy_work_enabled=1`);
+
+    const store = new WorkspaceStore(db);
+    store.recordConnection(workspace.id, 'windows', 'win32', 1);
+    const saved = store.get(workspace.id)!;
+    assert.equal(saved.name, workspace.name);
+    assert.equal(saved.platform, 'win32');
+    assert.equal(saved.buildCommitAt, 1);
+    assert.equal('privacyWorkEnabled' in saved, false);
+    assert.equal(store.key(workspace.id), key);
+    assert.ok(store.create('new client').key);
+  } finally {
+    db.close();
   }
 });

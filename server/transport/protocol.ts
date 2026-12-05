@@ -49,7 +49,6 @@ export const hostResourceSchema: z.ZodType<HostResourceSample> = z
   .strict();
 export const frameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('host-resources'), sample: hostResourceSchema }).strict(),
-  z.object({ type: z.literal('privacy-work'), enabled: z.boolean() }).strict(),
   z.object({ type: z.literal('client-update'), id }).strict(),
   z.object({
     type: z.literal('client-update-status'),
@@ -156,7 +155,6 @@ export const frameSchema = z.discriminatedUnion('type', [
       notificationNamedStarts: z.boolean().optional(),
       larkHelp: z.boolean().optional(),
       larkNow: z.boolean().optional(),
-      privacyWork: z.boolean().optional(),
       workspaceProcessCleanup: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),
@@ -171,7 +169,6 @@ export const frameSchema = z.discriminatedUnion('type', [
       longCompletionReplies: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),
-    privacyWorkEnabled: z.boolean().optional(),
   }),
   z.object({
     type: z.literal('request'),

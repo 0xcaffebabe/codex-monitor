@@ -39,8 +39,6 @@ export type ManagedWorkspace = {
   hostname: string;
   platform: string;
   buildCommitAt?: number | null;
-  privacyWorkEnabled?: boolean;
-  privacyWorkSupported?: boolean;
   workspaceProcessCleanup?: boolean;
   clientUpdateSupported?: boolean;
   clientUpdate?: ClientUpdateStatus;
