@@ -75,6 +75,8 @@ server/
   project-files.ts         # 已登记项目／会话目录内的文件列表、按文件名递归搜索与读取上限
   terminal-process.ts      # 子进程 IPC 与终止兜底
   terminal-worker.mjs       # 独立进程内的 node-pty；原生 PTY 句柄随进程回收
+  session-processes.ts      # 会话残留进程扫描和终止的适配契约
+  macos-session-process-helper.m # macOS 进程归属读取、身份复核和终止
   desktop-watchdog.ts      # Windows 桌面主进程检查、缺失自动启动、冷却与退出清理
   app.ts                   # 本机能力单元／接口测试入口
   http/

@@ -54,6 +54,7 @@ chmod 600 "$HOME/.config/codex-monitor/client.key"
 | 停止           | 校验指定 turnId；核对同一目标是否暂停，无法确认时在回执中提示     |
 | 压缩           | 原 owner 或原生 compact；压缩期间保留消息队列                     |
 | 终端           | 独立 node-pty worker；支持 zsh、中文、窗口调整、Ctrl+C 和关闭回收 |
+| 残留进程清理   | 在会话或工作空间预览并终止已结束会话的同用户进程                   |
 
 对已经发出的不确定请求不会切换通道重发。Server/client 的持久 request ID 去重机制保持有效。
 
@@ -69,7 +70,9 @@ CLI 从桌面安装包自动发现，支持 `/Applications` 和 `~/Applications`
 
 ## 边界
 
-停止针对当前模型轮次。CLI / 桌面执行器已经启动的后台进程可能继续运行，应在项目终端中管理。client 不会扫描并终止其他会话的进程。项目终端自身的关闭与连接断开会回收它创建的 Shell 和子进程。
+停止针对当前模型轮次。会话结束后，管理员可通过「更多会话操作」或「管理工作空间」里的「清理残留进程」预览并终止所选进程。Client 只列出能读取 `CODEX_THREAD_ID` 并确认属于该会话的同用户进程。系统保护的进程及归属无法确认的进程会被跳过。项目终端自身的关闭与连接断开会回收它创建的 Shell 和子进程。
+
+清理辅助程序由 `npm run build` 使用 Xcode Command Line Tools 编译。可通过 `xcode-select --install` 安装构建工具。更新 Server 与 macOS Client 后，网页根据 Client 启动时的能力探测显示入口。
 
 从不继承语言环境的后台进程启动 macOS 终端时，worker 默认使用 `en_US.UTF-8`，保证 zsh 的中文输入回显正确；已有 locale 设置保留。
 

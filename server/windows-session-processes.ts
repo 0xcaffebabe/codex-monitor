@@ -2,11 +2,13 @@ import { execFile } from 'node:child_process';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import type { SessionProcessResult } from '../src/types.js';
+import {
+  sessionProcessLimit,
+  type SessionProcessAdapter,
+  type SessionProcessCandidate,
+  type SessionProcessIdentity,
+} from './session-processes.js';
 
-export const supportsProcessCleanup = process.platform === 'win32' && process.arch !== 'ia32';
-export const sessionProcessLimit = 64;
-type ProcessIdentity = { pid: number; startedAt: string; sessionId: string };
-type ProcessCandidate = ProcessIdentity & { name: string };
 const execute = promisify(execFile);
 
 // Read just the inherited Codex marker. Windows exposes the environment address
@@ -177,7 +179,7 @@ $result = if ($null -ne $request.targets) {
   foreach ($target in $request.targets) {
     $status = 'skipped'
     if (!$protected.Contains($target.pid)) {
-      $match = [CodexSessionProcess]::Inspect($target.pid, $target.sessionId, $target.startedAt, $owner)
+      $match = [CodexSessionProcess]::Inspect($target.pid, $target.sessionId, $target.identity, $owner)
       if ($null -ne $match) { $status = $match[0] }
     }
     [pscustomobject]@{ pid = $target.pid; status = $status }
@@ -189,20 +191,23 @@ $result = if ($null -ne $request.targets) {
     if ($protected.Contains($candidatePid)) { continue }
     $match = [CodexSessionProcess]::Inspect($candidatePid, $request.id, $null, $owner)
     if ($null -eq $match) { continue }
-    [pscustomobject]@{ pid = $candidatePid; startedAt = $match[0]; name = $match[1]; sessionId = $match[2] }
+    [pscustomobject]@{ pid = $candidatePid; identity = $match[0]; name = $match[1]; sessionId = $match[2] }
     if ($request.id -and ++$count -ge $request.limit) { break }
   }
 }
 [Console]::WriteLine((ConvertTo-Json -InputObject @($result | Where-Object { $null -ne $_ }) -Compress))
 `;
 
-export const scanWindowsSessionProcesses = (signal: AbortSignal, id?: string) =>
-  runWindowsSessionProcesses<ProcessCandidate>({ id }, signal);
-export const stopWindowsSessionProcesses = (targets: ProcessIdentity[], signal: AbortSignal) =>
-  runWindowsSessionProcesses<SessionProcessResult>({ targets }, signal);
+export const windowsSessionProcesses: SessionProcessAdapter | undefined =
+  process.platform === 'win32' && process.arch !== 'ia32'
+    ? {
+        scan: (signal, id) => runWindowsSessionProcesses<SessionProcessCandidate>({ id }, signal),
+        stop: (targets, signal) => runWindowsSessionProcesses<SessionProcessResult>({ targets }, signal),
+      }
+    : undefined;
 
 async function runWindowsSessionProcesses<T>(
-  request: { id?: string; targets?: ProcessIdentity[] },
+  request: { id?: string; targets?: SessionProcessIdentity[] },
   signal: AbortSignal,
 ): Promise<T[]> {
   const powershell = path.join(

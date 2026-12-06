@@ -8,7 +8,8 @@ import { createDesktopControl } from './desktop-control.js';
 import { DesktopWatchdog } from './desktop-watchdog.js';
 import { installSessionRoutes } from './http/session-routes.js';
 import { installSessionProcessRoutes } from './http/session-process-routes.js';
-import { supportsProcessCleanup } from './windows-session-processes.js';
+import { windowsSessionProcesses } from './windows-session-processes.js';
+import { createMacOSSessionProcesses } from './macos-session-processes.js';
 import { installUsageRoutes } from './http/usage-routes.js';
 import { installRealtime } from './realtime.js';
 import { CodexSource } from './source.js';
@@ -69,7 +70,17 @@ export function installWorkspaceRuntime(
   const git = new ProjectGit(source, control.projectPath);
   installGitRoutes(app, git, auth, services.authorization);
   const processCleanup = new AbortController();
-  installSessionProcessRoutes(app, source, auth, processCleanup.signal, services.authorization);
+  const processAdapter =
+    windowsSessionProcesses ?? createMacOSSessionProcesses(config.desktopExecutable);
+  const supportsProcessCleanup = !!processAdapter;
+  installSessionProcessRoutes(
+    app,
+    source,
+    auth,
+    processCleanup.signal,
+    processAdapter,
+    services.authorization,
+  );
   const recentCreation = auth.db.prepare(`SELECT 1 FROM control_requests WHERE state='succeeded'
     AND json_extract(result_json,'$.mode')='create' AND json_extract(result_json,'$.threadId')=?
     AND json_extract(result_json,'$.acceptedAt')>? LIMIT 1`);
@@ -107,6 +118,7 @@ export function installWorkspaceRuntime(
     usage,
     terminals,
     notificationAttachments,
+    supportsProcessCleanup,
     larkHelpSnapshot: (details: boolean) => readHelpSnapshot(source, desktop.approvals, details),
     larkNowSnapshot: (request: LarkNowRead) => readNowSnapshot(source, request),
     sendLarkReply: control.sendLarkReply,

@@ -1,6 +1,6 @@
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -45,4 +45,33 @@ await build({
   },
   logLevel: 'info',
 });
+if (process.platform === 'darwin') {
+  const helper = path.join(outdir, 'macos-session-process-helper');
+  if (spawnSync('/usr/bin/xcode-select', ['-p'], { stdio: 'ignore' }).status === 0) {
+    execFileSync(
+      '/usr/bin/xcrun',
+      [
+        '--sdk',
+        'macosx',
+        'clang',
+        '-mmacosx-version-min=11.0',
+        '-fobjc-arc',
+        '-O2',
+        '-Wall',
+        '-Wextra',
+        '-Werror',
+        '-framework',
+        'Foundation',
+        '-lbsm',
+        path.join(root, 'server/macos-session-process-helper.m'),
+        '-o',
+        helper,
+      ],
+      { stdio: 'inherit' },
+    );
+  } else {
+    rmSync(helper, { force: true });
+    console.warn('macOS process cleanup requires Xcode Command Line Tools at build time.');
+  }
+}
 writeFileSync(path.join(outdir, 'build.json'), JSON.stringify({ buildId }));

@@ -294,7 +294,9 @@ export class WorkspaceGateway {
           peer.notificationNamedStarts = !!frame.capabilities?.notificationNamedStarts;
           peer.larkHelp = !!frame.capabilities?.larkHelp;
           peer.larkNow = !!frame.capabilities?.larkNow;
-          peer.workspaceProcessCleanup = frame.platform === 'win32' && !!frame.capabilities?.workspaceProcessCleanup;
+          peer.workspaceProcessCleanup =
+            (frame.platform === 'win32' || frame.platform === 'darwin') &&
+            !!frame.capabilities?.workspaceProcessCleanup;
           peer.clientUpdate = id !== 'local' && !!frame.capabilities?.clientUpdate;
           clearTimeout(handshake);
           void sendFrame(socket, {

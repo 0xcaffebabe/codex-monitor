@@ -11,10 +11,10 @@ import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import {
   sessionProcessLimit,
-  scanWindowsSessionProcesses,
-  stopWindowsSessionProcesses,
-  supportsProcessCleanup,
-} from '../windows-session-processes.js';
+  type SessionProcessAdapter,
+  type SessionProcessCandidate,
+  type SessionProcessIdentity,
+} from '../session-processes.js';
 import { admin, fail } from './access.js';
 
 const route = '/api/sessions/:id/processes';
@@ -27,7 +27,7 @@ const cleanup = z
         z
           .object({
             pid: z.number().int().min(1).max(0x7fffffff),
-            token: z.string().regex(/^\d{17,19}\.[a-f0-9]{64}$/),
+            token: z.string().regex(/^(?:\d{17,19}|m[a-f0-9]{24})\.[a-f0-9]{64}$/),
           })
           .strict(),
       )
@@ -58,6 +58,7 @@ export function installSessionProcessRoutes(
   source: Pick<CodexSource, 'allowsSession' | 'detail' | 'version' | 'activity'>,
   auth: WorkspaceAuth,
   closing: AbortSignal,
+  adapter: SessionProcessAdapter | undefined,
   authorization?: ControlAuthorization,
 ) {
   const previewKey = randomBytes(32);
@@ -83,7 +84,7 @@ export function installSessionProcessRoutes(
     )
       return fail(res, 400, '进程清理参数无效');
     const selection = single ? [{ sessionId: id!, ...single.data }] : batch?.data.groups;
-    if (!supportsProcessCleanup) return fail(res, 409, '此工作空间暂不支持进程清理');
+    if (!adapter) return fail(res, 409, '此工作空间暂不支持进程清理');
     if (busy) return fail(res, 429, '工作空间正在检查或清理进程，请稍后重试');
     const disconnected = new AbortController();
     const signal = AbortSignal.any([closing, disconnected.signal]);
@@ -98,26 +99,23 @@ export function installSessionProcessRoutes(
       signal.throwIfAborted();
       return page;
     };
-    const sign = (revision: string, pid: number, startedAt: string) =>
+    const sign = (revision: string, pid: number, processIdentity: string) =>
       createHmac('sha256', previewKey)
         .update(
           JSON.stringify([
             identity.sessionId,
             revision,
             pid,
-            startedAt,
+            processIdentity,
             ...(id ? [] : ['workspace']),
           ]),
         )
         .digest('hex');
-    const preview = (
-      revision: string,
-      candidates: Awaited<ReturnType<typeof scanWindowsSessionProcesses>>,
-    ) =>
-      candidates.map(({ pid, startedAt, name }) => ({
+    const preview = (revision: string, candidates: SessionProcessCandidate[]) =>
+      candidates.map(({ pid, identity, name }) => ({
         pid,
         name,
-        token: `${startedAt}.${sign(revision, pid, startedAt)}`,
+        token: `${identity}.${sign(revision, pid, identity)}`,
       }));
     busy = true;
     try {
@@ -129,12 +127,12 @@ export function installSessionProcessRoutes(
           if (!page) return fail(res, 404, '找不到此会话');
           if (!ended(page)) return fail(res, 409, '请等当前会话结束后再清理进程');
           const revision = revisionFor(page);
-          const processes = preview(revision, await scanWindowsSessionProcesses(signal, id));
+          const processes = preview(revision, await adapter.scan(signal, id));
           if (!(await authorize())) return fail(res, 403, '进程清理权限已失效，请重新登录');
           return res.json({ revision, processes });
         }
-        const candidates = new Map<string, Awaited<ReturnType<typeof scanWindowsSessionProcesses>>>();
-        for (const candidate of await scanWindowsSessionProcesses(signal)) {
+        const candidates = new Map<string, SessionProcessCandidate[]>();
+        for (const candidate of await adapter.scan(signal)) {
           const group = candidates.get(candidate.sessionId);
           if (group) group.push(candidate);
           else candidates.set(candidate.sessionId, [candidate]);
@@ -161,22 +159,22 @@ export function installSessionProcessRoutes(
         return res.json({ groups, truncated });
       }
       const versions = new Map<string, string>();
-      const targets: Parameters<typeof stopWindowsSessionProcesses>[0] = [];
+      const targets: SessionProcessIdentity[] = [];
       for (const { sessionId, revision, processes } of selection) {
         const page = await read(sessionId);
         if (!page) return fail(res, 404, '找不到此会话');
         if (!ended(page)) return fail(res, 409, '会话仍在运行，请重新扫描进程');
         if (revision !== revisionFor(page)) return fail(res, 409, '会话有更新，请重新扫描进程');
         for (const { pid, token } of processes) {
-          const [startedAt, signature] = token.split('.');
+          const [processIdentity, signature] = token.split('.');
           if (
             !timingSafeEqual(
               Buffer.from(signature, 'hex'),
-              Buffer.from(sign(revision, pid, startedAt), 'hex'),
+              Buffer.from(sign(revision, pid, processIdentity), 'hex'),
             )
           )
             return fail(res, 409, '进程列表已失效，请重新扫描进程');
-          targets.push({ sessionId, pid, startedAt });
+          targets.push({ sessionId, pid, identity: processIdentity });
         }
         versions.set(sessionId, page.version);
       }
@@ -193,7 +191,7 @@ export function installSessionProcessRoutes(
         identity.user.username,
         req.ip || '',
       );
-      const results = await stopWindowsSessionProcesses(targets, signal);
+      const results = await adapter.stop(targets, signal);
       return res.json({ results });
     } catch {
       if (signal.aborted) {
