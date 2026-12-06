@@ -1,6 +1,8 @@
 /** Control responses shared by workspace services and browser consumers. */
 export type Project = { id: string; name: string; path: string };
 
+export type DesktopCreation = { available: boolean; reason?: string };
+
 export type SessionGoal = {
   objective: string;
   status: string;

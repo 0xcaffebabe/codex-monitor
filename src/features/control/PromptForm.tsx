@@ -43,6 +43,7 @@ export function PromptFormFields({
     submitActions,
     allowGoal = false,
     allowDesktopChannel = false,
+    desktopChannelInSettings = true,
     allowPermissionChanges,
     currentPermissionMode,
     promptShortcuts,
@@ -52,6 +53,7 @@ export function PromptFormFields({
     draft,
     setDraft,
     desktopChannel,
+    setDesktopChannel,
     autoDesktopChannel,
     busy,
     error,
@@ -84,6 +86,7 @@ export function PromptFormFields({
   const busyLabel = draft.creation ? '正在保存目标…' : '正在发送…';
   const enterSends = submitOnEnter && !isMobile;
   const canSelectPermission = !!allowPermissionChanges && !desktopChannel;
+  const showChannelSetting = desktopChannelInSettings && (allowDesktopChannel || desktopChannel);
   const sendSettings = [
     desktopChannel && '桌面通道',
     modelSummary,
@@ -195,7 +198,7 @@ export function PromptFormFields({
               }}
             />
           )}
-          {(attachmentControls || allowDesktopChannel || desktopChannel || allowPermissionChanges || draft.permissionMode) && (
+          {(attachmentControls || showChannelSetting || allowPermissionChanges || draft.permissionMode) && (
             <Popover
               label="发送设置"
               displayLabel={sendSettings || undefined}
@@ -243,7 +246,7 @@ export function PromptFormFields({
                       )}
                     </section>
                   )}
-                  {(allowDesktopChannel || desktopChannel) && (
+                  {showChannelSetting && (
                     <section>
                       <h3>发送通道</h3>
                       <label className="composer-desktop-channel">
@@ -252,12 +255,7 @@ export function PromptFormFields({
                           aria-label="桌面通道"
                           checked={desktopChannel}
                           disabled={autoDesktopChannel || busy || !!draft.requestId || !enabled}
-                          onChange={(event) =>
-                            setDraft((previous) => ({
-                              ...previous,
-                              desktopChannel: event.target.checked,
-                            }))
-                          }
+                          onChange={(event) => setDesktopChannel(event.target.checked)}
                         />
                         <span>
                           <strong>桌面通道</strong>
@@ -312,7 +310,7 @@ export function PromptFormFields({
                 </button>
               </>
             )}
-            {draft.queued ? (
+            {!allowGoal && draft.queued && (
               <button
                 type="button"
                 className="secondary"
@@ -321,7 +319,8 @@ export function PromptFormFields({
               >
                 取消排队
               </button>
-            ) : (
+            )}
+            {!draft.queued && (
               <button type="button" className="secondary" onClick={reset}>
                 已核对，编写新消息
               </button>

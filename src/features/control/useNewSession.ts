@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { api } from '../../api';
 import type { User } from '../../types';
-import type { Project } from '../../control-types';
+import type { DesktopCreation, Project } from '../../control-types';
 import { useModelSettings } from './useModelSettings';
 import { readNewSessionPreference, writeNewSessionPreference } from './new-session-preferences';
 import { sessionPermissionModes, type SessionPermissionMode } from '../../approval-types';
@@ -27,6 +27,7 @@ export function useNewSession({
     [loading, setLoading] = useState(true),
     [refresh, setRefresh] = useState(0);
   const [creationPermissions, setCreationPermissions] = useState(false);
+  const [desktopCreation, setDesktopCreation] = useState<DesktopCreation>();
   const [savedProject] = useState(() => readNewSessionPreference('project', user.id, workspaceId));
   const preferredProject = projects.find((project) => project.id === (projectChoice || savedProject));
   const selected =
@@ -60,11 +61,13 @@ export function useNewSession({
       projects: Project[];
       reason?: string;
       creationPermissions?: boolean;
+      desktopCreation?: DesktopCreation;
     }>(workspaceUrl('/api/control', workspaceId), { signal: controller.signal })
       .then((result) => {
         if (stopped) return;
         setProjects(result.projects);
         setCreationPermissions(!!result.creationPermissions);
+        setDesktopCreation(result.desktopCreation);
         if (!result.available) setError(result.reason || 'Codex 暂不可用');
       })
       .catch((error) => {
@@ -87,6 +90,7 @@ export function useNewSession({
     setRefresh,
     modelSettings,
     creationPermissions,
+    desktopCreation,
     permissionMode,
     setPermissionMode,
   };

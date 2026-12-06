@@ -45,7 +45,7 @@ chmod 600 "$HOME/.config/codex-monitor/client.key"
 | 能力           | macOS 实现                                                        |
 | -------------- | ----------------------------------------------------------------- |
 | 项目与模型     | 原生 `project/list`、`model/list`，支持分页和模型对应的思考级别   |
-| 新会话         | `thread/start` 同时保存项目 ID 和 cwd，再发送首条消息             |
+| 新会话         | 默认通过 `thread/start` 创建，也可勾选「桌面通道」由桌面创建       |
 | 自动标题       | 首条消息受理后后台概括，通过 `thread/name/set` 保存原生名称       |
 | 已加载桌面会话 | 通过 owner IPC 将消息交给原 owner，支持同轮追加                   |
 | 未加载会话     | 确认没有 owner 后原生 resume；保留已有会话设置                    |
@@ -66,6 +66,16 @@ CLI 和桌面使用相同的 `CODEX_HOME`，新会话会被 Monitor 扫描，也
 CLI 从桌面安装包自动发现，支持 `/Applications` 和 `~/Applications` 下实际包含 Codex CLI 的 `Codex.app`、`ChatGPT.app`。非标准位置可配置 `--codex-desktop /path/to/App.app` 或 `--codex-cli /path/to/codex`。桌面 watchdog 使用 `open -gj` 启动缺失应用，已有应用保持后台状态；`--codex-autostart false` 可关闭监测。
 
 `--codex-pipe` 是显式选用旧 tools 通道的诊断选项。正式 macOS 包会鉴权 tools 对端，普通 Node 被拒绝时应使用默认原生通道；不应修改应用签名或关闭鉴权。
+
+## 桌面新建会话
+
+1. 在 Mac 的 Codex 桌面端创建一条专用的本地会话并发送一条初始化消息。该会话需要能调用 Codex 应用的 `list_projects` 和 `create_thread` 工具。复制其会话链接中的 UUID。
+2. 在同一 Mac 的 Monitor Client `.env` 中设置 `MONITOR_CODEX_DESKTOP_RELAY_THREAD_ID=<会话 UUID>`。桌面应用和 Client 使用同一 macOS 用户及 `CODEX_HOME`。更新 Server 网页和 Client 构建后，重启 Client 读取配置。
+3. 在网页的「新建会话」选择此 Mac 的工作空间和已添加到桌面端的项目。勾选「桌面通道」，填写首条消息后发送。
+
+专用会话通过桌面工具创建新的 UUID。Monitor 等桌面返回回执后打开新会话，再投递网页消息，使桌面有机会附加 Browser Use。权限沿用桌面端设置。创建可以在网页刷新后继续查询，重复提交同一个请求 ID 只执行一次。
+
+后续从网页发送的普通消息继续由桌面执行。运行中提交会等待下一轮，采用该会话现用的模型与权限。此链路需要桌面支持 `codex queue` 和会话唤醒链接，已在桌面 26.1201.41126 实测。
 
 ## 边界
 

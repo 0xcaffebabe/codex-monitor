@@ -712,6 +712,37 @@ test('creating from the overview adds a remote session pane even before attentio
   await page.unrouteAll({ behavior: 'wait' });
 });
 
+test('new session uses desktop creation only for the selected macOS workspace', async ({
+  signedIn: { browserPage: page },
+  monitor,
+}) => {
+  const mac = await monitor.addWorkspace('Mac 工作空间', '已有 Mac 会话', undefined, undefined,
+    { platform: 'darwin', creation: { available: true } });
+  const windows = await monitor.addWorkspace('Windows 工作空间', '已有 Windows 会话', undefined, undefined,
+    { platform: 'win32', creation: { available: true } });
+  await page.goto('/overview?workspace=local&view=all');
+  const overview = page.getByRole('dialog', { name: '任务全览' });
+  await overview.getByRole('button', { name: '新建会话', exact: true }).click();
+  const editor = overview.getByRole('dialog', { name: '新建会话', exact: true });
+  const channel = editor.getByRole('checkbox', { name: '桌面通道', exact: true });
+  await editor.getByRole('tab', { name: 'Windows 工作空间' }).click();
+  await expect(editor.getByRole('radio', { name: 'work', exact: true })).toBeChecked();
+  await expect(channel).toHaveCount(0);
+  await editor.getByRole('tab', { name: 'Mac 工作空间' }).click();
+  await expect(channel).toBeVisible();
+  await expect(channel).not.toBeChecked();
+  await channel.check();
+  await expect(editor.getByLabel('新会话权限')).toHaveCount(0);
+  const prompt = '用桌面创建测试会话';
+  await editor.getByRole('textbox', { name: '发送给 Codex 的消息' }).fill(prompt);
+  await editor.getByRole('button', { name: '创建并发送' }).click();
+  await expect(editor).toBeHidden();
+  await expect(overview.getByRole('region', { name: `Mac 工作空间 · ${prompt}` })).toBeVisible();
+  expect(mac.control.creates).toBe(1);
+  expect(mac.control.lastCreation).toEqual({ channel: 'desktop' });
+  expect(windows.control.creates).toBe(0);
+});
+
 test('the overview continues an existing remote session without adding duplicate panes', async ({
   signedIn: { browserPage: page, workspace },
   monitor,

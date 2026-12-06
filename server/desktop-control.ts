@@ -7,6 +7,9 @@ export function createDesktopControl(
 ): DesktopControl {
   const pipe = environment.env.MONITOR_CODEX_PIPE;
   if (['win32', 'darwin'].includes(environment.platform) && !pipe)
-    return new NativeDesktopControl(options);
+    return new NativeDesktopControl({
+      ...options,
+      ...(environment.platform === 'darwin' ? { macDesktopEnvironment: environment.env } : {}),
+    });
   return new DesktopBridge({ codexHome: options.codexHome, activity: options.activity, pipe });
 }

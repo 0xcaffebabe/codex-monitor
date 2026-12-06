@@ -172,6 +172,10 @@
   scrollbar-width: thin;
 }
 
+.new-session-desktop-channel {
+  margin: 4px 0 8px;
+}
+
 .new-session-permission,
 .new-session-branch {
   display: grid;

@@ -1,6 +1,7 @@
 import { RefreshCw } from 'lucide-react';
 import { useId } from 'react';
-import { PromptForm } from './PromptForm';
+import { PromptFormFields } from './PromptForm';
+import { usePromptForm, type PromptFormProps } from './usePromptForm';
 import { NewSessionProps, useNewSession } from './useNewSession';
 import { NewSessionPicker } from './NewSessionPicker';
 import { ModelSettings } from './ModelSettings';
@@ -27,11 +28,37 @@ export function NewSessionComposer(props: NewSessionProps & {
     setRefresh,
     modelSettings,
     creationPermissions,
+    desktopCreation,
     permissionMode,
     setPermissionMode,
   } = useNewSession(props);
   const project = projects.find((item) => item.id === selected);
+  const macDesktop = workspace?.platform === 'darwin' ? desktopCreation : undefined;
   const refresh = () => setRefresh((value) => value + 1);
+  const formProps: PromptFormProps = {
+    storageKey: props.draftKey ?? `codex-monitor.draft.${user.id}.new`,
+    workspaceId,
+    submitOnEnter: true,
+    allowAttachments: true,
+    projectFilesUrl: selected
+      ? workspaceUrl(`/api/control/projects/${selected}/files`, workspaceId)
+      : undefined,
+    allowGoal: true,
+    allowDesktopChannel: workspace?.platform === 'darwin' ? !!macDesktop?.available : undefined,
+    desktopChannelInSettings: false,
+    url: '/api/sessions',
+    extra: (draft) => ({
+      projectId: selected,
+      ...modelSettings.overrides,
+      ...(creationPermissions && !draft.desktopChannel ? { permissionMode } : {}),
+    }),
+    enabled: online && !loading && !!selected && !error,
+    label: '创建并发送',
+    onAccepted: (receipt) => {
+      if (receipt.threadId) onCreated(receipt.threadId);
+    },
+  };
+  const form = usePromptForm(formProps);
   return (
     <>
       <NewSessionPicker
@@ -56,7 +83,25 @@ export function NewSessionComposer(props: NewSessionProps & {
             <RefreshCw size={13} />
           </button>
         </div>
-        {creationPermissions && (
+        {macDesktop && (
+          <label className="composer-desktop-channel new-session-desktop-channel">
+            <input
+              type="checkbox"
+              aria-label="桌面通道"
+              checked={form.desktopChannel}
+              disabled={
+                loading || !online || form.busy || !!form.draft.requestId ||
+                (!macDesktop.available && !form.desktopChannel)
+              }
+              onChange={(event) => form.setDesktopChannel(event.target.checked)}
+            />
+            <span>
+              <strong>桌面通道</strong>
+              <small>{macDesktop.reason || '由 Codex 桌面端新建，沿用桌面端权限。'}</small>
+            </span>
+          </label>
+        )}
+        {creationPermissions && !form.desktopChannel && (
           <label className="prompt-label new-session-permission">
             <span>会话权限</span>
             <select
@@ -96,27 +141,12 @@ export function NewSessionComposer(props: NewSessionProps & {
             activeSessions={props.activeSessions}
           />
         )}
-        <PromptForm
-          storageKey={props.draftKey ?? `codex-monitor.draft.${user.id}.new`}
-          workspaceId={workspaceId}
-          submitOnEnter
-          allowAttachments
-          projectFilesUrl={
-            selected ? workspaceUrl(`/api/control/projects/${selected}/files`, workspaceId) : undefined
-          }
-          allowGoal
+        <PromptFormFields
+          {...formProps}
+          form={form}
           attachmentControls={
             <ModelSettings compact settings={modelSettings} prefix="新会话" onRetry={refresh} />
           }
-          url="/api/sessions"
-          extra={{
-            projectId: selected,
-            ...modelSettings.overrides,
-            ...(creationPermissions && permissionMode ? { permissionMode } : {}),
-          }}
-          enabled={online && !loading && !!selected && !error}
-          label="创建并发送"
-          onAccepted={(receipt) => onCreated(receipt.threadId!)}
         />
       </div>
     </>

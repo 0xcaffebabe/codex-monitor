@@ -186,6 +186,61 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - macOS 默认临时目录下，原生停止用例的 Unix 套接字路径过长，消息图片和项目终端用例的路径因 `/private` 前缀不同发生断言失败。三项均在干净基线 `e7475ec` 复现。
 - 在 macOS 上使用较短的实际临时路径后，Node 24 的 `npm run check` 通过。317 项单元及接口测试和 53 项桌面及移动端 Chromium 测试通过，分别有 4 项和 1 项按现有条件跳过。Windows、Linux 和生产环境未验证。
 
+## 2026-12-06 macOS 桌面通道排查
+
+- 默认后台 Client 上报 `desktopChannel: true`。显式选择桌面通道时，`DesktopBridge` 仅在 Windows 自动发现 tools 端点。本机 Client 没有配置 `MONITOR_CODEX_PIPE`，也没有继承 `CODEX_APP_TOOLS_PIPE_PATH`。隔离发送测试在连接阶段复现「无法连接 Codex 桌面版」。
+- Codex 桌面版 26.1201.41126 在 `/tmp/codex-app-tools-<uid>/` 监听。用 Client 同版本的普通 Node 26.14.0 做零载荷连接探针时，桌面关闭连接，日志记录 `dynamic_app_tools_peer_rejected` 和 `untrusted-process-ancestry`。桌面接入后续见 A44。
+- 用同一桌面版随附、OpenAI 签名的 Node 24.22.3 独立运行零载荷探针，桌面同样关闭连接并记录 `untrusted-process-ancestry`。该 Node 加载本工作区的 `sharp` 时，还因原生库的签名 Team ID 不同被 macOS 拒绝。
+- 核对本机桌面 26.1201.41126 安装包的跨平台分支。桌面 tools 只在 macOS 选用这一进程祖先检查，Monitor 在 Windows 可自动枚举 tools 命名管道。两端的 Monitor 都在原 CLI 退出后向桌面发送同一 UUID；3 项交接定向测试通过。本轮 Windows 对照依据代码与已有行为记录。
+
+### 保留原会话的桌面接入验证
+
+- 本机桌面版使用随附 CLI 0.174.0-alpha.17 的私有 stdio App Server。进程无 TCP 监听或具名 Unix socket，Monitor 使用的默认 owner socket 也不存在。
+- 再次核对现有桌面进程仍走私有 stdio，默认 daemon 控制 socket 缺失。隔离启动同版本桌面时，用 `CODEX_APP_SERVER_WS_URL` 连接共享 App Server。外部客户端完成首轮后保持该 App Server 运行，桌面经唤醒链接对同一 UUID 发出 `thread/queue/list`、`thread/resume` 和 `thread/read`，消费第二轮，同一线程保存两轮历史。直接使用本地 WebSocket，以及 Unix App Server 经本地 WebSocket 转发，两条路径均通过。直接向桌面传 `ws+unix://` 的探针被本机代理接管，未验证该入口直连。
+- 使用隔离 Codex 数据目录、项目和本地模型替身，验证 `codex queue` 可由独立进程按 UUID 入队。运行中由原持有者在下一轮消费，连续观察 7 秒未自动唤醒空闲 stdio 持有者。原持有者执行 `thread/resume` 后开始消费。旧持有者退出后，新进程可恢复同一会话并执行队列消息。另一进程对运行中会话的 `thread/resume` 被 writer 锁拒绝。
+- 独立的 Unix App Server 可同时接受两个客户端请求。`codex queue --remote` 唤醒了同一服务上的空闲会话，第二个客户端成功开启、追加和停止轮次，追加保留当前轮次 ID。
+- 用网页新建所用的 `thread/start` 对隔离 stdio App Server 创建会话。首轮运行时，独立 Unix App Server 恢复同一 UUID 因 writer 锁被拒。首轮完成并退出原进程后，Unix App Server 恢复原 UUID、完成第二轮，读取历史包含两轮。后续轮次由新启动的 App Server 执行。
+- 写入锁复核确认，原 stdio App Server 从 `thread/start` 返回时就独占 `$CODEX_HOME/thread-writer-locks/<UUID>.lock`。持锁时 Unix App Server 的 `thread/read` 成功，`thread/resume` 返回 `-32600`。首轮完成后，仍加载会话的原进程继续持锁。原进程退出后，Unix App Server 恢复并取得写入锁。Monitor 的 3 项交接定向测试通过，覆盖等待进程退出、运行中保护和活动目标保留。
+- 经 Monitor 隔离 HTTP 入口和桌面随附 CLI 验证，网页新建的会话在首轮自然结束或收到网页停止请求后，原写入进程均退出并释放锁。两条路径各运行 3 次，第二个 App Server 均恢复同一 UUID、完成下一轮，并保留原轮次的完成或中断状态。
+- macOS 确认 `codex://` 注册到 `com.openai.codex`。独立 Swift 探针的 `AXIsProcessTrusted()` 为 `false`，读取桌面应用角色返回 `AXError.apiDisabled`。真实桌面窗口打开会话后的队列消费和 Computer Use 工具可用性仍待端到端验证。
+
+### 桌面发送路由的版本对照
+
+- 11 月 15 日的实机报告已经记录 macOS 普通 Node 直连桌面 tools 失败、owner IPC 可用。11 月 16 日的 `b0711c5` 通过 CLI 承载 Monitor 会话，并用 `thread-follower-start-turn` 转交桌面已持有的会话。后续的 `45ab123` 在统一控制器时保留了这条路径。
+- 11 月 17 日的 `9da9bab` 让显式 `channel: "desktop"` 使用桌面 tools 的 `send_message_to_thread`，而旧 owner IPC 继续供默认发送使用。同日 `299743a` 为 Computer Use 快捷操作固定该通道。11 月 23 日的 `3d48fc0` 为检测到桌面持有的会话自动选择该通道。
+- 用模拟 owner 对照 `b0711c5`、`9da9bab` 的父提交、`9da9bab` 和当前版本，四个版本的普通发送均到达 owner。后两版指定 `channel: "desktop"` 时复现 tools 连接错误，owner 未收到调用。当前桌面 26.1201.41126 的默认 owner socket 缺失，具体从哪个桌面版本或配置开始缺失尚未确定。
+- 本机再次调用默认 owner 地址的只读探针，返回 `owner_unavailable`。隔离 Unix socket 上，现有控制器可将消息投递给已匹配的会话 owner。socket 存在但目标会话无 owner 时，协议在投递前返回 `no_owner`。5 项现有交接测试通过。owner 路由只能服务已由桌面加载的会话，真实桌面的同轮追加与 Computer Use 待验证。
+
+### 当前安装包的 owner socket
+
+- 检查桌面版 26.1201.41126（build 33981）的 `app.asar` 和 `webview.asar`。旧 socket 的路径函数仍在，查到的调用来自内置 Node 的路径权限检查。两个归档中均未找到 `thread-owner-discovery` 或 `thread-follower-start-turn` 的实现标记，桌面启动日志也没有旧 owner 路由器的绑定记录或报错。
+- 桌面内置 App Server 仍使用默认 `~/.codex`，通过私有 stdio 与桌面通信。核对桌面进程及助手的 Unix 监听，旧路径和备用 `codex-ipc` 目录均无端点。实机记录确认 26.1111.21308 有旧 owner IPC，26.1201.41126 当前启动时未创建该监听。版本分界尚未确定。
+
+### 网页 CLI 的 Browser Use
+
+- 桌面与 Monitor 使用同一份包内 Codex CLI。本机的 Browser、Chrome 和 Computer Use 插件已启用。Monitor 下的 `cua_repl` 进程也声明了 `browser,computer` 两个操作范围。
+- 桌面启动的 App Server 和 `node_repl` 带有 `BROWSER_USE_ACCESS_*` 浏览器访问上下文，桌面 App Server 的访问地址对应活跃 socket。Monitor 启动的 App Server 和工具进程均缺少这组参数。Monitor 工具进程仍指向已安装的 `SkyComputerUseService`，该服务在本机运行，提供操作应用的能力。
+- 隔离 CLI 替身确认，Monitor 的 `NativeRpc` 会传递 Client 已继承的进程环境。macOS 启动器从 `.env` 仅加载 `MONITOR_*` 和 `CODEX_HOME`。桌面打包代码维护浏览器执行器与会话的映射，本机 CLI 生成的 App Server 实验性协议类型中未找到相应的注册入口。
+- 经隔离 HTTP 新建入口调用包内 CLI 和内置 `cua_repl.js`，网页会话能把三项合成变量传到 App Server 和工具进程。安装包的 `cua_repl` 已在 `env_vars` 中允许这三项。省略变量时浏览器初始化返回 `The browser access host is unavailable`，传入合成值时返回 `Failed to read asymmetric key`。测试使用隔离数据目录和本地模型替身，有效桌面授权与页面操作仍待验证。
+- 对照 GitHub 的 CLI `0.174.0-alpha.17` 源码和本机包内 `@oai/browser-desktop`，确认公开 CLI 按 `env_vars` 转发。包内浏览器模块在连接 socket 前对 `BROWSER_USE_ACCESS_VERIFYING_IDENTITY` 做 Base64 解码，再按 DER/SPKI 导入公钥。用包内 Node `24.22.3` 解析原测试占位值复现同一错误。[Codex 环境转发源码](https://github.com/openai/codex/blob/097a2c3a077df104c771fd85e4707ed8030b0579/codex-rs/rmcp-client/src/utils.rs#L15-L25) [Node 公钥解析源码](https://github.com/nodejs/node/blob/v24.22.3/src/crypto/crypto_keys.cc#L925-L950)
+- 本机桌面 26.1201.41126 的 `app.asar` 启动代码在创建本地授权服务时调用 `generateKeyPairSync("ed25519")`。服务持有私钥并签名授权响应，将公钥导出为 Base64 编码的 DER/SPKI。桌面把该公钥设置到 `BROWSER_USE_ACCESS_VERIFYING_IDENTITY`，随其管理的 App Server 传给 `cua_repl`。授权服务重新创建时生成新的密钥对。
+- 用包内 Node 在内存中生成两对 Ed25519 密钥。两把公钥均能按 DER/SPKI 导入，同一签名仅能用配对公钥验证。包内浏览器模块会拒绝验签失败的授权响应。这次对照在本地验证公钥导入与验签，未连接桌面授权服务。
+- 本机桌面 26.1201.41126 支持 `codex://threads/wake/<UUID>`。在隔离 Monitor HTTP 入口新建会话，首轮结束后关闭原运行时并用 `codex queue` 入队。隔离桌面收到了唤醒链接，用同一 UUID 执行并完成第二轮。单用普通会话链接的对照在 22 秒内未消费队列。加载随附的 `cua_repl` 后，隔离桌面收到浏览器请求，返回 `Local browser access is unavailable for this chat`。
+- 用户授权使用现有桌面实例后，新建专用测试会话复测。直接唤醒、先在桌面打开再入队、从桌面输入框提交，三种入口都在同一 UUID 完成了轮次。三个轮次均调用了 `cua_repl`，返回 `Local browser access is unavailable for this chat`。测试页面无请求或点击。现有 CLI 使用自定义模型 provider，`codex login status` 返回 `Not logged in`。
+- 从桌面原生对照会话调用 `send_message_to_thread`，回执匹配网页创建的测试 UUID，该 UUID 也开始并完成了新一轮。该轮直接报告浏览器不可用，日志没有 Browser 工具调用。这次补测确认原生工具能把消息交给原 UUID。
+- 桌面原生新建的对照会话用 `node_repl` 加载随附 Browser 插件，取得内置 IAB 的结构化接口，完成页面读取与按钮点击。网页请求经现有桌面会话的 `create_thread` 创建子会话时，直接在后台调用 IAB 返回 `Browser is not available: iab`。通过普通会话链接在桌面打开后，入队的 Browser Use 任务读取并点击成功。
+- 隔离的 Monitor `POST /api/sessions` 原型完成端到端验证。已认证的请求通过 `codex queue` 和桌面唤醒链接，把创建任务交给有桌面应用工具的会话。原型核对 `create_thread` 返回的本地 UUID，等待新会话首轮结束，再在桌面打开它并入队浏览器任务。HTTP 200 的 UUID 与桌面创建回执一致。新会话用随附 Browser 插件读取标题，工具快照记录 `Waiting` 到 `Clicked`，测试服务收到一次页面读取和一次按钮点击。当前生产入口尚未接入该原型。
+- 共用 App Server 的 Browser CUA 对照使用同版本隔离桌面、原 Monitor HTTP 入口和本地模型替身。桌面先接入共享 Unix App Server，网页新建返回 HTTP 200，`cua_repl` 打开 IAB 时返回 `The browser access host is unavailable`。桌面经唤醒链接恢复同一 UUID 后再次调用，仍返回同样错误。另一次先在桌面打开该 UUID，再从网页发送，HTTP 200 且 `cua_repl` 可调用，结果仍为宿主不可用。共享 App Server 始终运行，对应桌面请求没有下发会话浏览器上下文，测试服务未收到页面请求或点击。
+- 包内桌面在配置 Browser MCP 时使用本地账号身份并登记会话与执行器的关系，把授权上下文放进该会话的 MCP 环境。再次核对 CLI 0.174.0-alpha.17 生成的 194 个客户端方法，`thread/start` 和 `thread/resume` 支持通用配置覆盖，公开协议未发现为现有 UUID 注册桌面 Browser Use 的入口。
+- App Server 的 `thread/fork` 可复制已有历史至新的 UUID，`lastTurnId` 可指定复制到哪一轮。桌面分支的 Browser Use 授权待验证。[App Server API](https://learn.chatgpt.com/docs/app-server#api-overview)
+
+## G42 macOS 新建会话使用桌面通道
+
+- 新建表单按目标 macOS 工作空间公布的能力展示「桌面通道」，默认为未勾选。配置专用桌面会话后可由桌面创建并打开新 UUID，再发送用户消息。网页继续查询原请求 ID 的创建回执。
+- 在本机桌面 26.1201.41126 使用专用隔离项目和新实现实测。HTTP 202 回执最终变为成功，新 UUID 用桌面 Browser Use 读取测试页并成功点击。重启隔离 Monitor 后向同一 UUID 发送后续消息，实际执行成功。
+- 实机覆盖 macOS。非 macOS 路径和工作空间切换由隔离回归覆盖。启用配置见 [macOS Client](../macos-client.md#桌面新建会话)，边界见 [ADR-022](decisions.md#adr-022-macos-桌面端负责创建可使用-browser-use-的新会话)。
+- macOS `npm run check` 通过。319 项单元/API 测试通过，4 项跳过。54 项 Chromium 测试通过，1 项跳过。首次浏览器运行缺少本机 Chromium 缓存，在隔离目录安装所需版本后通过。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

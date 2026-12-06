@@ -42,6 +42,7 @@ flowchart TD
 | 本机能力装配 | `workspace-runtime.ts` | 创建依赖并负责 close；不把业务继续堆进入口 |
 | 控制请求/幂等/队列 | `control.ts`、`message-queue.ts` | 用户请求的持久回执与队列语义不同于原生执行会话；与 native-control 分别持有 keyed executor |
 | 原生运行时与桌面所有权 | `native-control.ts`、`native.ts`、`desktop.ts` | 一个会话不得出现第二 writer；不确定发送不能自动重放 |
+| macOS 桌面创建 | `macos-desktop-sessions.ts`、`control.ts` | 目标 Client 公布新建能力。专用桌面会话执行创建，Client 核对实际回执和目录后投递用户消息，仍沿用控制请求 ID 和工作空间范围 |
 | 会话残留进程 | `http/session-process-routes.ts`、`windows-session-processes.ts` | 所属 Client 发现进程后按会话状态生成分组，复核管理员设备和全部选中会话后按 Windows 账户、会话标识及进程创建时间终止已预览的进程 |
 | 会话事实 | `source.ts` + 专用 readers | Codex 原始库只读；SQLite 与 rollout 是不同版本和故障回退来源 |
 | 上传与文件读取 | uploads、project-files、file-preview、media | 上传绑定/范围/路径校验不同，不合并成万能文件服务 |

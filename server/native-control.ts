@@ -16,6 +16,7 @@ import type { SessionMessageSettings, SessionCreationSettings, SessionReconnect 
 import { sessionPermissionModes, type SessionPermissionMode } from '../src/approval-types.js';
 import { NativeApprovals } from './native-approvals.js';
 import { generateSessionTitle } from './session-title.js';
+import { MacDesktopSessions } from './macos-desktop-sessions.js';
 
 type Activity = { turnId: string; running: boolean; compacting: boolean };
 type Options = {
@@ -25,6 +26,7 @@ type Options = {
   onReconnect?: (threadId: string, reconnect: SessionReconnect | null) => void;
   projectPath?: string;
   permissionDb?: DatabaseSync;
+  macDesktopEnvironment?: NodeJS.ProcessEnv;
 };
 type ExplicitPermissionMode = Exclude<SessionPermissionMode, 'inherit'>;
 type NativeControl = Pick<NativeRpc, 'request' | 'models' | 'get' | 'set' | 'clear' | 'close'> & {
@@ -67,6 +69,7 @@ export class NativeDesktopControl implements DesktopControl {
   private fileChanges = new Map<string, unknown>();
   private native: NativeControl;
   private desktop: Pick<DesktopControl, 'projects' | 'state' | 'send' | 'create' | 'markRead' | 'close'>;
+  private readonly macDesktop?: MacDesktopSessions;
   private runtimes = new Map<string, NativeControl>();
   private pendingRuntimes = new Set<NativeControl>();
   private turns = new Map<string, { turnId: string; running: boolean; compacting: boolean }>();
@@ -90,9 +93,17 @@ export class NativeDesktopControl implements DesktopControl {
       thread_id TEXT PRIMARY KEY, mode TEXT NOT NULL
     )`);
     this.native = dependencies.native ?? new NativeRpc(options.codexHome);
+    if (options.macDesktopEnvironment)
+      this.macDesktop = new MacDesktopSessions(
+        options.codexHome, options.macDesktopEnvironment, this.native, options.permissionDb,
+      );
     this.desktop =
       dependencies.desktop ??
       new DesktopBridge({ codexHome: options.codexHome, activity: options.activity });
+  }
+
+  get desktopCreation() {
+    return this.macDesktop?.creation;
   }
 
   private savedPermission(threadId: string) {
@@ -347,6 +358,15 @@ export class NativeDesktopControl implements DesktopControl {
     threadId: string,
     options?: { inspectOwner?: boolean },
   ): ReturnType<DesktopControl['state']> {
+    if (this.macDesktop?.owns(threadId)) {
+      const activity = this.options.activity(threadId);
+      return {
+        status: activity?.running ? 'active' : 'idle',
+        owner: 'desktop',
+        turnId: activity?.turnId,
+        compacting: activity?.compacting,
+      };
+    }
     const runtime = this.runtimes.get(threadId);
     if (!runtime && options?.inspectOwner) {
       // Desktop tools can see a loaded thread even when follower IPC is unavailable.
@@ -469,6 +489,16 @@ export class NativeDesktopControl implements DesktopControl {
     settings: SessionMessageSettings,
   ) {
     const permissionMode = settings.permissionMode === 'inherit' ? undefined : settings.permissionMode;
+    if (this.macDesktop?.owns(threadId)) {
+      if (permissionMode || settings.model)
+        throw new ControlError('此会话沿用 Codex 桌面端的模型和权限设置。', false, 400);
+      if (this.options.activity(threadId)?.running)
+        throw new ControlError(
+          '桌面通道消息已排队，等待当前轮次结束后发送。',
+          false, 409, 'desktop_busy',
+        );
+      return this.macDesktop.send(threadId, prompt);
+    }
     if (permissionMode && settings.channel === 'desktop')
       throw new ControlError('桌面通道沿用 Codex 桌面端的权限设置。', false, 400);
     if (settings.channel === 'desktop')
@@ -586,6 +616,7 @@ export class NativeDesktopControl implements DesktopControl {
     projectId: string,
     prompt: string,
     settings: SessionCreationSettings = {},
+    authorize?: () => Promise<void>,
   ) {
     if (settings.channel === 'desktop') {
       if (this.closed) throw new ControlError('客户端正在停止，会话未创建。', false, 503);
@@ -593,6 +624,8 @@ export class NativeDesktopControl implements DesktopControl {
         throw new ControlError('桌面通道沿用 Codex 桌面端的权限设置。', false, 400);
       const project = (await this.projects(context)).find((project) => project.id === projectId);
       if (!project) throw new ControlError('项目不可用，请刷新项目列表。', false, 400);
+      if (this.macDesktop)
+        return this.macDesktop.create(project, prompt, settings, authorize, (id) => this.options.onCreated?.(id));
       // Desktop logical project IDs differ from the app-server catalog IDs.
       const matches = (await this.desktop.projects(context)).filter(
         (candidate) => projectPathKey(candidate.path) === projectPathKey(project.path),
@@ -757,6 +790,7 @@ export class NativeDesktopControl implements DesktopControl {
 
   close() {
     this.closed = true;
+    this.macDesktop?.close();
     for (const job of this.titleJobs.values()) job.abort();
     this.titleJobs.clear();
     this.approvals.close();

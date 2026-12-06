@@ -5,11 +5,13 @@ import type { DesktopControl } from '../server/desktop.js';
 import { ControlError } from '../server/control-error.js';
 import type { CodexModel, SessionCreationSettings, SessionMessageSettings } from '../src/types.js';
 import type { SessionPermissionMode } from '../src/approval-types.js';
+import type { DesktopCreation } from '../src/control-types.js';
 import type { fixture } from './fixture.js';
 
 export const projectId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 export class FixtureDesktop implements DesktopControl {
   readonly desktopChannel = true;
+  desktopCreation?: DesktopCreation;
   readonly messagePermissions = true;
   sends = 0;
   readThreads: string[] = [];
@@ -147,7 +149,7 @@ export class FixtureDesktop implements DesktopControl {
         now,
         0,
         0,
-        'cli',
+        settings.channel === 'desktop' ? 'vscode' : 'cli',
         settings.model ?? 'fixture-model',
         prompt,
         prompt,

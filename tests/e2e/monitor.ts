@@ -13,6 +13,7 @@ import { createMonitorServer } from '../../server/server-app.js';
 import { ApprovalFixtureDesktop } from '../approval-fixture.js';
 import { fixture, ids } from '../fixture.js';
 import { MonitorPage } from './pages/monitor.js';
+import type { DesktopCreation } from '../../src/control-types.js';
 
 export const localTitle = '开发 codex-monitor 实时监控';
 
@@ -55,7 +56,10 @@ async function startMonitor(defer: Cleanup) {
   const setupKey = monitor.auth.setupKey!;
   const credentials = { username: 'owner', password: randomUUID() };
 
-  async function addWorkspace(name: string, title: string, id?: string, projectPath?: string) {
+  async function addWorkspace(
+    name: string, title: string, id?: string, projectPath?: string,
+    desktop?: { platform: NodeJS.Platform; creation: DesktopCreation },
+  ) {
     const registration = monitor.gateway.store.create(name, id);
     const workspaceId = registration.workspace.id;
     const data = fixture(path.join(root, workspaceId));
@@ -69,6 +73,7 @@ async function startMonitor(defer: Cleanup) {
 
     async function start() {
       control = new ApprovalFixtureDesktop(data, 0, project);
+      control.desktopCreation = desktop?.creation;
       active = await MonitorClient.start({
         config: { ...data.config, desktopAutoStart: false },
         serverUrl: url,
@@ -77,6 +82,7 @@ async function startMonitor(defer: Cleanup) {
         services: { control },
       });
       await expect.poll(() => active?.connected).toBe(true);
+      if (desktop) monitor.gateway.store.recordConnection(workspaceId, 'fixture', desktop.platform, null);
     }
 
     async function stop() {
