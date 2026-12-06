@@ -13,7 +13,7 @@ export type PromptFormProps = {
   storageKey: string;
   workspaceId?: string;
   url: string;
-  extra?: object | ((submission: Draft) => object);
+  extra?: object;
   label: string;
   enabled: boolean;
   onAccepted: (receipt: Receipt, message?: string) => void;
@@ -33,7 +33,6 @@ export type PromptFormProps = {
   allowGoal?: boolean;
   /** Omit to remove the option; false retains saved selections for unavailable clients. */
   allowDesktopChannel?: boolean;
-  desktopChannelInSettings?: boolean;
   desktopOwned?: boolean;
   allowPermissionChanges?: boolean;
   currentPermissionMode?: Exclude<SessionPermissionMode, 'inherit'>;
@@ -130,9 +129,6 @@ export function usePromptForm({
   function setPermissionMode(mode: SessionPermissionMode) {
     setFullAccessConfirmed(false);
     setDraft((previous) => ({ ...previous, permissionMode: mode === 'inherit' ? undefined : mode }));
-  }
-  function setDesktopChannel(checked: boolean) {
-    setDraft((previous) => ({ ...previous, desktopChannel: checked }));
   }
   const attachmentPicker = useAttachmentPicker({
     workspaceId,
@@ -273,7 +269,7 @@ export function usePromptForm({
     try {
       accept(
         await post<Receipt>(scopeUrl(url), {
-          ...(typeof extra === 'function' ? extra(submission) : extra),
+          ...extra,
           prompt: payload.prompt,
           requestId: payload.requestId,
           ...(payload.asGoal ? { asGoal: true } : {}),
@@ -389,7 +385,6 @@ export function usePromptForm({
     draft,
     setDraft,
     desktopChannel,
-    setDesktopChannel,
     autoDesktopChannel,
     busy,
     error,

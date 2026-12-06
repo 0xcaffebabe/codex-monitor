@@ -217,9 +217,9 @@ export function installControl(
   }
   async function createSession(
     caller: string, projectId: string, objective: string, options: SessionCreationSettings,
-    requestId: string, goalObjective?: string, projectName?: string, reauthorize?: () => Promise<void>,
+    requestId: string, goalObjective?: string, projectName?: string,
   ) {
-    const result = await bridge.create(caller, projectId, objective, options, reauthorize);
+    const result = await bridge.create(caller, projectId, objective, options);
     if (!validId(result.threadId))
       throw new ControlError('新会话回执无效，请检查桌面应用，勿重复创建。', true, 502);
     if (closed) throw new ControlError('服务正在停止，请稍后查询原请求结果。', true, 503);
@@ -319,7 +319,6 @@ export function installControl(
         projects: await bridge.projects(await context()),
         creationPermissions: !!bridge.creationPermissions,
         desktopChannel: !!bridge.desktopChannel,
-        desktopCreation: bridge.desktopCreation,
       });
     } catch (error) {
       res.json({
@@ -670,7 +669,6 @@ export function installControl(
     } & SessionCreationSettings,
     target: string,
     operation: () => Promise<unknown>,
-    desktopCreation = false,
   ) {
     const user = req.identity!.user;
     const fingerprint = createHash('sha256')
@@ -683,7 +681,6 @@ export function installControl(
           ...(input.turnId ? [{ turnId: input.turnId }] : []),
           ...(input.asGoal ? [{ asGoal: true }] : []),
           ...(input.permissionMode ? [{ permissionMode: input.permissionMode }] : []),
-          ...(desktopCreation ? [{ channel: input.channel }] : []),
         ]),
       )
       .digest('hex');
@@ -691,7 +688,7 @@ export function installControl(
     if (row) {
       if (row.user_id !== user.id || row.fingerprint !== fingerprint)
         return res.status(409).json({ error: '请求 ID 已被使用，请刷新后重试。' });
-      if (!desktopCreation) await active.get(input.requestId);
+      await active.get(input.requestId);
       if (closed)
         return res.status(503).json({
           state: 'unknown',
@@ -714,15 +711,12 @@ export function installControl(
         )
         .json({ ...result, state: row.state, requestId: input.requestId });
     }
-    const pending = desktopCreation
-      ? { mode: 'create', message: '正在等待 Codex 桌面端创建会话。' }
-      : null;
     db.prepare('INSERT INTO control_requests VALUES(?,?,?,?,?,?)').run(
       input.requestId,
       user.id,
       fingerprint,
       'pending',
-      pending && JSON.stringify(pending),
+      null,
       Date.now(),
     );
     // Stopping must remain available while a message is awaiting its receipt.
@@ -731,10 +725,7 @@ export function installControl(
       : target.startsWith('command:')
         ? target.split(':')[1]
         : target;
-    const respond = (status: number, result: object) => {
-      if (!desktopCreation) res.status(status).json({ requestId: input.requestId, ...result });
-    };
-    const job = inLane(desktopCreation ? 'macos-desktop-creation' : laneKey, async () => {
+    const job = inLane(laneKey, async () => {
       try {
         await authorize(req);
         const result = await operation();
@@ -754,13 +745,16 @@ export function installControl(
           user.username,
           req.ip ?? '',
         );
-        respond(200, { state: 'succeeded', ...(result as object) });
+        res
+          .status(200)
+          .json({ state: 'succeeded', requestId: input.requestId, ...(result as object) });
       } catch (error) {
         // The persisted pending receipt becomes unknown on the next startup.
         // Never touch a database that the application has already closed.
         if (closed) {
-          respond(503, {
+          res.status(503).json({
             state: 'unknown',
+            requestId: input.requestId,
             error: '服务正在停止，请稍后查询原请求结果。',
           });
           return;
@@ -776,17 +770,15 @@ export function installControl(
           JSON.stringify(result),
           input.requestId,
         );
-        respond(failure.status, { state, ...result });
+        res.status(failure.status).json({ state, requestId: input.requestId, ...result });
       }
     });
     active.set(input.requestId, job);
-    const completion = job.finally(() => active.delete(input.requestId));
-    if (desktopCreation) {
-      void completion.catch(() => {});
-      res.status(202).json({ state: 'pending', requestId: input.requestId, ...pending });
-      return;
+    try {
+      await job;
+    } finally {
+      active.delete(input.requestId);
     }
-    await completion;
   }
   app.post('/api/sessions/:id/messages', admin, async (req, res) => {
     const parsed = schema
@@ -894,9 +886,6 @@ export function installControl(
       return res
         .status(409)
         .json({ state: 'failed', error: '此客户端暂不支持桌面通道，请更新客户端后重试。' });
-    const desktopCreation = input.channel === 'desktop' ? bridge.desktopCreation : undefined;
-    if (desktopCreation && !desktopCreation.available)
-      return res.status(409).json({ state: 'failed', error: desktopCreation.reason });
     if (input.channel === 'desktop' && input.permissionMode && input.permissionMode !== 'inherit')
       return res.status(400).json({ error: '桌面通道沿用 Codex 桌面端的权限设置。' });
     if (input.permissionMode && !bridge.creationPermissions && input.channel !== 'desktop')
@@ -904,7 +893,7 @@ export function installControl(
         .status(409)
         .json({ error: '此 client 暂不支持会话权限设置，请更新 client 或沿用本机配置。' });
     await mutate(req, res, input, 'project:' + input.projectId, async () => {
-      const caller = await context(undefined, input.channel === 'desktop' && !desktopCreation);
+      const caller = await context(undefined, input.channel === 'desktop');
       const projects = await bridge.projects(caller);
       if (!projects.some((p) => p.id === parsed.data.projectId))
         throw new ControlError('项目不可用，请刷新项目列表。', false, 400);
@@ -924,11 +913,9 @@ export function installControl(
         },
         input.requestId,
         asGoal ? objective : undefined,
-        undefined,
-        desktopCreation ? () => authorize(req) : undefined,
       );
       return asGoal ? saveCreationGoal(bridge, receipt, () => authorize(req)) : receipt;
-    }, !!desktopCreation);
+    });
   });
   const close = () => {
     closed = true;

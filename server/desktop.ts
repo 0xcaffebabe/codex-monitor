@@ -11,7 +11,7 @@ import type {
   SessionStatus,
 } from '../src/types.js';
 import type { ApprovalControl, SessionPermissionMode } from '../src/approval-types.js';
-import type { DesktopCreation, Project, SessionGoal } from '../src/control-types.js';
+import type { Project, SessionGoal } from '../src/control-types.js';
 export { ControlError } from './control-error.js';
 type DesktopThreadState = {
   status: string;
@@ -32,7 +32,6 @@ export interface DesktopControl {
   creationPermissions?: boolean;
   messagePermissions?: boolean;
   desktopChannel?: boolean;
-  desktopCreation?: DesktopCreation;
   projects(context: string): Promise<Project[]>;
   models(): Promise<CodexModel[]>;
   markRead?(threadId: string): Promise<void>;
@@ -52,7 +51,6 @@ export interface DesktopControl {
     projectId: string,
     prompt: string,
     settings?: SessionCreationSettings,
-    authorize?: () => Promise<void>,
   ): Promise<{ threadId: string }>;
   goal(
     threadId: string,

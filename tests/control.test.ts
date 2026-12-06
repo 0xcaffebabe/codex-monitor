@@ -9,7 +9,6 @@ import { DesktopBridge, ControlError, type DesktopControl } from '../server/desk
 import { fixture, ids } from './fixture.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import { normalizeItem } from '../server/normalize.js';
-import { setTimeout as sleep } from 'node:timers/promises';
 
 test('desktop follow-up prompts render as conversation input without exposing their transport envelope', () => {
   for (const name of ['create_thread', 'send_message_to_thread']) {
@@ -24,61 +23,6 @@ test('desktop follow-up prompts render as conversation input without exposing th
     assert.equal(event?.text, 'Keep <markup> & 中文\nsecond line');
     assert.equal(event?.turnId, 'turn');
     assert.equal(normalizeItem({ ...item, namespace: 'other' }, 'other', 123)?.kind, 'tool');
-  }
-});
-
-test('macOS desktop creation exposes a pending receipt and dispatches a request ID once', async (t) => {
-  const f = fixture();
-  const control = new FixtureDesktop(f);
-  control.desktopCreation = { available: true };
-  let entered!: () => void;
-  let release!: () => void;
-  const queued = new Promise<void>((resolve) => { entered = resolve; });
-  const hold = new Promise<void>((resolve) => { release = resolve; });
-  const create = control.create.bind(control);
-  const operation = t.mock.method(control, 'create', async (
-    ...args: [...Parameters<FixtureDesktop['create']>, (() => Promise<void>)?]
-  ) => {
-    entered();
-    await hold;
-    await args[4]?.();
-    return create(args[0], args[1], args[2], args[3]);
-  });
-  const app = createApp(f.config, { control });
-  const server = app.app.listen(0, '127.0.0.1');
-  await once(server, 'listening');
-  try {
-    const owner = await app.auth.setup('owner', 'a-long-password');
-    const token = app.auth.issue(owner, 'test').token;
-    const base = 'http://127.0.0.1:' + (server.address() as net.AddressInfo).port;
-    const headers = { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' };
-    const input = { requestId: randomUUID(), projectId, prompt: 'desktop prompt', channel: 'desktop' };
-    const submit = (body: object) => fetch(base + '/api/sessions', {
-      method: 'POST', body: JSON.stringify(body), headers,
-    });
-    const receipt = async () => (await fetch(base + '/api/control/requests/' + input.requestId, { headers })).json();
-    assert.equal((await submit(input)).status, 202);
-    await queued;
-    assert.equal((await receipt()).state, 'pending');
-    assert.equal((await submit(input)).status, 202);
-    assert.equal((await submit({ ...input, channel: undefined })).status, 409);
-    release();
-    let result = await receipt();
-    for (let attempt = 0; result.state === 'pending' && attempt < 100; attempt++) {
-      await sleep(25);
-      result = await receipt();
-    }
-    assert.equal(result.state, 'succeeded');
-    assert.equal(result.mode, 'create');
-    assert.equal((await (await submit(input)).json()).threadId, result.threadId);
-    assert.equal(operation.mock.callCount(), 1);
-    assert.deepEqual(control.lastCreation, { channel: 'desktop' });
-  } finally {
-    release();
-    await app.close();
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    f.close();
   }
 });
 
