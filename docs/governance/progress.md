@@ -241,6 +241,15 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 实机覆盖 macOS。非 macOS 路径和工作空间切换由隔离回归覆盖。启用配置见 [macOS Client](../macos-client.md#桌面新建会话)，边界见 [ADR-022](decisions.md#adr-022-macos-桌面端负责创建可使用-browser-use-的新会话)。
 - macOS `npm run check` 通过。319 项单元/API 测试通过，4 项跳过。54 项 Chromium 测试通过，1 项跳过。首次浏览器运行缺少本机 Chromium 缓存，在隔离目录安装所需版本后通过。
 
+## G43 首次使用 macOS 桌面通道时自动创建接收会话
+
+- 在自动准备接收会话的实现前，先用已有的 CLI 专用测试会话验证交接。桌面接管后成功调用 `create_thread`，生成的新 UUID 执行 Browser Use，完成了读页和点击。
+- macOS Client 在首次桌面新建时准备接收会话，完成初始化轮次后关闭写入进程，再由桌面打开并恢复。Client 按 Codex home 保存接收 UUID，使用同一接收会话处理后续的创建请求。
+- 网页勾选并提交时自动运行。已有的显式接收会话配置作为可选覆盖，平台判断和创建回执沿用 G42。
+- 冷启动实机测试确认桌面 `create_thread` 需要审批。启用 Codex 内置 Auto Review 后，无接收 UUID 配置也能得到真实桌面新会话回执。桌面新会话继承审批审查人设置。第一次浏览器探针调用 Browser Use 后，Auto Review 拒绝了访问回环地址的网络请求。
+- 本机桌面 26.1201.41126 使用空 Client 数据目录完成自动创建。重启隔离 Client 后可以继续向原桌面 UUID 发信，并复用同一接收 UUID 创建另一条桌面会话。公开 IANA 和 example.com 页面测试也触发了源站级授权，Auto Review 判断整站访问超出测试授权范围，拒绝了访问。
+- macOS `npm run check` 通过。319 项单元/API 测试和 54 项 Chromium 测试通过，分别有 4 项和 1 项按现有条件跳过。Windows 和 Linux 未实机验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

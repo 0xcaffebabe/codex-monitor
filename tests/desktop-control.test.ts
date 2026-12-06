@@ -19,7 +19,7 @@ for (const platform of ['win32', 'darwin'] as const) {
       assert.ok(control instanceof NativeDesktopControl);
       assert.equal(control.contextRequired, false);
       assert.equal(control.creationPermissions, true);
-      assert.equal(control.desktopCreation?.available, platform === 'darwin' ? false : undefined);
+      assert.equal(control.desktopCreation?.available, platform === 'darwin' ? true : undefined);
       assert.deepEqual(control.approvals?.list('thread'), []);
       assert.deepEqual(await control.projects(''), [
         { id: 'project', name: '项目', path: '/project' },
@@ -54,11 +54,11 @@ test('other platforms keep their existing desktop bridge', () => {
   }
 });
 
-test('a desktop receiver enables the new creation capability on macOS only', () => {
+test('desktop creation is available without a configured receiver on macOS only', () => {
   for (const platform of ['darwin', 'win32', 'linux'] as const) {
     const control = createDesktopControl(options, {
       platform,
-      env: { MONITOR_CODEX_DESKTOP_RELAY_THREAD_ID: '12345678-abcd-4321-abcd-123456789012' },
+      env: {},
     });
     try {
       assert.equal(control.desktopCreation?.available, platform === 'darwin' ? true : undefined);

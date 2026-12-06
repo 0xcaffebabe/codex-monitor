@@ -9,13 +9,14 @@ import type { DesktopCreation, Project } from '../src/control-types.js';
 import type { SessionModelSettings } from '../src/types.js';
 import { ControlError } from './control-error.js';
 import { macBundledCli, macDesktopBundle } from './macos-paths.js';
-import type { NativeRpc } from './native.js';
+import { NativeRpc } from './native.js';
 import { isPathWithin } from './path-boundary.js';
 import { validId } from './source/session.js';
 
 const execute = promisify(execFile);
 const maxReceiptBytes = 2 * 1024 * 1024;
 const configuredThread = 'MONITOR_CODEX_DESKTOP_RELAY_THREAD_ID';
+const relayName = 'Codex Monitor 桌面通道';
 
 type RolloutRecord = {
   type?: string;
@@ -95,11 +96,12 @@ function relayPrompt(project: Project, bootstrap: string, settings: SessionModel
   ].join('\n');
 }
 
-/** Sends creation requests to an explicitly designated native desktop conversation. */
+/** Sends creation requests to the local desktop through a dedicated conversation. */
 export class MacDesktopSessions {
   private readonly stop = new AbortController();
-  private readonly relayId: string | undefined;
-  readonly creation: DesktopCreation;
+  private readonly configuredRelayId: string | undefined;
+  private relayId: string | undefined;
+  readonly creation: DesktopCreation = { available: true };
 
   constructor(
     private readonly codexHome: string,
@@ -107,11 +109,11 @@ export class MacDesktopSessions {
     private readonly native: Pick<NativeRpc, 'request'>,
     private readonly db?: DatabaseSync,
   ) {
-    this.relayId = environment[configuredThread]?.trim().toLowerCase();
-    this.creation = this.relayId && validId(this.relayId)
-      ? { available: true }
-      : { available: false, reason: '请在此 Mac 的 Monitor Client 配置桌面接收会话。' };
-    this.db?.exec('CREATE TABLE IF NOT EXISTS monitor_macos_desktop_sessions (thread_id TEXT PRIMARY KEY)');
+    this.configuredRelayId = environment[configuredThread]?.trim().toLowerCase();
+    this.db?.exec(`
+      CREATE TABLE IF NOT EXISTS monitor_macos_desktop_sessions (thread_id TEXT PRIMARY KEY);
+      CREATE TABLE IF NOT EXISTS monitor_macos_desktop_relay (codex_home TEXT PRIMARY KEY, thread_id TEXT NOT NULL);
+    `);
   }
 
   owns(threadId: string) {
@@ -133,6 +135,78 @@ export class MacDesktopSessions {
     const root = await realpath(path.join(this.codexHome, 'sessions'));
     const resolved = await realpath(file);
     if (isPathWithin(root, resolved) && (await stat(resolved)).isFile()) return resolved;
+  }
+
+  private async relayFile(id: string | undefined, desktopOnly = false) {
+    if (!id || !validId(id)) return undefined;
+    const file = await this.rollout(id).catch(() => undefined);
+    if (!file) return undefined;
+    const record = await readReceiptHeader(file).catch(() => undefined);
+    if (record?.type !== 'session_meta' || record.payload?.id !== id) return undefined;
+    if (desktopOnly && record.payload.originator !== 'Codex Desktop') return undefined;
+    return { id, file };
+  }
+
+  private async prepareRelay(project: Project, signal: AbortSignal) {
+    const configured = await this.relayFile(this.configuredRelayId, true);
+    signal.throwIfAborted();
+    if (configured) return { ...configured, managed: false };
+    const saved = this.db
+      ?.prepare('SELECT thread_id FROM monitor_macos_desktop_relay WHERE codex_home=?')
+      .get(this.codexHome)?.thread_id;
+    const managed = await this.relayFile(typeof saved === 'string' ? saved : this.relayId);
+    signal.throwIfAborted();
+    if (managed) return { ...managed, managed: true };
+
+    let id: string;
+    let finish!: (completed: boolean) => void;
+    const initialized = new Promise<boolean>((resolve) => { finish = resolve; });
+    const writer = new NativeRpc(this.codexHome, undefined, {
+      notification(method, params) {
+        if (method === 'turn/completed' && params.threadId === id)
+          finish(params.turn?.status === 'completed');
+      },
+      disconnected: () => finish(false),
+    });
+    const seedSignal = AbortSignal.any([signal, AbortSignal.timeout(60_000)]);
+    const abort = () => writer.close();
+    seedSignal.addEventListener('abort', abort, { once: true });
+    try {
+      const { thread } = await writer.request('thread/start', {
+        cwd: project.path,
+        projectId: project.id,
+        // Keep the configured sandbox. Desktop creation inherits the receiver's settings.
+        approvalPolicy: 'on-request',
+        approvalsReviewer: 'auto_review',
+      });
+      if (typeof thread?.id !== 'string' || !validId(thread.id))
+        throw new Error('Missing receiver thread ID');
+      id = thread.id;
+      await writer.request('turn/start', {
+        threadId: id,
+        input: [{
+          type: 'text',
+          text: '这是 Codex Monitor 的桌面接收会话初始化。请仅回复 READY，不使用工具。',
+          text_elements: [],
+        }],
+      });
+      if (!(await initialized)) throw new Error('Receiver initialization did not finish');
+      await writer.request('thread/name/set', { threadId: id, name: relayName });
+    } catch {
+      throw new ControlError('无法初始化桌面接收会话，请检查本机 Codex CLI。', false, 503);
+    } finally {
+      seedSignal.removeEventListener('abort', abort);
+      // Release the writer before the Desktop app resumes the receiver.
+      await writer.dispose();
+    }
+    signal.throwIfAborted();
+    const receiver = await this.relayFile(id);
+    signal.throwIfAborted();
+    if (!receiver) throw new ControlError('找不到刚创建的桌面接收会话。', false, 503);
+    this.db?.prepare(`INSERT INTO monitor_macos_desktop_relay VALUES(?,?)
+      ON CONFLICT(codex_home) DO UPDATE SET thread_id=excluded.thread_id`).run(this.codexHome, id);
+    this.relayId = id;
+    return { ...receiver, managed: true };
   }
 
   private openThread(threadId: string, signal: AbortSignal, wake = false) {
@@ -180,33 +254,31 @@ export class MacDesktopSessions {
     authorize: (() => Promise<void>) | undefined,
     onCreated: (id: string) => void,
   ) {
-    if (!this.creation.available || !this.relayId)
-      throw new ControlError(this.creation.reason!, false, 409);
     if (prompt.includes('\0')) throw new ControlError('消息不能包含空字符。', false, 400);
     const cli = this.cli();
-
-    const relay = this.relayId;
-    const file = await this.rollout(relay).catch(() => undefined);
-    if (!file)
-      throw new ControlError('找不到配置的桌面接收会话，请检查本机 UUID 和 CODEX_HOME。', false, 409);
-    const first = await readReceiptHeader(file);
-    if (first?.type !== 'session_meta' || first.payload?.id !== relay ||
-        first.payload.originator !== 'Codex Desktop')
-      throw new ControlError('桌面接收会话须由本机 Codex 桌面端创建。', false, 409);
     const cwd = await realpath(project.path).catch(() => undefined);
     if (!cwd) throw new ControlError('项目目录不可用，请刷新项目列表。', false, 409);
 
+    const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(300_000)]);
+    await authorize?.();
+    const { id: relay, file, managed } = await this.prepareRelay(project, signal);
+    if (managed) {
+      // Opening the receiver initializes the desktop conversation before it runs app tools.
+      await this.openThread(relay, signal).catch(() => {
+        throw new ControlError('无法在 Codex 桌面端打开接收会话。', false, 503);
+      });
+      await sleep(3500, undefined, { signal });
+    }
     const bootstrap = '由 Codex Monitor 在桌面端创建会话。请仅回复 READY。请求标记 ' + randomUUID();
     const instruction = relayPrompt(project, bootstrap, settings);
     const start = (await stat(file)).size;
-    const signal = AbortSignal.any([this.stop.signal, AbortSignal.timeout(300_000)]);
     await authorize?.();
     await this.queue(cli, relay, instruction, signal);
 
     let threadId: string | undefined;
     try {
       await this.openThread(relay, signal, true);
-      threadId = await this.waitForCreation(file, start, instruction, signal);
+      threadId = await this.waitForCreation(relay, file, start, instruction, signal);
       await this.waitForBootstrap(threadId, relay, cwd, bootstrap, signal);
       signal.throwIfAborted();
       onCreated(threadId);
@@ -229,7 +301,9 @@ export class MacDesktopSessions {
     }
   }
 
-  private async waitForCreation(file: string, offset: number, instruction: string, signal: AbortSignal) {
+  private async waitForCreation(
+    relay: string, file: string, offset: number, instruction: string, signal: AbortSignal,
+  ) {
     let matches = false;
     const calls = new Set<string>();
     for (;;) {
@@ -257,7 +331,7 @@ export class MacDesktopSessions {
         if (event.call_id && calls.has(event.call_id) &&
             (event.type === 'function_call_output' || event.type === 'custom_tool_call_output')) {
           const id = createThreadId(event.output);
-          if (id && id !== this.relayId) return id;
+          if (id && id !== relay) return id;
         }
         if (type === 'event_msg' &&
             ['task_complete', 'task_completed', 'turn_aborted'].includes(event.type || ''))
