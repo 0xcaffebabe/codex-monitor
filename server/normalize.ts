@@ -75,22 +75,28 @@ function toolTitleOf(value: unknown): string | undefined {
   const title = (value as { title?: unknown }).title;
   return typeof title === 'string' ? title.trim() || undefined : undefined;
 }
-function delegatedText(item: any): string | undefined {
+export function delegatedInput(item: {
+  type?: unknown;
+  namespace?: unknown;
+  name?: unknown;
+  output?: unknown;
+}) {
   if (
     String(item.type).replaceAll('_', '').toLowerCase() !== 'functioncalloutput' ||
     item.namespace !== 'codex_app' ||
-    !['create_thread', 'send_message_to_thread'].includes(item.name) ||
+    (item.name !== 'create_thread' && item.name !== 'send_message_to_thread') ||
     typeof item.output !== 'string'
   )
     return;
   const match =
-    /^<codex_delegation>\s*<source_thread_id>[^<]*<\/source_thread_id>\s*(?:<source_orbit_id>[^<]*<\/source_orbit_id>\s*)?<input>([\s\S]*)<\/input>\s*<\/codex_delegation>$/.exec(
+    /^<codex_delegation>\s*<source_thread_id>([^<]*)<\/source_thread_id>\s*(?:<source_orbit_id>[^<]*<\/source_orbit_id>\s*)?<input>([\s\S]*)<\/input>\s*<\/codex_delegation>$/.exec(
       item.output.trim(),
     );
   if (match)
-    return textOf(
-      match[1].replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'),
-    );
+    return {
+      sourceThreadId: match[1],
+      text: match[2].replaceAll('&lt;', '<').replaceAll('&gt;', '>').replaceAll('&amp;', '&'),
+    };
 }
 export function normalizeItem(
   item: any,
@@ -104,8 +110,8 @@ export function normalizeItem(
   const base = { id, timestamp, turnId };
   // Desktop app tools persist follow-up prompts as tagged tool output. Present the
   // actual human input in the conversation and outline, while retaining raw storage.
-  const input = delegatedText(item);
-  if (input !== undefined) return { ...base, kind: 'user', text: input };
+  const input = delegatedInput(item);
+  if (input) return { ...base, kind: 'user', text: textOf(input.text) };
   if (type === 'usermessage') return { ...base, kind: 'user', text: textOf(item.content) };
   if (type === 'agentmessage')
     return {
@@ -177,8 +183,8 @@ export function normalizeRecord(record: any, ordinal: number): TimelineEvent | n
     timestamp = Date.parse(record.timestamp) || 0,
     id = String(p.id ?? `line-${ordinal}`);
   if (record.type === 'response_item') {
-    const input = delegatedText(p);
-    if (input !== undefined) return { id, kind: 'user', text: input, timestamp };
+    const input = delegatedInput(p);
+    if (input) return { id, kind: 'user', text: textOf(input.text), timestamp };
     if (p.type === 'message' && ['user', 'assistant'].includes(p.role))
       return {
         id,
