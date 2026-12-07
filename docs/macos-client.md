@@ -30,7 +30,7 @@ chmod 600 "$HOME/.config/codex-monitor/client.key"
 ./stop.sh --data-dir "$HOME/.config/codex-monitor/client"
 ```
 
-日志为数据目录中的 `client.log`，进程记录与新建会话范围也保存在该目录。停止前会核对 PID、用户、进程启动时间和完整命令，避免终止其他 Node 进程。后台启动不依赖 Codex 的父进程或继承环境。
+日志为数据目录中的 `client.log`，进程记录与新建会话范围也保存在该目录。进程记录保存启动身份的摘要，停止前会核对 PID、用户、进程启动时间和完整命令。后台启动不依赖 Codex 的父进程或继承环境。
 
 `npm ci` 的安装脚本会修复 node-pty 官方 macOS 预编译 `spawn-helper` 缺失的 owner 执行位。若曾禁用安装脚本，可手动运行 `node scripts/prepare-native.mjs`。Sharp 和 PTY 继续使用普通 Node 的原生依赖环境。
 

@@ -59,6 +59,7 @@ npm start -- --mode client --server-url "ws://192.168.1.10:9902" --workspace-id 
 | `--ssh-port` | `-SshPort` | `MONITOR_SSH_PORT` | SSH 服务端口，默认沿用 OpenSSH 配置，通常为 22 |
 | `--ssh-socks-port` | `-SshSocksPort` | `MONITOR_SSH_SOCKS_PORT` | Client 本地 `127.0.0.1` 上的 SOCKS 端口，默认 1080 |
 | `--ssh-identity-file` | `-SshIdentityFile` | `MONITOR_SSH_IDENTITY_FILE` | 可选的 SSH 身份文件 |
+| `--ssh-password` | `-SshPassword` | `MONITOR_SSH_PASSWORD` | 使用 SSH 密码认证 |
 | `--codex-home` | `-CodexHome` | `CODEX_HOME` | 默认当前用户的 `.codex` |
 | `--data-dir` | `-DataDir` | `MONITOR_DATA_DIR` | Client 默认 `.monitor-client` |
 | `--poll-ms` | `-PollMs` | `MONITOR_POLL_MS` | 历史轮询间隔，默认 1,500 毫秒，最小 500 |
@@ -100,7 +101,9 @@ npm run client -- \
 
 macOS 后台使用相同参数执行 `./start.sh`。Windows 后台可以在 `start.cmd -Mode client` 的连接参数后追加 `-SshHost ssh.example.com -SshUser user -SshPort 2222`。
 
-Client 从 `PATH` 启动 OpenSSH。SSH 主机需要允许 TCP 转发，认证使用可非交互登录的 SSH 密钥或 SSH agent，主机密钥按本机 OpenSSH 配置校验。需指定身份文件时加 `--ssh-identity-file`。
+Client 从 `PATH` 启动 OpenSSH。SSH 主机需要允许 TCP 转发，主机密钥按本机 OpenSSH 配置校验。使用密钥认证时可通过 `--ssh-identity-file` 指定身份文件，或沿用 SSH agent。
+
+使用密码认证时，在 npm 或 macOS 的启动命令中追加 `--ssh-password='你的 SSH 密码'`。在 Windows PowerShell 中执行 `start.ps1` 时追加 `-SshPassword '你的 SSH 密码'`。密码模式需要支持 `SSH_ASKPASS_REQUIRE=force` 的 OpenSSH，主机密钥需要事先验证或由本机 OpenSSH 配置接受。`--client-key-file` 继续提供工作空间的 AES 密钥。命令行中的密码可能出现在 Shell 历史记录和进程参数里。
 
 Client 启动 `ssh -N -D 127.0.0.1:1080` 后，通过该 SOCKS5 隧道建立 `ws` 或 `wss` 连接。Server 域名由 SSH 主机解析。请求、附件和通知都随这条加密连接传输，本机工作空间请求继续访问 Client 的回环 HTTP 接口。隧道失败时 Client 保持离线并重试，停止 Client 时关闭隧道。1080 已被占用或本机运行多个 Client 时，为各 Client 指定可用的 `--ssh-socks-port`。
 

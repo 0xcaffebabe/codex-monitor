@@ -68,7 +68,7 @@ function run(
 }
 
 /** Keep the original PID, arguments and stdio for both foreground and background launchers. */
-export async function superviseClient(root: string, entry: string) {
+export async function superviseClient(root: string, entry: string, sshPassword?: string) {
   const dist = path.join(root, 'dist');
   const modules = path.join(root, 'node_modules');
   const abort = new AbortController();
@@ -76,6 +76,7 @@ export async function superviseClient(root: string, entry: string) {
   let job: Promise<void> | undefined;
   let status: UpdateStatus | undefined;
   let installed = buildDependencies;
+  const clientEnv = { ...process.env, MONITOR_SSH_PASSWORD: sshPassword };
 
   function notify(child: ChildProcess | undefined, message: object) {
     if (child?.connected) child.send(message, () => {});
@@ -104,7 +105,7 @@ export async function superviseClient(root: string, entry: string) {
     abort.signal.throwIfAborted();
     const child = fork(entry, process.argv.slice(2), {
       cwd: root,
-      env: { ...process.env, MONITOR_CLIENT_WORKER: '1' },
+      env: { ...clientEnv, MONITOR_CLIENT_WORKER: '1' },
       stdio: ['inherit', 'inherit', 'inherit', 'ipc'],
     });
     worker = child;
@@ -190,7 +191,7 @@ export async function superviseClient(root: string, entry: string) {
         !existsSync(path.join(stagedDist, 'terminal-worker.mjs'))
       )
         throw new Error('Build did not produce a complete client');
-      await runConfigCheck(path.join(stagedDist, 'server.mjs'), root, abort.signal);
+      await runConfigCheck(path.join(stagedDist, 'server.mjs'), root, abort.signal, clientEnv);
 
       abort.signal.throwIfAborted();
       failure = '新版本启动失败，请查看客户端日志。';
@@ -258,12 +259,13 @@ export async function superviseClient(root: string, entry: string) {
   }
 }
 
-async function runConfigCheck(entry: string, cwd: string, signal: AbortSignal) {
+async function runConfigCheck(entry: string, cwd: string, signal: AbortSignal, env: NodeJS.ProcessEnv) {
   const child = spawn(
     process.execPath,
     [...process.execArgv, entry, ...process.argv.slice(2), '--check-config'],
     {
       cwd,
+      env,
       stdio: ['ignore', 'inherit', 'inherit'],
       signal: AbortSignal.any([signal, AbortSignal.timeout(30_000)]),
       windowsHide: true,

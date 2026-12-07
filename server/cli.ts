@@ -13,6 +13,7 @@ const optionEnv = {
   'ssh-port': 'MONITOR_SSH_PORT',
   'ssh-socks-port': 'MONITOR_SSH_SOCKS_PORT',
   'ssh-identity-file': 'MONITOR_SSH_IDENTITY_FILE',
+  'ssh-password': 'MONITOR_SSH_PASSWORD',
   'codex-home': 'CODEX_HOME',
   'data-dir': 'MONITOR_DATA_DIR',
   'session-scope': 'MONITOR_SESSION_SCOPE',
@@ -46,6 +47,7 @@ Connection:
   --ssh-port <number>              SSH server port (default: OpenSSH configuration, usually 22)
   --ssh-socks-port <number>        Local SOCKS port on 127.0.0.1 (default: 1080)
   --ssh-identity-file <path>       SSH identity file for non-interactive authentication
+  --ssh-password=<password>       Use SSH password authentication
 
 Client settings:
   --codex-home <path>              Codex home (default: ~/.codex)
@@ -111,17 +113,20 @@ export function startupFromArgs(args: string[], inherited: NodeJS.ProcessEnv = p
   for (const [name, variable] of Object.entries(optionEnv)) {
     const value = values[name];
     if (typeof value !== 'string') continue;
-    if (!value.trim()) throw new Error(`--${name} requires a non-empty value`);
+    if (!(name === 'ssh-password' ? value : value.trim()))
+      throw new Error(`--${name} requires a non-empty value`);
     env[variable] = value;
   }
   if (values['client-key'] !== undefined) delete env.MONITOR_CLIENT_KEY_FILE;
   if (values['client-key-file'] !== undefined) delete env.MONITOR_CLIENT_KEY;
   const config = configFromEnv(env);
+  const client = config.mode === 'client' ? clientConnectionFromEnv(env) : undefined;
+  delete env.MONITOR_SSH_PASSWORD;
   return {
     help: false as const,
     checkConfig: values['check-config'] === true,
     config,
-    client: config.mode === 'client' ? clientConnectionFromEnv(env) : undefined,
+    client,
     env,
   };
 }

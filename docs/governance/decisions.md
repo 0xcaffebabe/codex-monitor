@@ -161,3 +161,5 @@ macOS 辅助程序从同一账户进程的初始环境提取 `CODEX_THREAD_ID`�
 独立 Client 可通过启动配置使用 OpenSSH 动态转发。Client 拥有前台 SSH 子进程，并在确认该进程建立回环监听后通过 SOCKS5 打开主动 WebSocket。域名由 SSH 主机解析，WSS 校验 Server 地址对应的证书。工作空间的本地 HTTP 适配器沿用直接回环连接。
 
 关闭 Client 会结束 SSH 子进程。Windows 后台启动器结束父进程时，子进程通过 IPC 断开进入正常关闭流程。WebSocket 退避重连复用仍可用的隧道，进程退出后重新创建。启用代理的 Client 在隧道失败时保持离线。`npm run check` 覆盖端口冲突、加密握手、隧道复用、断开恢复和进程回收。
+
+显式传入 SSH 密码时，Client 通过 OpenSSH askpass 仅回应其拥有的 SSH 进程发出的登录密码提示。主机密钥确认和跳板进程的提示保持独立。临时文件仅用于核对 SSH 进程 ID，连接日志屏蔽密码。macOS 后台 Client 的启动记录使用进程身份摘要，旧记录继续支持停止和状态查询。回归覆盖参数原样传递、密码日志屏蔽和 askpass 调用方检查。

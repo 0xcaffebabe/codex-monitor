@@ -207,6 +207,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - Apple Silicon macOS 27.2.1 和 Node 26 上的 `npm run check` 通过。322 项单元及接口测试通过、3 项按条件跳过，56 项桌面和移动端 Chromium 测试通过、1 项按平台条件跳过。
 - 生产构建在隔离 OpenSSH 服务上验证端口占用期间保持离线、释放后自动通过 WSS 连接、工作空间会话 API 返回成功、停止后释放 SOCKS 端口，以及拒绝地址不匹配的 TLS 证书。Windows、Linux 和生产 SSH 主机待验证。
 
+## G45 SSH 密码启动参数
+
+- Client 支持通过 `--ssh-password` 或 Windows `-SshPassword` 使用 SSH 密码认证。密码按原样传递，OpenSSH askpass 核对调用进程和登录提示，连接日志屏蔽密码。macOS 后台启动记录保存进程身份摘要，状态和停止命令继续识别旧记录。沿用 ADR-023。
+- macOS 上的 `npm run check` 通过。323 项单元及接口测试和 56 项 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
+- macOS 生产构建使用 OpenSSH 连接隔离的密码认证服务，验证含空格及特殊字符的密码、主机密钥校验、隧道重连、工作空间 API 及后台停止。Windows、Linux 和生产 SSH 主机待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

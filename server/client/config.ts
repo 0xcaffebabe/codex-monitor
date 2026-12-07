@@ -7,6 +7,7 @@ export interface SshProxyConfig {
   port?: number;
   socksPort: number;
   identityFile?: string;
+  password?: string;
 }
 
 export interface ClientConnectionConfig {
@@ -28,10 +29,14 @@ function sshProxyFromEnv(env: NodeJS.ProcessEnv): SshProxyConfig | undefined {
   const configuredHost = env.MONITOR_SSH_HOST;
   const user = env.MONITOR_SSH_USER || undefined;
   const port = sshPort(env.MONITOR_SSH_PORT, '--ssh-port (MONITOR_SSH_PORT)');
-  const socksPort = sshPort(env.MONITOR_SSH_SOCKS_PORT, '--ssh-socks-port (MONITOR_SSH_SOCKS_PORT)');
+  const socksPort = sshPort(
+    env.MONITOR_SSH_SOCKS_PORT,
+    '--ssh-socks-port (MONITOR_SSH_SOCKS_PORT)',
+  );
   const identityFile = env.MONITOR_SSH_IDENTITY_FILE || undefined;
+  const password = env.MONITOR_SSH_PASSWORD;
   if (!configuredHost) {
-    if (user || port || socksPort || identityFile)
+    if (user || port || socksPort || identityFile || password !== undefined)
       throw new Error('SSH options require --ssh-host (MONITOR_SSH_HOST)');
     return undefined;
   }
@@ -43,7 +48,20 @@ function sshProxyFromEnv(env: NodeJS.ProcessEnv): SshProxyConfig | undefined {
     throw new Error('--ssh-user (MONITOR_SSH_USER) must be an SSH login name');
   if (identityFile?.includes('\0'))
     throw new Error('--ssh-identity-file (MONITOR_SSH_IDENTITY_FILE) must be a file path');
-  return { host, user, port, socksPort: socksPort ?? 1080, identityFile };
+  // OpenSSH reads a single line into its 1024-byte askpass buffer.
+  if (
+    password !== undefined &&
+    (!password || /[\0\r\n]/.test(password) || Buffer.byteLength(password) > 1023)
+  )
+    throw new Error('--ssh-password (MONITOR_SSH_PASSWORD) requires 1–1023 bytes on one line');
+  return {
+    host,
+    user,
+    port,
+    socksPort: socksPort ?? 1080,
+    identityFile,
+    ...(password !== undefined && { password }),
+  };
 }
 
 /** Validate before creating local databases or starting the desktop watchdog. */

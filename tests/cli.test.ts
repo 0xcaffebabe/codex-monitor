@@ -187,6 +187,22 @@ test('SSH proxy configuration is opt-in and combines CLI overrides with the envi
   }
 });
 
+test('SSH passwords keep their exact argument value and stay out of the effective environment', () => {
+  const password = ' -fixture password $?! ';
+  const startup = startupFromArgs([...clientArgs, `--ssh-password=${password}`], {
+    MONITOR_SSH_HOST: 'localhost',
+    MONITOR_SSH_PASSWORD: 'inherited',
+  });
+  if (startup.help) throw new Error('Expected startup settings');
+  assert.equal(startup.client?.sshProxy?.password, password);
+  assert.equal(startup.env.MONITOR_SSH_PASSWORD, undefined);
+  assert.throws(() => startupFromArgs([...clientArgs, '--ssh-password', password], {}), /--ssh-host/);
+  assert.throws(
+    () => startupFromArgs([...clientArgs, '--ssh-host', 'localhost', '--ssh-password', 'first\nsecond'], {}),
+    /--ssh-password .*one line/,
+  );
+});
+
 test('invalid arguments and connection settings fail without including secret values', () => {
   const cases = [
     { args: ['--mode', 'typo'], pattern: /MONITOR_MODE/ },

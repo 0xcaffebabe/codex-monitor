@@ -1,4 +1,5 @@
 import { spawn, execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -42,16 +43,20 @@ function identity(pid) {
     return '';
   }
 }
+function identityHash(value) {
+  return createHash('sha256').update(value).digest('hex');
+}
 function current() {
   try {
     const record = JSON.parse(fs.readFileSync(recordFile, 'utf8'));
-    return Number.isSafeInteger(record.pid) &&
-      record.pid > 1 &&
-      record.uid === process.getuid?.() &&
-      record.identity &&
-      identity(record.pid) === record.identity
-      ? record
-      : undefined;
+    if (!Number.isSafeInteger(record.pid) || record.pid <= 1 || record.uid !== process.getuid?.())
+      return undefined;
+    const actual = identity(record.pid);
+    if (!actual) return undefined;
+    const matches = record.identityHash
+      ? identityHash(actual) === record.identityHash
+      : actual === record.identity;
+    return matches ? record : undefined;
   } catch {
     return undefined;
   }
@@ -115,7 +120,7 @@ try {
         throw new Error(`Client failed to start. Inspect ${logFile}`);
       fs.writeFileSync(
         recordFile,
-        JSON.stringify({ pid: child.pid, uid: process.getuid?.(), identity: childIdentity }) + '\n',
+        JSON.stringify({ pid: child.pid, uid: process.getuid?.(), identityHash: identityHash(childIdentity) }) + '\n',
         { mode: 0o600 },
       );
       console.log(`Client started (PID ${child.pid}). Log: ${logFile}`);

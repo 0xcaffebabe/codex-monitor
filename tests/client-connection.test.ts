@@ -176,10 +176,11 @@ test('client explains a server channel protocol mismatch', { timeout: 15000 }, a
 });
 
 test(
-  'client waits for its own SSH proxy, tunnels the encrypted connection and recovers after exit',
+  'client authenticates with an SSH password, waits for its own proxy and recovers after exit',
   { timeout: 15000 },
   async (t) => {
     const fixture = fileURLToPath(new URL('./fixtures/ssh-socks.mjs', import.meta.url));
+    const password = ' -fixture password $?! ';
     const spawn = childProcess.spawn;
     const attempts: { child: ChildProcess; args: readonly string[] }[] = [];
     const mock = t.mock.method(
@@ -240,18 +241,23 @@ test(
           port: 2222,
           socksPort,
           identityFile: 'ssh key',
+          password,
         },
         onStatus: (state) => status.emit(state),
       },
     );
 
-    assert.match(await f.failure, /SSH proxy .*Address already in use/);
+    const failure = await f.failure;
+    assert.match(failure, /SSH proxy .*Address already in use \[redacted\]/);
+    assert.ok(!failure.includes(password));
     assert.equal(foreignConnections, 0);
     assert.equal(upgrades, 0);
     await new Promise<void>((resolve) => occupied.close(() => resolve()));
     await f.ready;
     const first = attempts.at(-1)!;
     assert.deepEqual(first.args.slice(0, 3), ['-N', '-D', `127.0.0.1:${socksPort}`]);
+    assert.ok(first.args.includes('PreferredAuthentications=password'));
+    assert.ok(!first.args.includes(password));
     assert.deepEqual(first.args.slice(-8), [
       '-p',
       '2222',

@@ -29,6 +29,7 @@ await build({
   absWorkingDir: root,
   entryPoints: {
     server: 'server/index.ts',
+    'ssh-askpass': 'server/client/ssh-askpass.mjs',
     'terminal-worker': 'server/terminal-worker.mjs',
     'server-update': 'server/maintenance/worker.ts',
   },

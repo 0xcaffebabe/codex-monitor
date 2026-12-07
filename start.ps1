@@ -14,6 +14,7 @@ param(
   [string]$SshPort,
   [string]$SshSocksPort,
   [string]$SshIdentityFile,
+  [string]$SshPassword,
   [string]$CodexHome,
   [string]$DataDir,
   [string]$PollMs,
@@ -44,6 +45,7 @@ Codex Monitor Windows background launcher
   -SshPort <number>                 SSH server port (default: OpenSSH configuration, usually 22)
   -SshSocksPort <number>            Local SOCKS port on 127.0.0.1 (default: 1080)
   -SshIdentityFile <path>           SSH identity file for non-interactive authentication
+  -SshPassword <password>           Use SSH password authentication
   -CodexHome <path>                 Default: current user's .codex
   -DataDir <path>                   Client default: .monitor-client
   -PollMs <milliseconds>            Default: 1500 (min: 500)
@@ -72,6 +74,7 @@ $taskOptions=[ordered]@{
   ClientKey='MONITOR_CLIENT_KEY';ClientKeyFile='MONITOR_CLIENT_KEY_FILE';CodexHome='CODEX_HOME'
   SshHost='MONITOR_SSH_HOST';SshUser='MONITOR_SSH_USER';SshPort='MONITOR_SSH_PORT'
   SshSocksPort='MONITOR_SSH_SOCKS_PORT';SshIdentityFile='MONITOR_SSH_IDENTITY_FILE'
+  SshPassword='MONITOR_SSH_PASSWORD'
   DataDir='MONITOR_DATA_DIR';PollMs='MONITOR_POLL_MS';PricingFile='MONITOR_PRICING_FILE'
   CodexAutoStart='MONITOR_CODEX_AUTOSTART';CodexCheckMs='MONITOR_CODEX_CHECK_MS'
   CodexDesktop='MONITOR_CODEX_DESKTOP';CodexCli='MONITOR_CODEX_CLI';CodexPipe='MONITOR_CODEX_PIPE'
@@ -81,7 +84,7 @@ if($PSBoundParameters.ContainsKey('ClientKey') -and $PSBoundParameters.ContainsK
 $taskInheritedKeySource=$env:MONITOR_CLIENT_KEY -or $env:MONITOR_CLIENT_KEY_FILE
 if(Test-Path -LiteralPath '.env'){
   foreach($line in Get-Content -LiteralPath '.env'){
-    if($line -match '^\s*(PORT|HOST|CODEX_HOME|MONITOR_DATA_DIR|MONITOR_ORIGINS|MONITOR_HTTPS|MONITOR_TLS_CERT|MONITOR_TLS_KEY|MONITOR_POLL_MS|MONITOR_CODEX_PIPE|MONITOR_CODEX_CLI|MONITOR_CODEX_AUTOSTART|MONITOR_CODEX_CHECK_MS|MONITOR_CODEX_DESKTOP|MONITOR_PRICING_FILE|MONITOR_MODE|MONITOR_SERVER_URL|MONITOR_WORKSPACE_ID|MONITOR_CLIENT_KEY|MONITOR_CLIENT_KEY_FILE|MONITOR_SSH_(?:HOST|USER|PORT|SOCKS_PORT|IDENTITY_FILE))\s*=\s*(.*?)\s*$'){
+    if($line -match '^\s*(PORT|HOST|CODEX_HOME|MONITOR_DATA_DIR|MONITOR_ORIGINS|MONITOR_HTTPS|MONITOR_TLS_CERT|MONITOR_TLS_KEY|MONITOR_POLL_MS|MONITOR_CODEX_PIPE|MONITOR_CODEX_CLI|MONITOR_CODEX_AUTOSTART|MONITOR_CODEX_CHECK_MS|MONITOR_CODEX_DESKTOP|MONITOR_PRICING_FILE|MONITOR_MODE|MONITOR_SERVER_URL|MONITOR_WORKSPACE_ID|MONITOR_CLIENT_KEY|MONITOR_CLIENT_KEY_FILE|MONITOR_SSH_(?:HOST|USER|PORT|SOCKS_PORT|IDENTITY_FILE|PASSWORD))\s*=\s*(.*?)\s*$'){
       if($taskInheritedKeySource -and $Matches[1] -in @('MONITOR_CLIENT_KEY','MONITOR_CLIENT_KEY_FILE')){continue}
       if($null -eq [Environment]::GetEnvironmentVariable($Matches[1],'Process')){
         [Environment]::SetEnvironmentVariable($Matches[1],$Matches[2].Trim('"').Trim("'"),'Process')
@@ -92,7 +95,7 @@ if(Test-Path -LiteralPath '.env'){
 foreach($taskOption in $taskOptions.GetEnumerator()){
   if($PSBoundParameters.ContainsKey($taskOption.Key)){
     $taskValue=[string]$PSBoundParameters[$taskOption.Key]
-    if([string]::IsNullOrWhiteSpace($taskValue)){throw "-$($taskOption.Key) requires a non-empty value"}
+    if($taskValue.Length -eq 0 -or ($taskOption.Key -ne 'SshPassword' -and [string]::IsNullOrWhiteSpace($taskValue))){throw "-$($taskOption.Key) requires a non-empty value"}
     if($taskOption.Key -in @('Mode','CodexAutoStart')){$taskValue=$taskValue.ToLowerInvariant()}
     [Environment]::SetEnvironmentVariable($taskOption.Value,$taskValue,'Process')
   }

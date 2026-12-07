@@ -32,6 +32,7 @@ if (startup.checkConfig) {
   process.exit(0);
 }
 // Native RPCs and desktop helpers also consume the effective environment.
+delete process.env.MONITOR_SSH_PASSWORD;
 Object.assign(process.env, startup.env);
 if (!startup.env.MONITOR_CLIENT_KEY_FILE) delete process.env.MONITOR_CLIENT_KEY_FILE;
 if (!startup.env.MONITOR_CLIENT_KEY) delete process.env.MONITOR_CLIENT_KEY;
@@ -49,7 +50,7 @@ const updatesAvailable =
 // lets its worker close OpenSSH even when the client runs outside a Git checkout.
 const superviseSsh = process.platform === 'win32' && startup.client?.sshProxy;
 if (!supervised && (updatesAvailable || superviseSsh)) {
-  await superviseClient(root, entry);
+  await superviseClient(root, entry, startup.client?.sshProxy?.password);
 } else {
   await run();
 }
