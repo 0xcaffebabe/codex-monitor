@@ -1,6 +1,7 @@
 import { appendFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Locator } from '@playwright/test';
+import type { AttentionSnapshot } from '../../src/attention-types.js';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
@@ -80,6 +81,49 @@ test('the desktop dock stays fixed on usage and opens a running session across w
   await expect(session.heading(remoteTitle)).toBeVisible();
   await trigger.click();
   await expect(remoteSession).toHaveAttribute('aria-current', 'page');
+});
+
+test('the desktop running dialog shows sessions absent from a successful activity response', async ({
+  signedIn: { browserPage: page, session, workspace },
+  monitor,
+}) => {
+  const remoteName = '远程运行工作空间';
+  const remoteTitle = '已进入运行状态的远程会话';
+  const remote = await monitor.addWorkspace(remoteName, remoteTitle);
+  const activityPath = `/api/workspaces/${remote.id}/sessions/attention`;
+  await page.route(
+    (url) => url.pathname === activityPath,
+    async (route) => {
+      const response = await route.fetch();
+      const snapshot: AttentionSnapshot = await response.json();
+      snapshot.running = [];
+      snapshot.counts.running = 0;
+      await route.fulfill({ response, json: snapshot });
+    },
+  );
+
+  try {
+    const activity = page.waitForResponse(
+      (response) => new URL(response.url()).pathname === activityPath && response.ok(),
+    );
+    await workspace.openSession(localTitle);
+    await expect(session.heading(localTitle)).toBeVisible();
+    await expect(workspace.sessionRow(remoteTitle)).toBeVisible();
+    await activity;
+
+    await page.getByRole('button', { name: '查看运行中的会话' }).click();
+    const dialog = page.getByRole('dialog', { name: '运行中的会话' });
+    const remoteRow = dialog.getByRole('button', { name: new RegExp(remoteTitle) });
+    await expect(remoteRow).toBeInViewport({ timeout: 4000 });
+    await expect(remoteRow).toContainText(remoteName);
+    await expect(dialog.getByRole('status')).toHaveCount(0);
+    await remoteRow.click();
+    await expect(dialog).toBeHidden();
+    await expect(workspace.workspaceSelector).toHaveValue(remote.id);
+    await expect(session.heading(remoteTitle)).toBeVisible();
+  } finally {
+    await page.unrouteAll({ behavior: 'wait' });
+  }
 });
 
 test('overview shortcuts open usage and workspace management over an expanded session', async ({
@@ -921,7 +965,9 @@ test('a slow workspace leaves other session lists visible and refreshing', async
     respond = resolve;
   });
   await page.route(
-    (url) => url.pathname === `/api/workspaces/${remote.id}/sessions`,
+    (url) =>
+      url.pathname === `/api/workspaces/${remote.id}/sessions` &&
+      url.searchParams.get('status') === 'all',
     async (route) => {
       requested = true;
       await waiting;

@@ -68,7 +68,8 @@ export function Workspace(
     setUsageRevision,
     toast,
     notify,
-    loadList,
+    runningList,
+    refreshSessionLists,
     loadOverview,
     loadOverviews,
     loadDetail,
@@ -168,7 +169,7 @@ export function Workspace(
             title="刷新数据"
             onClick={() => {
               props.attention.refresh();
-              void loadList(false, true);
+              refreshSessionLists();
               loadOverviews();
               setUsageRevision((v) => v + 1);
               if (selected) void loadDetail(selected);
@@ -237,7 +238,7 @@ export function Workspace(
                             setQ('');
                             setQuery('');
                             setProject('');
-                            void loadList(false, true);
+                            refreshSessionLists();
                             void loadOverview();
                             notify('新会话已创建并发送');
                           },
@@ -245,7 +246,7 @@ export function Workspace(
                       : undefined
                   }
                   onMessageSent={() => {
-                    void loadList(false, true);
+                    refreshSessionLists();
                     void loadOverview();
                     if (selected) {
                       void loadDetail(selected);
@@ -302,7 +303,7 @@ export function Workspace(
       </main>
       <TaskDock
         mobile={mobile}
-        groups={props.attention.groups}
+        runningList={runningList}
         workspaceId={props.workspaceId}
         selected={selected}
         onHome={() => changeTab('attention')}

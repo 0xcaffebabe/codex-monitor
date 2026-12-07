@@ -57,14 +57,28 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
   const workspaceScope = project
     ? workspaceId
     : workspaces.some((workspace) => workspace.id === scope) ? scope : '';
-  const { sessions, total, error, listWarning, listWarningLabels, listBusy, loadList } = useSessionList({
+  const runningList = useSessionList({
+    query: '',
+    project: '',
+    tab: 'running',
+    subagents: false,
+    workspaces,
+  });
+  const usingRunningList = tab === 'running' && !query && !workspaceScope && !subagents;
+  const filteredList = useSessionList({
     query,
     project,
     tab,
     subagents,
     workspaces: workspaceScope ? workspaces.filter((workspace) => workspace.id === workspaceScope) : workspaces,
-    enabled: !!selected || creating || (tab !== 'attention' && tab !== 'usage'),
+    enabled: !usingRunningList && (!!selected || creating || (tab !== 'attention' && tab !== 'usage')),
   });
+  const { sessions, total, error, listWarning, listWarningLabels, listBusy, loadList } =
+    usingRunningList ? runningList : filteredList;
+  const refreshSessionLists = () => {
+    void runningList.loadList(false, true);
+    if (!usingRunningList) void loadList(false, true);
+  };
   const { overviews, loadOverviews } = useOverview(workspaces);
   const overview = overviews[workspaceId]?.summary;
   const loadOverview = () => loadOverviews(workspaceId);
@@ -272,6 +286,8 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
     searchRef,
     notify,
     loadList,
+    runningList,
+    refreshSessionLists,
     loadOverview,
     loadOverviews,
     loadDetail,

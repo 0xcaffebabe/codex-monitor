@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { mkdir, writeFile } from 'node:fs/promises';
 import path from 'node:path';
+import type { AttentionSnapshot } from '../../src/attention-types.js';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
@@ -25,6 +26,7 @@ test('the mobile dock opens session history and the list has one labeled create 
 
   const search = browserPage.getByRole('textbox', { name: '搜索会话' });
   await search.fill(localTitle);
+  await expect(browserPage.getByTestId('session-row')).toHaveCount(1);
   await workspace.tapSession(localTitle);
   await expect(session.heading(localTitle)).toBeVisible();
   await history.tap();
@@ -54,6 +56,137 @@ test('the mobile project drawer can browse and open projects from another worksp
   await expect(workspace.sessionScope).toHaveValue(remote.id);
   await expect(workspace.sessionRow(remoteTitle)).toBeVisible();
   await expect(workspace.sessionRow(localTitle)).toHaveCount(0);
+});
+
+test('the mobile running dialog updates as workspaces respond during task activity delays', async ({
+  app: { browserPage, account, workspace },
+  local,
+  monitor,
+}) => {
+  const firstTitle = '远程运行会话一';
+  const secondTitle = '远程运行会话二';
+  const first = await monitor.addWorkspace('远程工作空间一', firstTitle);
+  const second = await monitor.addWorkspace('远程工作空间二', secondTitle);
+  const activityPaths = new Set([first, second].map(({ id }) => `/api/workspaces/${id}/sessions/attention`));
+  const requested = new Set<string>();
+  let resumeActivity!: () => void;
+  const activityHeld = new Promise<void>((resolve) => {
+    resumeActivity = resolve;
+  });
+  let resumeRunning!: () => void;
+  const runningHeld = new Promise<void>((resolve) => {
+    resumeRunning = resolve;
+  });
+  await browserPage.route(
+    (url) => activityPaths.has(url.pathname),
+    async (route) => {
+      requested.add(new URL(route.request().url()).pathname);
+      await activityHeld;
+      await route.continue();
+    },
+  );
+  await browserPage.route(
+    (url) =>
+      url.pathname === `/api/workspaces/${second.id}/sessions` &&
+      url.searchParams.get('status') === 'running',
+    async (route) => {
+      await runningHeld;
+      await route.continue();
+    },
+  );
+
+  try {
+    await account.setUpOwner(monitor.setupKey, monitor.credentials, `/?workspace=${local.id}&view=all`);
+    await browserPage.setViewportSize({ width: 320, height: 568 });
+    await expect.poll(() => requested.size).toBe(2);
+    for (const title of [localTitle, firstTitle, secondTitle]) {
+      await expect(workspace.sessionRow(title)).toContainText('进行中');
+    }
+    const trigger = browserPage.getByRole('button', { name: '查看运行中的会话' });
+    await trigger.tap();
+    const dialog = browserPage.getByRole('dialog', { name: '运行中的会话' });
+    const localRow = dialog.getByRole('button', { name: new RegExp(localTitle) });
+    const firstRow = dialog.getByRole('button', { name: new RegExp(firstTitle) });
+    const secondRow = dialog.getByRole('button', { name: new RegExp(secondTitle) });
+    await expect(localRow).toBeInViewport();
+    await expect(firstRow).toBeInViewport({ timeout: 4000 });
+    await expect(firstRow).toContainText('远程工作空间一');
+    await expect(dialog.getByRole('status')).toContainText('等待同步：远程工作空间二');
+    await expect(secondRow).toHaveCount(0);
+
+    resumeRunning();
+    await expect(secondRow).toBeInViewport();
+    await expect(secondRow).toContainText('远程工作空间二');
+    await expect(firstRow).toBeInViewport();
+    await expect(localRow).toBeInViewport();
+    await expect(dialog.getByRole('status')).toHaveCount(0);
+    await dialog.getByRole('button', { name: '关闭运行中列表' }).tap();
+    await expect(trigger).toHaveText('运行中3');
+  } finally {
+    resumeRunning();
+    resumeActivity();
+    await browserPage.unrouteAll({ behavior: 'wait' });
+  }
+});
+
+test('the mobile running dialog lists and opens active sessions with questions or approvals', async ({
+  app: { browserPage, account, session, workspace },
+  local,
+  monitor,
+}) => {
+  const approvalTitle = '仍在运行且待审批的会话';
+  const questionTitle = '仍在运行且待答复的会话';
+  const approval = await monitor.addWorkspace('有审批的工作空间', approvalTitle);
+  const question = await monitor.addWorkspace('有问题的工作空间', questionTitle);
+  const approvalPath = `/api/workspaces/${approval.id}/sessions/attention`;
+  const questionPath = `/api/workspaces/${question.id}/sessions/attention`;
+  await browserPage.route(
+    (url) => url.pathname === approvalPath || url.pathname === questionPath,
+    async (route) => {
+      const response = await route.fetch();
+      const snapshot: AttentionSnapshot = await response.json();
+      const session = snapshot.running[0];
+      const now = Date.now();
+      if (new URL(route.request().url()).pathname === approvalPath) {
+        snapshot.approvals.requests = [
+          {
+            id: 'test-approval',
+            threadId: session.id,
+            session,
+            title: '是否继续',
+            createdAt: now,
+            expiresAt: now + 60000,
+          },
+        ];
+      } else {
+        snapshot.questions = [{ id: 'test-question', session, title: '选择范围', createdAt: now }];
+      }
+      await route.fulfill({ response, json: snapshot });
+    },
+  );
+  try {
+    await account.setUpOwner(monitor.setupKey, monitor.credentials, `/?workspace=${local.id}&view=attention`);
+    const pending = browserPage.getByRole('region', { name: '待处理' });
+    await expect(pending.getByText(approvalTitle, { exact: true })).toBeVisible();
+    await expect(pending.getByText(questionTitle, { exact: true })).toBeVisible();
+    const trigger = browserPage.getByRole('button', { name: '查看运行中的会话' });
+    await trigger.tap();
+    const dialog = browserPage.getByRole('dialog', { name: '运行中的会话' });
+    const approvalRow = dialog.getByRole('button', { name: new RegExp(approvalTitle) });
+    const questionRow = dialog.getByRole('button', { name: new RegExp(questionTitle) });
+    await expect(approvalRow).toBeInViewport({ timeout: 4000 });
+    await expect(questionRow).toBeInViewport();
+    await expect(approvalRow).toContainText('有审批的工作空间');
+    await expect(questionRow).toContainText('有问题的工作空间');
+    await expect(dialog.getByRole('button', { name: new RegExp(localTitle) })).toBeInViewport();
+    await questionRow.tap();
+    await expect(dialog).toBeHidden();
+    await expect(workspace.workspaceSelector).toHaveValue(question.id);
+    await expect(session.heading(questionTitle)).toBeVisible();
+    await expect(trigger).toHaveText('运行中3');
+  } finally {
+    await browserPage.unrouteAll({ behavior: 'wait' });
+  }
 });
 
 test('a touch viewport can open a session and return to the list without horizontal overflow', async ({

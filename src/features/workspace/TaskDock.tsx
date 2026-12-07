@@ -2,12 +2,12 @@ import { ChevronRight, LayoutGrid, Layers3, ListTodo, Radio, X } from 'lucide-re
 import { useLayoutEffect, useRef, useState } from 'react';
 import { cx, relative } from '../../shared/format';
 import { navigateWorkspace, openOverview } from '../../workspace-scope';
-import type { AttentionWorkspace } from '../../attention-types';
-import { runningTasks } from './running-overview-model';
+import { workspaceSessionKey } from './session-list-model';
+import type { useSessionList } from './useSessionList';
 
 export function TaskDock({
   mobile,
-  groups,
+  runningList,
   workspaceId,
   selected,
   onHome,
@@ -16,7 +16,10 @@ export function TaskDock({
   sessions,
 }: {
   mobile: boolean;
-  groups: AttentionWorkspace[];
+  runningList: Pick<
+    ReturnType<typeof useSessionList>,
+    'sessions' | 'total' | 'listWarningLabels' | 'pendingWorkspaceNames' | 'listBusy' | 'loadList'
+  >;
   workspaceId: string;
   selected?: string;
   onHome: () => void;
@@ -27,8 +30,8 @@ export function TaskDock({
   const [opened, setOpened] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
-  const running = runningTasks(groups);
-  const unavailable = groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name);
+  const { sessions: running, total, listWarningLabels, pendingWorkspaceNames, listBusy, loadList } =
+    runningList;
   const close = () => {
     dialog.current?.close();
     trigger.current?.focus({ preventScroll: true });
@@ -81,16 +84,19 @@ export function TaskDock({
           type="button"
           className="running-sessions-trigger"
           aria-label="查看运行中的会话"
-          aria-description={mobile ? undefined : `${running.length} 个运行中的会话`}
+          aria-description={`${total} 个运行中的会话`}
           aria-haspopup="dialog"
           aria-expanded={opened}
           aria-controls={opened ? 'running-sessions' : undefined}
           title={mobile ? undefined : '运行中的会话'}
-          onClick={() => setOpened(true)}
+          onClick={() => {
+            setOpened(true);
+            void loadList(false, true);
+          }}
         >
           <Radio size={18} aria-hidden="true" />
           {mobile && '运行中'}
-          {(!mobile || running.length > 0) && <span>{running.length}</span>}
+          {(!mobile || total > 0) && <span>{total}</span>}
         </button>
       </nav>
       {opened && (
@@ -128,21 +134,24 @@ export function TaskDock({
               {!mobile && closeButton}
             </header>
             <div className="running-sessions-list">
-              {unavailable.length > 0 && <p role="status">未同步：{unavailable.join('、')}</p>}
-              {!running.length && <p>已同步的工作空间中暂无运行中的会话。</p>}
-              {running.map(({ workspace, session }) => {
-                const current = workspace.id === workspaceId && session.id === selected;
+              {listWarningLabels.length > 0 && <p role="status">未同步：{listWarningLabels.join('、')}</p>}
+              {pendingWorkspaceNames.length > 0 && (
+                <p role="status">等待同步：{pendingWorkspaceNames.join('、')}</p>
+              )}
+              {!listBusy && !running.length && <p>已同步的工作空间中暂无运行中的会话。</p>}
+              {running.map((session) => {
+                const current = session.workspaceId === workspaceId && session.id === selected;
                 return (
                   <button
                     type="button"
-                    key={`${workspace.id}:${session.id}`}
+                    key={workspaceSessionKey(session)}
                     className={cx(current && 'active')}
                     aria-current={current ? 'page' : undefined}
                     onClick={() => {
                       close();
                       if (!current)
                         navigateWorkspace(
-                          workspace.id,
+                          session.workspaceId,
                           session.id,
                           new URLSearchParams({ view: 'all' }),
                         );
@@ -151,13 +160,18 @@ export function TaskDock({
                     <div>
                       <strong>{session.title || '未命名会话'}</strong>
                       <small>
-                        {workspace.name} · {session.project} · {relative(session.updatedAt)}
+                        {session.workspaceName} · {session.project} · {relative(session.updatedAt)}
                       </small>
                     </div>
                     <ChevronRight size={16} aria-hidden="true" />
                   </button>
                 );
               })}
+              {running.length < total && (
+                <button type="button" disabled={listBusy} onClick={() => void loadList(true)}>
+                  {listBusy ? '正在加载…' : '加载更多'}
+                </button>
+              )}
             </div>
             {mobile && <footer>{closeButton}</footer>}
           </div>

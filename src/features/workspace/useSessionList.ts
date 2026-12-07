@@ -151,14 +151,14 @@ export function useSessionList({
     const listWarningLabels = workspaces
       .filter((workspace) => !workspace.online)
       .map((workspace) => `${workspace.name}（离线）`);
+    const pendingWorkspaceNames: string[] = [];
     let total = 0;
     let failed = 0;
-    let waitingForFirst = false;
     let waitingForMore = false;
     for (const { id, name } of online) {
       const result = current?.results.get(id);
       if (!result) {
-        waitingForFirst = true;
+        pendingWorkspaceNames.push(name);
       } else if (result === 'failed') {
         failed++;
         listWarningLabels.push(`${name}（加载失败）`);
@@ -180,9 +180,11 @@ export function useSessionList({
         ? `暂不可查询：${listWarningLabels.join('、')}。将自动重试。`
         : '',
       listWarningLabels,
+      pendingWorkspaceNames,
       listBusy:
         enabled &&
-        ((!sessions.length && waitingForFirst) || (sessions.length < limit && waitingForMore)),
+        ((!sessions.length && pendingWorkspaceNames.length > 0) ||
+          (sessions.length < limit && waitingForMore)),
       loadList,
     };
   }, [state, search, pageSize, workspaces, enabled, sort, loadList]);
