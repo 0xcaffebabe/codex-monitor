@@ -54,6 +54,11 @@ npm start -- --mode client --server-url "ws://192.168.1.10:9902" --workspace-id 
 | `--workspace-id` | `-WorkspaceId` | `MONITOR_WORKSPACE_ID` | 注册的工作空间 ID |
 | `--client-key` | `-ClientKey` | `MONITOR_CLIENT_KEY` | 43 字符 base64url AES 密钥 |
 | `--client-key-file` | `-ClientKeyFile` | `MONITOR_CLIENT_KEY_FILE` | 保存密钥的私有文本文件 |
+| `--ssh-host` | `-SshHost` | `MONITOR_SSH_HOST` | 启用 SSH 代理，接受主机名、IP 或 SSH 别名 |
+| `--ssh-user` | `-SshUser` | `MONITOR_SSH_USER` | SSH 登录用户，默认沿用 OpenSSH 配置 |
+| `--ssh-port` | `-SshPort` | `MONITOR_SSH_PORT` | SSH 服务端口，默认沿用 OpenSSH 配置，通常为 22 |
+| `--ssh-socks-port` | `-SshSocksPort` | `MONITOR_SSH_SOCKS_PORT` | Client 本地 `127.0.0.1` 上的 SOCKS 端口，默认 1080 |
+| `--ssh-identity-file` | `-SshIdentityFile` | `MONITOR_SSH_IDENTITY_FILE` | 可选的 SSH 身份文件 |
 | `--codex-home` | `-CodexHome` | `CODEX_HOME` | 默认当前用户的 `.codex` |
 | `--data-dir` | `-DataDir` | `MONITOR_DATA_DIR` | Client 默认 `.monitor-client` |
 | `--poll-ms` | `-PollMs` | `MONITOR_POLL_MS` | 历史轮询间隔，默认 1,500 毫秒，最小 500 |
@@ -81,6 +86,23 @@ npm run client -- --help
 ```
 
 启动器重复执行相同配置和构建会复用已运行的进程；发现后端构建已更新或显式传入 `-Build` 时，会核对进程身份并重启以加载新版本，防止新网页仍连接旧后端。配置不同会提示先停止再启动。直接运行 `npm run build` 只更新磁盘文件，随后还需运行启动器或重启由服务管理器维护的 Server / client。多个 client 可指定各自的数据目录独立启动。旧版启动器将 client 进程记录保存在 `.monitor`，升级前应先停止旧进程；若升级后仍遗留旧进程，可用 `stop.cmd -Mode standalone` 按旧记录停止。
+
+### 通过 SSH 代理连接 Server
+
+在独立 Client 的启动命令中追加 `--ssh-host`。`--server-url` 填从 SSH 主机能访问的 Server 地址。Server 和 SSH 主机在同一台机器时，可以填写该机器的回环地址。
+
+```sh
+npm run client -- \
+  --server-url ws://127.0.0.1:9902 \
+  --workspace-id '注册的工作空间ID' --client-key-file ./client.key \
+  --ssh-host ssh.example.com --ssh-user user --ssh-port 2222
+```
+
+macOS 后台使用相同参数执行 `./start.sh`。Windows 后台可以在 `start.cmd -Mode client` 的连接参数后追加 `-SshHost ssh.example.com -SshUser user -SshPort 2222`。
+
+Client 从 `PATH` 启动 OpenSSH。SSH 主机需要允许 TCP 转发，认证使用可非交互登录的 SSH 密钥或 SSH agent，主机密钥按本机 OpenSSH 配置校验。需指定身份文件时加 `--ssh-identity-file`。
+
+Client 启动 `ssh -N -D 127.0.0.1:1080` 后，通过该 SOCKS5 隧道建立 `ws` 或 `wss` 连接。Server 域名由 SSH 主机解析。请求、附件和通知都随这条加密连接传输，本机工作空间请求继续访问 Client 的回环 HTTP 接口。隧道失败时 Client 保持离线并重试，停止 Client 时关闭隧道。1080 已被占用或本机运行多个 Client 时，为各 Client 指定可用的 `--ssh-socks-port`。
 
 ## 添加远程 client
 

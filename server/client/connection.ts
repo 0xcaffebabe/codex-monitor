@@ -1,6 +1,8 @@
 import os from 'node:os';
 import { randomUUID } from 'node:crypto';
+import type { Agent } from 'node:http';
 import { PassThrough, Readable } from 'node:stream';
+import { checkServerIdentity, type ConnectionOptions as TlsOptions } from 'node:tls';
 import { WebSocket } from 'ws';
 import type { AuthStore } from '../auth.js';
 import { buildCommitAt } from '../build-info.js';
@@ -21,7 +23,8 @@ import {
   type Frame,
 } from '../transport/protocol.js';
 import { createClientRuntime } from './runtime.js';
-import { clientConnectionUrl } from './config.js';
+import { clientConnectionUrl, type ClientConnectionConfig } from './config.js';
+import { SshProxy } from './ssh-proxy.js';
 import { NotificationReporter } from '../notifications/reporter.js';
 import type { LarkReplyAttachment } from '../notifications/lark-replies.js';
 import {
@@ -33,10 +36,7 @@ import { HostResourceSampler } from './resources.js';
 import { HOST_RESOURCE_INTERVAL_MS } from '../../src/workspaces.js';
 import type { ClientUpdateChannel, UpdateStatus } from './update-channel.js';
 
-export type ClientOptions = {
-  serverUrl: string;
-  workspaceId: string;
-  key: string;
+export type ClientOptions = ClientConnectionConfig & {
   config: Config;
   services?: WorkspaceServices & { store?: AuthStore };
   onStatus?: (status: 'connected' | 'disconnected', reason?: string) => void;
@@ -100,8 +100,10 @@ export class MonitorClient {
     }
   >();
   private url: URL;
+  private readonly sshProxy?: SshProxy;
   private constructor(private options: ClientOptions) {
     this.url = clientConnectionUrl(options);
+    if (options.sshProxy) this.sshProxy = new SshProxy(options.sshProxy);
     this.delay = options.reconnectMs ?? 1000;
     if (options.updates) options.updates.onStatus = (status) => this.reportUpdate(status);
   }
@@ -141,7 +143,7 @@ export class MonitorClient {
       options.config.pollMs,
       (report) => client.reportNotifications(report),
     );
-    client.connect();
+    void client.connect();
     return client;
   }
   get connected() {
@@ -188,25 +190,53 @@ export class MonitorClient {
       });
     });
   }
-  private connect() {
+  private safeDetail(value: string, proof?: string) {
+    value = value.replaceAll(this.options.key, '[redacted]');
+    if (proof) value = value.replaceAll(proof, '[redacted]');
+    return value.replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ').slice(0, 500);
+  }
+
+  private disconnected(reason: string) {
+    this.options.onStatus?.('disconnected', reason);
     if (this.stopped) return;
+    this.reconnectTimer = setTimeout(() => void this.connect(), this.delay);
+    this.delay = Math.min(this.delay * 2, 30000);
+  }
+
+  private async connect() {
+    if (this.stopped) return;
+    let agent: Agent | undefined;
+    if (this.sshProxy) {
+      try {
+        agent = await this.sshProxy.connect();
+      } catch (error) {
+        if (!this.stopped) this.disconnected(this.safeDetail((error as Error).message));
+        return;
+      }
+      if (this.stopped) return;
+    }
     const proof = connectionProof(this.options.key, this.options.workspaceId);
-    const socket = new WebSocket(this.url, {
+    // With a SOCKS socket, TLS must verify the original hostname even for IP literals.
+    const tls: Pick<TlsOptions, 'checkServerIdentity'> =
+      agent && this.url.protocol === 'wss:'
+        ? {
+            checkServerIdentity: (_host, cert) =>
+              checkServerIdentity(this.url.hostname.replace(/^\[(.*)\]$/, '$1'), cert),
+          }
+        : {};
+    const socketOptions = {
+      ...tls,
+      agent,
       headers: { Authorization: proof },
       maxPayload: MAX_FRAME,
       perMessageDeflate: false,
       handshakeTimeout: 10000,
-    });
+    };
+    const socket = new WebSocket(this.url, socketOptions);
     this.socket = socket;
     let alive = true;
     let encrypted = false;
     let failure = '';
-    const safeDetail = (value: string) =>
-      value
-        .replaceAll(this.options.key, '[redacted]')
-        .replaceAll(proof, '[redacted]')
-        .replace(/[\x00-\x1f\x7f-\x9f\u2028\u2029]/g, ' ')
-        .slice(0, 500);
     const handshake = setTimeout(() => {
       if (!this.ready) {
         failure ||= '加密握手超时（15 秒）；请检查两端版本和 Server 日志';
@@ -433,7 +463,7 @@ export class MonitorClient {
       socket.terminate();
     });
     socket.on('error', (error: NodeJS.ErrnoException) => {
-      failure ||= safeDetail(`${error.code ? error.code + ': ' : ''}${error.message}`);
+      failure ||= this.safeDetail(`${error.code ? error.code + ': ' : ''}${error.message}`, proof);
     });
     socket.on('close', (code, reason) => {
       clearTimeout(handshake);
@@ -453,12 +483,8 @@ export class MonitorClient {
         pending.reject(new Error('Notification server disconnected'));
       }
       this.notificationReports.clear();
-      const detail = failure || safeDetail(reason.toString());
-      this.options.onStatus?.('disconnected', `WebSocket ${code}${detail ? ': ' + detail : ''}`);
-      if (!this.stopped) {
-        this.reconnectTimer = setTimeout(() => this.connect(), this.delay);
-        this.delay = Math.min(this.delay * 2, 30000);
-      }
+      const detail = failure || this.safeDetail(reason.toString(), proof);
+      this.disconnected(`WebSocket ${code}${detail ? ': ' + detail : ''}`);
     });
   }
   private startResourceReporting(socket: WebSocket, readUptime: boolean) {
@@ -669,6 +695,7 @@ export class MonitorClient {
   }
   async close() {
     this.stopped = true;
+    const proxyClosed = this.sshProxy?.close();
     clearTimeout(this.reconnectTimer);
     clearInterval(this.heartbeat);
     clearInterval(this.resourceTimer);
@@ -679,6 +706,7 @@ export class MonitorClient {
         socket.terminate();
       });
     }
+    await proxyClosed;
     await this.notificationConfiguration;
     await this.reporter.close();
     await this.runtime.close();

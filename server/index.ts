@@ -40,13 +40,15 @@ const root = process.cwd();
 const entry = fileURLToPath(import.meta.url);
 const supervised =
   config.mode === 'client' && !!process.send && process.env.MONITOR_CLIENT_WORKER === '1';
-if (
-  !supervised &&
+const updatesAvailable =
   config.mode === 'client' &&
   buildDependencies &&
   path.relative(root, entry) === path.join('dist', 'server.mjs') &&
-  existsSync(path.join(root, '.git'))
-) {
+  existsSync(path.join(root, '.git'));
+// The Windows background launcher terminates the parent process. IPC disconnect
+// lets its worker close OpenSSH even when the client runs outside a Git checkout.
+const superviseSsh = process.platform === 'win32' && startup.client?.sshProxy;
+if (!supervised && (updatesAvailable || superviseSsh)) {
   await superviseClient(root, entry);
 } else {
   await run();
@@ -61,7 +63,7 @@ async function run() {
     client = await MonitorClient.start({
       config,
       ...startup.client!,
-      updates: supervised ? new ClientUpdateChannel() : undefined,
+      updates: supervised && updatesAvailable ? new ClientUpdateChannel() : undefined,
       onStatus: (status, reason) => logger.log(`Client ${status}${reason ? ': ' + reason : ''}`),
     });
     logger.log(`Codex Monitor client: ${config.codexHome}`);

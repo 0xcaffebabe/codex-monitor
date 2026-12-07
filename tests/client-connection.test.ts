@@ -1,14 +1,18 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
-import { once } from 'node:events';
+import childProcess, { type ChildProcess, type SpawnOptions } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { mkdtempSync, rmSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { createServer as createTcpServer } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { WebSocketServer } from 'ws';
-import { MonitorClient } from '../server/client/connection.js';
+import { MonitorClient, type ClientOptions } from '../server/client/connection.js';
 import {
   PROTOCOL_VERSION,
   readFrame,
@@ -19,6 +23,7 @@ import {
 async function probe(
   t: TestContext,
   upgrade: (req: IncomingMessage, socket: Duplex, head: Buffer) => void,
+  options: Pick<ClientOptions, 'sshProxy' | 'onStatus'> & { serverHost?: string } = {},
 ) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-connection-'));
   const sockets = new Set<Duplex>();
@@ -52,22 +57,26 @@ async function probe(
       secure: false,
       desktopAutoStart: false,
     },
-    serverUrl: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    serverUrl: `http://${options.serverHost ?? '127.0.0.1'}:${(server.address() as { port: number }).port}`,
     workspaceId,
     key,
     reconnectMs: 50,
+    sshProxy: options.sshProxy,
     onStatus: (status, reason) => {
+      options.onStatus?.(status, reason);
       if (status === 'disconnected') disconnected(reason || '');
       else connected();
     },
   });
+  let closing: Promise<void> | undefined;
+  const closeClient = () => (closing ??= client.close());
   t.after(async () => {
-    await client.close();
+    await closeClient();
     for (const socket of sockets) socket.destroy();
     await new Promise<void>((resolve) => server.close(() => resolve()));
     rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   });
-  return { client, server, key, workspaceId, failure, ready };
+  return { client, server, key, workspaceId, failure, ready, closeClient };
 }
 
 test(
@@ -165,6 +174,112 @@ test('client explains a server channel protocol mismatch', { timeout: 15000 }, a
   assert.match(reason, /WebSocket 1008: 协议版本不一致/);
   assert.match(reason, new RegExp(`Server ${PROTOCOL_VERSION - 1}，Client ${PROTOCOL_VERSION}`));
 });
+
+test(
+  'client waits for its own SSH proxy, tunnels the encrypted connection and recovers after exit',
+  { timeout: 15000 },
+  async (t) => {
+    const fixture = fileURLToPath(new URL('./fixtures/ssh-socks.mjs', import.meta.url));
+    const spawn = childProcess.spawn;
+    const attempts: { child: ChildProcess; args: readonly string[] }[] = [];
+    const mock = t.mock.method(
+      childProcess,
+      'spawn',
+      (command: string, args: readonly string[], options: SpawnOptions) => {
+        if (command !== 'ssh') return spawn(command, args, options);
+        const child = spawn(process.execPath, [fixture, ...args], options);
+        attempts.push({ child, args });
+        return child;
+      },
+    );
+    syncBuiltinESMExports();
+    t.after(() => {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    });
+
+    let foreignConnections = 0;
+    const occupied = createTcpServer((socket) => {
+      foreignConnections++;
+      socket.destroy();
+    });
+    occupied.listen(0, '127.0.0.1');
+    t.after(() => {
+      occupied.close();
+    });
+    await once(occupied, 'listening');
+    const socksPort = (occupied.address() as { port: number }).port;
+
+    const status = new EventEmitter();
+    const wss = new WebSocketServer({ noServer: true });
+    t.after(() => wss.close());
+    let upgrades = 0;
+    const f = await probe(
+      t,
+      (req, socket, head) => {
+        upgrades++;
+        assert.match(req.headers.host ?? '', /^localhost:\d+$/);
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on('error', () => {});
+          startServerChannel(ws, f.key, req.headers.authorization!);
+          ws.on('message', (raw) => {
+            assert.equal(readFrame(ws, raw).type, 'hello');
+            void sendFrame(ws, {
+              type: 'welcome',
+              version: PROTOCOL_VERSION,
+              workspaceId: f.workspaceId,
+            });
+          });
+        });
+      },
+      {
+        serverHost: 'localhost',
+        sshProxy: {
+          host: 'ssh.example.invalid',
+          user: 'user',
+          port: 2222,
+          socksPort,
+          identityFile: 'ssh key',
+        },
+        onStatus: (state) => status.emit(state),
+      },
+    );
+
+    assert.match(await f.failure, /SSH proxy .*Address already in use/);
+    assert.equal(foreignConnections, 0);
+    assert.equal(upgrades, 0);
+    await new Promise<void>((resolve) => occupied.close(() => resolve()));
+    await f.ready;
+    const first = attempts.at(-1)!;
+    assert.deepEqual(first.args.slice(0, 3), ['-N', '-D', `127.0.0.1:${socksPort}`]);
+    assert.deepEqual(first.args.slice(-8), [
+      '-p',
+      '2222',
+      '-l',
+      'user',
+      '-i',
+      'ssh key',
+      '--',
+      'ssh.example.invalid',
+    ]);
+    assert.equal(upgrades, 1);
+
+    const reconnected = once(status, 'connected');
+    f.client.reconnect();
+    await reconnected;
+    assert.equal(attempts.at(-1), first, 'a healthy tunnel survives a WebSocket reconnect');
+    const recovered = once(status, 'connected');
+    first.child.kill();
+    await recovered;
+    assert.notEqual(attempts.at(-1), first, 'the client starts a new tunnel after SSH exits');
+    assert.equal(upgrades, 3);
+
+    const replacement = attempts.at(-1)!.child;
+    const exited = once(replacement, 'exit');
+    await f.closeClient();
+    await exited;
+  },
+);
 
 test(
   'client preserves the server close reason while redacting keys and control characters',

@@ -10,6 +10,7 @@ import { clientConnectionUrl } from '../server/client/config.js';
 const key = randomBytes(32).toString('base64url'),
   workspace = randomUUID();
 const connectionArgs = ['--server-url', 'ws://localhost:4317', '--workspace-id', workspace];
+const clientArgs = ['--mode', 'client', ...connectionArgs, '--client-key', key];
 
 test('CLI options override inherited settings without mutating the environment', () => {
   const inherited = {
@@ -141,6 +142,49 @@ test('base64url keys beginning with a dash work as ordinary option values', () =
   );
   if (startup.help) throw new Error('Expected startup settings');
   assert.equal(startup.client?.key, dashKey);
+});
+
+test('SSH proxy configuration is opt-in and combines CLI overrides with the environment', () => {
+  const direct = startupFromArgs(clientArgs, {});
+  if (direct.help) throw new Error('Expected startup settings');
+  assert.equal(direct.client?.sshProxy, undefined);
+
+  const defaults = startupFromArgs([...clientArgs, '--ssh-host', 'my-jump-host'], {});
+  if (defaults.help) throw new Error('Expected startup settings');
+  assert.equal(defaults.client?.sshProxy?.host, 'my-jump-host');
+  assert.equal(defaults.client?.sshProxy?.socksPort, 1080);
+  assert.equal(defaults.client?.sshProxy?.port, undefined);
+
+  const configured = startupFromArgs(
+    [...clientArgs, '--ssh-host=[::1]', '--ssh-user', 'user', '--ssh-port', '2222'],
+    {
+      MONITOR_SSH_HOST: 'old-host',
+      MONITOR_SSH_USER: 'old-user',
+      MONITOR_SSH_PORT: '22',
+      MONITOR_SSH_SOCKS_PORT: '1081',
+      MONITOR_SSH_IDENTITY_FILE: 'private ssh key',
+    },
+  );
+  if (configured.help) throw new Error('Expected startup settings');
+  assert.deepEqual(configured.client?.sshProxy, {
+    host: '::1',
+    user: 'user',
+    port: 2222,
+    socksPort: 1081,
+    identityFile: 'private ssh key',
+  });
+
+  for (const [args, expected] of [
+    [['--ssh-user', 'user'], /requires? --ssh-host/],
+    [['--ssh-host', 'ssh://example.com'], /--ssh-host/],
+    [['--ssh-host', '[]'], /--ssh-host/],
+    [['--ssh-host=-oProxyCommand=example'], /--ssh-host/],
+    [['--ssh-host', 'localhost', '--ssh-user', 'user;command'], /--ssh-user/],
+    [['--ssh-host', 'localhost', '--ssh-port', '22.5'], /--ssh-port/],
+    [['--ssh-host', 'localhost', '--ssh-socks-port', '65536'], /--ssh-socks-port/],
+  ] as const) {
+    assert.throws(() => startupFromArgs([...clientArgs, ...args], {}), expected);
+  }
 });
 
 test('invalid arguments and connection settings fail without including secret values', () => {

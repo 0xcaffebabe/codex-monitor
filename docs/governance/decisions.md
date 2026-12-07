@@ -155,3 +155,9 @@ Windows 帮助进程在同一个进程句柄上复核创建时间及会话标识
 macOS 辅助程序从同一账户进程的初始环境提取 `CODEX_THREAD_ID`。它排除 Codex、ChatGPT、Monitor 和启动链，跳过系统限制读取或归属无法确认的进程。预览身份包含进程创建时间和 PID 版本，终止时重新核对身份及会话标识。辅助程序使用 audit token 发送信号，内核复核 PID 版本后终止目标，辅助程序收到退出事件后报告成功。
 
 正常构建使用 Xcode Command Line Tools 将辅助程序编译到服务端产物旁。Client 启动时探测内核是否支持按 audit token 发信号，探测通过后发布清理能力。接口及原生回归覆盖同标识的参数与环境变量区分、身份过期、受保护的可执行文件、会话状态变化、加密转发和端口释放。
+
+## ADR-023 SSH SOCKS 隧道由主动连接的 Client 管理
+
+独立 Client 可通过启动配置使用 OpenSSH 动态转发。Client 拥有前台 SSH 子进程，并在确认该进程建立回环监听后通过 SOCKS5 打开主动 WebSocket。域名由 SSH 主机解析，WSS 校验 Server 地址对应的证书。工作空间的本地 HTTP 适配器沿用直接回环连接。
+
+关闭 Client 会结束 SSH 子进程。Windows 后台启动器结束父进程时，子进程通过 IPC 断开进入正常关闭流程。WebSocket 退避重连复用仍可用的隧道，进程退出后重新创建。启用代理的 Client 在隧道失败时保持离线。`npm run check` 覆盖端口冲突、加密握手、隧道复用、断开恢复和进程回收。

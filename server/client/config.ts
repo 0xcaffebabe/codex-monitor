@@ -1,9 +1,49 @@
 import { readFileSync } from 'node:fs';
+import { isIP } from 'node:net';
+
+export interface SshProxyConfig {
+  host: string;
+  user?: string;
+  port?: number;
+  socksPort: number;
+  identityFile?: string;
+}
 
 export interface ClientConnectionConfig {
   serverUrl: string;
   workspaceId: string;
   key: string;
+  sshProxy?: SshProxyConfig;
+}
+
+function sshPort(value: string | undefined, name: string) {
+  if (!value) return undefined;
+  const port = Number(value);
+  if (!/^\d+$/.test(value) || port < 1 || port > 65535)
+    throw new Error(`${name} must be an integer from 1 to 65535`);
+  return port;
+}
+
+function sshProxyFromEnv(env: NodeJS.ProcessEnv): SshProxyConfig | undefined {
+  const configuredHost = env.MONITOR_SSH_HOST;
+  const user = env.MONITOR_SSH_USER || undefined;
+  const port = sshPort(env.MONITOR_SSH_PORT, '--ssh-port (MONITOR_SSH_PORT)');
+  const socksPort = sshPort(env.MONITOR_SSH_SOCKS_PORT, '--ssh-socks-port (MONITOR_SSH_SOCKS_PORT)');
+  const identityFile = env.MONITOR_SSH_IDENTITY_FILE || undefined;
+  if (!configuredHost) {
+    if (user || port || socksPort || identityFile)
+      throw new Error('SSH options require --ssh-host (MONITOR_SSH_HOST)');
+    return undefined;
+  }
+  const host = configuredHost.replace(/^\[(.*)\]$/, '$1');
+  // OpenSSH can substitute the host and login into shell commands in the user's SSH config.
+  if (isIP(host) !== 6 && !/^\w[\w.-]*$/.test(host))
+    throw new Error('--ssh-host (MONITOR_SSH_HOST) must be a hostname, IP address or SSH alias');
+  if (user && !/^\w[\w.@-]*$/.test(user))
+    throw new Error('--ssh-user (MONITOR_SSH_USER) must be an SSH login name');
+  if (identityFile?.includes('\0'))
+    throw new Error('--ssh-identity-file (MONITOR_SSH_IDENTITY_FILE) must be a file path');
+  return { host, user, port, socksPort: socksPort ?? 1080, identityFile };
 }
 
 /** Validate before creating local databases or starting the desktop watchdog. */
@@ -51,5 +91,6 @@ export function clientConnectionFromEnv(env: NodeJS.ProcessEnv): ClientConnectio
     key,
   };
   clientConnectionUrl(connection);
-  return connection;
+  const sshProxy = sshProxyFromEnv(env);
+  return sshProxy ? { ...connection, sshProxy } : connection;
 }

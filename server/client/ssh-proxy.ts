@@ -1,0 +1,102 @@
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { SocksProxyAgent } from 'socks-proxy-agent';
+import type { SshProxyConfig } from './config.js';
+
+export class SshProxy {
+  private tunnel?: ReturnType<SshProxy['startTunnel']>;
+  private stopped = false;
+
+  constructor(private readonly config: SshProxyConfig) {}
+
+  async connect() {
+    if (this.stopped) throw new Error('SSH proxy is closed');
+    return (this.tunnel ??= this.startTunnel()).ready;
+  }
+
+  async close() {
+    this.stopped = true;
+    await this.tunnel?.stop();
+  }
+
+  private startTunnel() {
+    const { host, user, port, socksPort, identityFile } = this.config;
+    const listen = `127.0.0.1:${socksPort}`;
+    const agent = new SocksProxyAgent(`socks5h://${listen}`);
+    const args = [
+      '-N',
+      '-D',
+      listen,
+      '-o',
+      'BatchMode=yes',
+      '-o',
+      'ConnectTimeout=10',
+      '-o',
+      'ExitOnForwardFailure=yes',
+      '-o',
+      'ServerAliveInterval=15',
+      '-o',
+      'ServerAliveCountMax=3',
+      '-o',
+      'ClearAllForwardings=no',
+      '-o',
+      'ControlPath=none',
+      '-o',
+      'IgnoreUnknown=ForkAfterAuthentication',
+      '-o',
+      'ForkAfterAuthentication=no',
+      '-o',
+      'PermitLocalCommand=no',
+      '-o',
+      'LogLevel=DEBUG1',
+    ];
+    if (port !== undefined) args.push('-p', String(port));
+    if (user) args.push('-l', user);
+    if (identityFile) args.push('-i', identityFile);
+    const child = spawn('ssh', [...args, '--', host], {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+    });
+
+    const closed = new Promise<void>((resolve) => child.once('close', () => resolve()));
+    let killTimer: ReturnType<typeof setTimeout> | undefined;
+    function stop() {
+      if (child.pid && child.exitCode === null && child.signalCode === null && !killTimer) {
+        child.kill();
+        killTimer = setTimeout(() => child.kill('SIGKILL'), 1000);
+      }
+      return closed;
+    }
+
+    const ready = new Promise<SocksProxyAgent>((resolve, reject) => {
+      let diagnostic = '';
+      let failure = '';
+      const startupTimer = setTimeout(() => {
+        failure = 'startup timed out';
+        void stop();
+      }, 20000);
+      createInterface({ input: child.stderr, crlfDelay: Infinity }).on('line', (line) => {
+        // OpenSSH enters its client loop after setting up local forwards. Probing the port
+        // alone could mistake an existing listener for the forwarding owned by this process.
+        if (line === 'debug1: Entering interactive session.' && !killTimer) {
+          clearTimeout(startupTimer);
+          resolve(agent);
+        } else if (!/^debug[123]: /.test(line)) {
+          diagnostic = `${diagnostic} ${line.trim()}`.trim().slice(-400);
+        }
+      });
+      child.on('error', (error: NodeJS.ErrnoException) => {
+        failure ||= error.code === 'ENOENT' ? 'OpenSSH (ssh) was not found on PATH' : error.message;
+      });
+      child.once('close', (code, signal) => {
+        clearTimeout(startupTimer);
+        clearTimeout(killTimer);
+        this.tunnel = undefined;
+        agent.destroy();
+        const reason = failure || `ssh exited (${code ?? signal})`;
+        reject(new Error(`SSH proxy ${listen}: ${reason}${diagnostic ? `: ${diagnostic}` : ''}`));
+      });
+    });
+    return { ready, stop };
+  }
+}

@@ -39,6 +39,7 @@ flowchart TD
 | 设计与布局 | `styles.css` 有序导入、`styles/*`、`shared/ui` | 保留 CSS 覆盖顺序；通用展示不反向依赖业务 feature |
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
+| Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
 | 本机能力装配 | `workspace-runtime.ts` | 创建依赖并负责 close；不把业务继续堆进入口 |
 | 控制请求/幂等/队列 | `control.ts`、`message-queue.ts` | 用户请求的持久回执与队列语义不同于原生执行会话；与 native-control 分别持有 keyed executor |
 | 原生运行时与桌面所有权 | `native-control.ts`、`native.ts`、`desktop.ts` | 一个会话不得出现第二 writer；不确定发送不能自动重放 |
@@ -59,6 +60,7 @@ flowchart TD
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |
+| SSH SOCKS 隧道 | 启用代理的 MonitorClient 实例 | 隧道就绪后才连接 Server，隧道退出后随 WebSocket 退避重建，关闭 Client 时回收 |
 | 会话执行/审批 | NativeDesktopControl / native runtimes | 原请求进程/会话绑定，断连取消审批，禁止在替代进程重放 |
 | 控制请求/队列/附件绑定 | Client SQLite 的 control/queue/upload tables | 请求 ID 幂等，发送结果不确定时保留事实不自动重试 |
 | Codex 会话与历史 | Codex SQLite / JSONL | 只读读取，可容忍版本差异/部分写入；Monitor 缓存不是事实权威 |

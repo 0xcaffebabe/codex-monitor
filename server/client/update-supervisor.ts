@@ -75,7 +75,7 @@ export async function superviseClient(root: string, entry: string) {
   let worker: ChildProcess | undefined;
   let job: Promise<void> | undefined;
   let status: UpdateStatus | undefined;
-  let installed = buildDependencies ?? dependencyHash(root);
+  let installed = buildDependencies;
 
   function notify(child: ChildProcess | undefined, message: object) {
     if (child?.connected) child.send(message, () => {});

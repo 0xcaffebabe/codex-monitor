@@ -63,7 +63,7 @@ server/
   server-app.ts            # Server Web、认证和工作空间网关
   workspaces/              # 持久注册、签名握手、请求路由、背压与连接管理
   transport/protocol.ts    # 固定 AES-256-GCM、本次握手绑定、上传/响应分片与协议校验
-  client/                  # 连接配置校验、主动 ws、重连、本地临时授权与 loopback HTTP 适配器
+  client/                  # 连接配置、主动 ws 与 SSH SOCKS 隧道、本地临时授权与 loopback HTTP
   workspace-runtime.ts     # Client 本机能力装配与资源关闭
   authorization.ts         # 身份契约、本地/远程/再次本地的设备权限复核
   audit.ts                 # 在调用方事务内写用户操作审计

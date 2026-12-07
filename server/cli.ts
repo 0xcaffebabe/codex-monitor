@@ -8,6 +8,11 @@ const optionEnv = {
   'workspace-id': 'MONITOR_WORKSPACE_ID',
   'client-key': 'MONITOR_CLIENT_KEY',
   'client-key-file': 'MONITOR_CLIENT_KEY_FILE',
+  'ssh-host': 'MONITOR_SSH_HOST',
+  'ssh-user': 'MONITOR_SSH_USER',
+  'ssh-port': 'MONITOR_SSH_PORT',
+  'ssh-socks-port': 'MONITOR_SSH_SOCKS_PORT',
+  'ssh-identity-file': 'MONITOR_SSH_IDENTITY_FILE',
   'codex-home': 'CODEX_HOME',
   'data-dir': 'MONITOR_DATA_DIR',
   'session-scope': 'MONITOR_SESSION_SCOPE',
@@ -36,6 +41,11 @@ Connection:
   --workspace-id <id>              Workspace ID from Manage workspaces
   --client-key <key>               Workspace AES key (43 base64url characters)
   --client-key-file <path>         Read the AES key from a private text file
+  --ssh-host <host>                Enable the client SSH SOCKS proxy (host or SSH alias)
+  --ssh-user <user>                SSH login user (default: OpenSSH configuration)
+  --ssh-port <number>              SSH server port (default: OpenSSH configuration, usually 22)
+  --ssh-socks-port <number>        Local SOCKS port on 127.0.0.1 (default: 1080)
+  --ssh-identity-file <path>       SSH identity file for non-interactive authentication
 
 Client settings:
   --codex-home <path>              Codex home (default: ~/.codex)
