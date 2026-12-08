@@ -77,11 +77,12 @@ export class NotificationReportStore {
   checkpoint(at: number) {
     this.db.prepare('UPDATE notification_scan SET scan_at=? WHERE id=1').run(at);
   }
-  pending(includeFailures = true) {
+  pending(includeFailures = true, includeTurnEnds = true) {
     return this.db
       .prepare(
         `SELECT seq,payload FROM notification_reports WHERE payload<>''
       ${includeFailures ? '' : "AND kind <> 'session.failed'"}
+      ${includeTurnEnds ? '' : "AND kind IN ('session.input_resolved','session.input_required')"}
       ORDER BY CASE kind WHEN 'session.input_resolved' THEN 0 WHEN 'session.input_required' THEN 1 ELSE 2 END,seq LIMIT 4`,
       )
       .all()

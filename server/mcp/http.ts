@@ -12,6 +12,7 @@ import { createMonitorMcpTools } from './tools.js';
 import { createMcpWorkspace } from './workspace.js';
 import type { TurnWaits } from '../turn-waits/service.js';
 import type { ManagedTurnWaits } from '../turn-waits/managed.js';
+import type { MainNodeTasks } from '../notifications/main-node-tasks.js';
 
 const maxMcpBody = 4 * Math.ceil(MAX_UPLOAD_BYTES / 3) + MAX_JSON_BODY;
 
@@ -36,6 +37,7 @@ export function installMcp(
   turnWaits: TurnWaits,
   managedWaits: ManagedTurnWaits,
   mainNodeTarget: MainNodeStore['target'],
+  mainNodeTasks: MainNodeTasks,
 ) {
   app.get('/api/mcp/settings', admin, (_req, res) => res.json(credentials.status()));
   app.post('/api/mcp/settings', admin, (req, res) =>
@@ -46,7 +48,7 @@ export function installMcp(
     res.status(204).end();
   });
 
-  const workspace = createMcpWorkspace(gateway, credentials, turnWaits, mainNodeTarget);
+  const workspace = createMcpWorkspace(gateway, credentials, turnWaits, mainNodeTarget, mainNodeTasks);
   const handler = createMcpHandler(
     ({ authInfo, requestInfo }) => {
       if (!authInfo || !requestInfo) throw new Error('Missing authorized MCP request');

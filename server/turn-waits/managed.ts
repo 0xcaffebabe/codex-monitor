@@ -9,7 +9,7 @@ import {
   type ManagedWaitInput,
   type ManagedWaitStatus,
 } from './managed-protocol.js';
-import type { TurnWaitResult, TurnWaitTarget } from './protocol.js';
+import { isTerminalTurnWait, type TurnWaitResult, type TurnWaitTarget, type WorkspaceTurn } from './protocol.js';
 import type { TurnWaits } from './service.js';
 
 type Resume = ManagedWaitStatus['resumes'][number];
@@ -41,14 +41,6 @@ type Services = {
   ) => Promise<Attempt>;
 };
 
-const terminal = new Set<TurnWaitResult['status']>([
-  'completed',
-  'interrupted',
-  'failed',
-  'delivery_failed',
-  'cancelled',
-  'workspace_not_found',
-]);
 const activeResumes = "('pending','checking','queued')";
 const maxActiveBatches = 128;
 const batchColumns = `b.batch_id AS batchId, b.credential_id AS credentialId,
@@ -113,7 +105,11 @@ export class ManagedTurnWaits {
     CREATE INDEX IF NOT EXISTS managed_turn_resume_due ON managed_turn_resumes(retry_at, seq)
       WHERE state IN ${activeResumes};
     CREATE UNIQUE INDEX IF NOT EXISTS managed_turn_final_resume ON managed_turn_resumes(batch_id)
-      WHERE reason='all_terminal';`);
+      WHERE reason='all_terminal';
+    CREATE INDEX IF NOT EXISTS managed_turn_origin ON managed_turn_batches(workspace_id, session_id, turn_id);
+    CREATE TABLE IF NOT EXISTS managed_turn_notification_batches (
+      batch_id TEXT PRIMARY KEY REFERENCES managed_turn_batches(batch_id) ON DELETE CASCADE
+    );`);
     this.unsubscribe = this.waits.subscribe((workspaceId) => this.changed(workspaceId));
     for (const batch of this.waitingBatches()) this.evaluate(batch);
     this.timer = setInterval(() => this.kick(), Math.max(500, Math.min(pollMs, 2000)));
@@ -182,6 +178,7 @@ export class ManagedTurnWaits {
       input.requests.forEach(({ workspaceId, requestId }, i) =>
         insert.run(batch.batchId, workspaceId, requestId, i),
       );
+      this.db.prepare('INSERT INTO managed_turn_notification_batches VALUES (?)').run(batch.batchId);
       this.schedule(
         batch,
         input.requests,
@@ -190,6 +187,28 @@ export class ManagedTurnWaits {
     });
     this.kick();
     return this.status(batch.batchId)!;
+  }
+
+  notificationBatches({ workspaceId, sessionId, turnId }: WorkspaceTurn) {
+    const batches = this.db.prepare(`SELECT b.batch_id AS batchId,b.state FROM managed_turn_batches b
+      JOIN managed_turn_notification_batches n USING (batch_id)
+      WHERE b.workspace_id=? AND b.session_id=? AND b.turn_id=?`)
+      .all(workspaceId, sessionId, turnId) as Pick<Batch, 'batchId' | 'state'>[];
+    const resumes = this.db.prepare(`SELECT seq,request_id AS requestId,reason,state
+      FROM managed_turn_resumes WHERE batch_id=? AND state<>'superseded' ORDER BY seq`);
+    return batches.map(({ batchId, state }) => ({
+      state,
+      targets: this.targets(batchId),
+      resumes: resumes.all(batchId) as (Pick<Resume, 'requestId' | 'reason' | 'state'> & { seq: number })[],
+    }));
+  }
+
+  notificationOrigin(turn: WorkspaceTurn, requestId: string) {
+    return this.db.prepare(`SELECT b.turn_id AS turnId FROM managed_turn_resumes r
+      JOIN managed_turn_batches b USING (batch_id)
+      JOIN managed_turn_notification_batches n USING (batch_id)
+      WHERE r.request_id=? AND b.workspace_id=? AND b.session_id=?`)
+      .get(requestId, turn.workspaceId, turn.sessionId)?.turnId as string | undefined;
   }
 
   status(batchId: string): ManagedWaitStatus | undefined {
@@ -279,7 +298,7 @@ export class ManagedTurnWaits {
     const targets = this.targets(batch.batchId);
     const results = targets.map((target) => this.waits.snapshot(target));
     if (
-      !results.every(({ status }) => terminal.has(status)) &&
+      !results.every(({ status }) => isTerminalTurnWait(status)) &&
       !results.some(({ status }) => status === 'blocked')
     )
       return;
@@ -287,7 +306,7 @@ export class ManagedTurnWaits {
   }
 
   private schedule(batch: Batch, targets: TurnWaitTarget[], results: TurnWaitResult[]) {
-    const allTerminal = results.every(({ status }) => terminal.has(status));
+    const allTerminal = results.every(({ status }) => isTerminalTurnWait(status));
     if (allTerminal) {
       // An attempted delivery may already have a Client receipt. Reconcile it in order.
       this.db

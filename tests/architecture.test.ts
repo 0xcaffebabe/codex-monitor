@@ -148,6 +148,15 @@ test('architecture keeps durable managed wait scheduling on the central Server',
   ]);
 });
 
+test('architecture keeps the Main Node task notification ledger off workspace Clients', () => {
+  assert.deepEqual(inspect({
+    'server/client/connection.ts': "import '../notifications/main-node-tasks.js';",
+    'server/notifications/main-node-tasks.ts': 'export const tasks = true;',
+  }), [
+    'server/client/connection.ts:1: Main Node task notification state belongs to the central Server',
+  ]);
+});
+
 test('architecture detects runtime cycles through dynamic imports and require', () => {
   const errors = inspect({
     'server/first.ts': 'export const load = () => import("./second.js");',

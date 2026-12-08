@@ -28,7 +28,7 @@ export function installMainNodePermissionOrigin(
       });
     }
     const project = projectPathKey(input.projectPath);
-    if (input.managedWaitFingerprint) {
+    if (input.managedWaitFingerprint || input.appendSessionId) {
       const verified = runtime?.call &&
         projectPathKey(runtime.cwd) === project && source.allowsSession(input.threadId);
       return res.json({ state: verified ? 'verified' : 'unverified' });

@@ -1,3 +1,4 @@
+import type { MainNodeCompletion } from '../../src/types.js';
 import { isTurnEndEvent, type NotificationEvent, type TurnEndEvent } from './events.js';
 
 const titleSegments = new Intl.Segmenter();
@@ -13,13 +14,13 @@ function compactLabel(value: string, limit: number) {
   return `${text.slice(0, end).trimEnd()}…`;
 }
 
-export function completionCardTitle({ project, title, sessionId, kind }: TurnEndEvent) {
+export function completionCardTitle({ project, title, sessionId, kind }: TurnEndEvent, failed = kind === 'session.failed') {
   const projectLabel = compactLabel(project, 22) || '未指定项目';
   const sessionTitle = compactLabel(title, 54);
   const sessionLabel = !sessionTitle || sessionTitle === '未命名会话'
     ? `未命名会话 (${sessionId.slice(-8)})`
     : sessionTitle;
-  return `${projectLabel} · ${sessionLabel} · ${kind === 'session.failed' ? '运行失败' : '已结束'}`;
+  return `${projectLabel} · ${sessionLabel} · ${failed ? '运行失败' : '已结束'}`;
 }
 
 function metadata(label: string, value: string) {
@@ -31,9 +32,10 @@ export function notificationMessage(
   event: Exclude<NotificationEvent, { kind: 'session.input_resolved' }>,
   workspace: { id: string; name: string },
   publicUrl: string,
+  aggregate?: { result: MainNodeCompletion; failed: boolean; finishedAt: number },
 ) {
   const ended = isTurnEndEvent(event);
-  const failed = event.kind === 'session.failed';
+  const failed = aggregate?.failed ?? event.kind === 'session.failed';
   const lines = ended ? [
     metadata('工作空间', workspace.name),
     metadata('会话', event.title),
@@ -54,7 +56,7 @@ export function notificationMessage(
       minute: '2-digit',
       second: '2-digit',
       hour12: false,
-    }).format(event.occurredAt);
+    }).format(aggregate?.finishedAt ?? event.occurredAt);
     lines.push(metadata(failed ? '失败时间' : '完成时间', `${date} (UTC+8)`));
   }
   // Keep navigation above the reply so it stays visible in long cards.
@@ -65,8 +67,32 @@ export function notificationMessage(
     url.searchParams.set('view', 'attention');
     if (ended) url.searchParams.set('result', event.turnId);
     else url.searchParams.set('request', event.requestId);
-    const label = failed ? '查看失败轮次' : ended ? '查看本轮结果' : '查看会话';
+    const label = aggregate ? '查看主会话收尾结果' : failed ? '查看失败轮次' : ended ? '查看本轮结果' : '查看会话';
     lines.push('', `[${label}](<${url.href}>)`);
+  }
+  if (aggregate?.result.resumeFailed) lines.push('', '主会话续跑投递失败。');
+  if (aggregate?.result.issueCount) {
+    const { issues, issueCount } = aggregate.result;
+    lines.push('', `**${issueCount} 个子任务未成功**`);
+    for (const issue of issues) {
+      const status = {
+        failed: '失败', interrupted: '中断', cancelled: '已取消',
+        delivery_failed: '投递失败', workspace_not_found: '工作空间已移除',
+      }[issue.status];
+      const id = issue.sessionId ?? issue.requestId;
+      const label = `${issue.sessionId ? '子会话' : '请求'} ${id}`;
+      if (publicUrl && issue.sessionId) {
+        const url = new URL(publicUrl);
+        url.searchParams.set('workspace', issue.workspaceId);
+        url.searchParams.set('session', issue.sessionId);
+        url.searchParams.set('view', 'attention');
+        if (issue.turnId) url.searchParams.set('result', issue.turnId);
+        lines.push(`- ${status} · [${label}](<${url.href}>)`);
+      } else {
+        lines.push(`- ${status} · ${label}`);
+      }
+    }
+    if (issueCount > issues.length) lines.push(`另有 ${issueCount - issues.length} 项，请查看主会话。`);
   }
   if (event.kind === 'session.completed') {
     if (event.summary.trim()) lines.push('', `**回复内容**\n\n${event.summary}`);

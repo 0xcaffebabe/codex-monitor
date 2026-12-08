@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompletionNotification, LarkNowRead, LarkNowResult } from '../../src/types.js';
+import type { CompletionNotification, LarkNowRead, LarkNowResult, MainNodeCompletion } from '../../src/types.js';
 import type { MainNodeSettings, MainNodeTarget } from '../../src/control-types.js';
 import { LarkDeliveryError, larkCardImageKeys, larkCardMarkdown, larkReplyForm, type LarkTransport } from './lark.js';
 import {
@@ -13,6 +13,7 @@ import {
 import { isTurnEndEvent, notificationKey, type NotificationEvent, type NotificationPolicy, type NotificationReport } from './events.js';
 import { completionCardTitle, notificationMessage } from './messages.js';
 import { CompletionNotifications } from './completions.js';
+import type { MainNodeTasks } from './main-node-tasks.js';
 import { turnOutcomeSchema } from '../turn-waits/protocol.js';
 import type { TurnWaits } from '../turn-waits/service.js';
 import { LarkApp, LarkReplyAttachmentsTooLarge, LarkReplyDocumentError, type LarkUploadedAttachment } from './lark-app.js';
@@ -108,6 +109,7 @@ export class NotificationService {
   private monitorErrors = new Map<string, string>();
   onConfigure?: (policy: NotificationPolicy, reset: boolean) => Promise<void>;
   turnWaits?: Pick<TurnWaits, 'recordDelivery' | 'recordOutcome' | 'recordBlockers' | 'publish'>;
+  mainNodeTasks?: MainNodeTasks;
   readAttachment?: (
     workspaceId: string,
     ref: NotificationAttachmentRef,
@@ -720,10 +722,11 @@ export class NotificationService {
     let turnWaitChanged = false;
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      for (const event of [
+      const turnEnds = [
         ...(report.completions ?? []),
         ...report.events.filter(isTurnEndEvent),
-      ]) {
+      ];
+      for (const event of turnEnds) {
         const outcome = turnOutcomeSchema.safeParse({
           sessionId: event.sessionId, turnId: event.turnId, finishedAt: event.occurredAt,
           status: event.kind === 'session.completed' ? 'completed'
@@ -731,14 +734,19 @@ export class NotificationService {
         });
         if (outcome.success && this.turnWaits?.recordOutcome(workspace.id, outcome.data))
           turnWaitChanged = true;
-        if (event.kind === 'session.interrupted' || ('waitOnly' in event && event.waitOnly)) continue;
-        const notification = this.completions.record(workspace, event);
-        if (notification) pending.push(notification);
       }
       for (const receipt of report.turnWait?.receipts ?? [])
         if (this.turnWaits?.recordDelivery(workspace.id, receipt)) turnWaitChanged = true;
       if (report.turnWait?.blockers)
         this.turnWaits?.recordBlockers(workspace.id, report.turnWait.blockers);
+      for (const event of turnEnds) {
+        const interruptionGeneration = event.kind === 'session.interrupted' && config.enabled &&
+          event.occurredAt >= config.enabledAt ? config.inputSince : undefined;
+        if (this.mainNodeTasks?.defer(workspace, event, interruptionGeneration)) continue;
+        if (event.kind === 'session.interrupted' || ('waitOnly' in event && event.waitOnly)) continue;
+        const notification = this.completions.record(workspace, event);
+        if (notification) pending.push(notification);
+      }
       for (const event of report.events) {
         if (!config.enabled) continue;
         const key = `${workspace.id}:${notificationKey(event)}`;
@@ -751,6 +759,7 @@ export class NotificationService {
           (isTurnEndEvent(event) ? config.enabledAt : config.inputSince)
         )
           continue;
+        if (isTurnEndEvent(event) && this.mainNodeTasks?.defer(workspace, event, config.inputSince)) continue;
         if (
           event.kind === 'session.completed' &&
           config.completionMode === 'watched' &&
@@ -783,22 +792,28 @@ export class NotificationService {
     workspace: { id: string; name: string },
     key: string,
     event: Exclude<NotificationEvent, { kind: 'session.input_resolved' }>,
+    aggregate?: { result: MainNodeCompletion; failed: boolean; finishedAt: number },
   ) {
     const projectPath = event.kind === 'session.completed' ? event.projectPath : undefined;
     const mainNode = projectPath ? this.readMainNode?.().target : undefined;
-    const larkSuccessTemplate = mainNode?.workspaceId === workspace.id && mainNode.projectPath === projectPath
-      ? 'purple'
-      : undefined;
+    let larkSuccessTemplate: NonNullable<PendingDelivery['larkSuccessTemplate']> | undefined;
+    if (event.kind === 'session.completed' && !aggregate?.failed) {
+      if (aggregate) larkSuccessTemplate = 'purple';
+      else if (this.mainNodeTasks?.isExecutionTurn({ workspaceId: workspace.id, sessionId: event.sessionId, turnId: event.turnId }))
+        larkSuccessTemplate = 'grey';
+      else if (mainNode?.workspaceId === workspace.id && mainNode.projectPath === projectPath)
+        larkSuccessTemplate = 'purple';
+    }
     this.store.enqueue({
       key,
       workspaceId: workspace.id,
       workspaceName: workspace.name,
-      kind: event.kind,
+      kind: aggregate?.failed ? 'session.failed' : event.kind,
       sessionId: event.sessionId,
       title: event.title,
-      message: notificationMessage(event, workspace, config.publicUrl),
+      message: notificationMessage(event, workspace, config.publicUrl, aggregate),
       ...(isTurnEndEvent(event) ? {
-        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event), larkSuccessTemplate,
+        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event, aggregate?.failed), larkSuccessTemplate,
       } : {}),
     }, config.revision);
   }
@@ -906,9 +921,37 @@ export class NotificationService {
     }));
   }
   private async tick() {
+    this.publishMainNodeTasks();
     if (!this.store.config().enabled) return;
     const next = this.store.pending();
     if (next) await this.deliver(next);
+  }
+  private publishMainNodeTasks() {
+    if (!this.mainNodeTasks?.hasPendingReports()) return;
+    const config = this.store.config();
+    const pending: CompletionNotification[] = [];
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      this.mainNodeTasks.drain(({ workspace, event, result, browser, lark }) => {
+        const { failed, finishedAt, ...summary } = result;
+        const aggregate = { result: summary, failed, finishedAt };
+        if (browser) {
+          const notification = this.completions.record(workspace, event, aggregate);
+          if (notification) pending.push(notification);
+        }
+        if (!config.enabled || !lark || lark.generation !== config.inputSince ||
+            lark.event.occurredAt < config.enabledAt) return;
+        if (!failed && config.completionMode === 'watched' &&
+            !this.store.watched(workspace.id, event.sessionId, lark.event.occurredAt))
+          return this.startingWorkspaces.has(workspace.id) ? 'await_watch' : undefined;
+        this.queueNotification(config, workspace, `${workspace.id}:${notificationKey(event)}`, lark.event, aggregate);
+      });
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+    this.completions.publish(pending);
   }
   private async deliver(delivery: PendingDelivery) {
     if (this.closed) return;

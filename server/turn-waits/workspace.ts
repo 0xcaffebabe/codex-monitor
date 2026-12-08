@@ -9,11 +9,14 @@ import { turnDeliverySchema, turnLocationSchema } from './protocol.js';
 /** Journal entries are created in the transaction that changes the receipt. */
 export class TurnReceiptOutbox {
   private readonly select;
+  private readonly unsettled;
+  private readonly hasUnsentReceipt;
   private readonly remove;
   constructor(db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS turn_receipt_reports (
       seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT UNIQUE NOT NULL
     );
+    CREATE INDEX IF NOT EXISTS turn_receipt_claims ON control_requests(user_id) WHERE state='pending';
     CREATE TRIGGER IF NOT EXISTS turn_receipt_reports_update
       AFTER UPDATE OF state, result_json ON control_requests
       WHEN NEW.state IN ('succeeded','failed','unknown','cancelled')
@@ -26,6 +29,17 @@ export class TurnReceiptOutbox {
       FROM turn_receipt_reports q JOIN control_requests r ON r.id=q.request_id
       WHERE r.state IN ('succeeded','failed','unknown','cancelled') ORDER BY seq LIMIT ?`);
     this.remove = db.prepare('DELETE FROM turn_receipt_reports WHERE seq=?');
+    this.unsettled = db.prepare(`SELECT 1 FROM control_requests
+      WHERE state='pending' AND user_id=(SELECT id FROM users WHERE username=?) LIMIT 1`);
+    this.hasUnsentReceipt = db.prepare(`SELECT 1 FROM turn_receipt_reports q
+      JOIN control_requests r ON r.id=q.request_id
+      WHERE q.seq>? AND r.state IN ('succeeded','failed','unknown','cancelled') LIMIT 1`);
+  }
+
+  // A very short turn can finish during the native submission. Report its
+  // durable request-to-turn receipt before or together with the end event.
+  canReportTurnEnds(lastReceipt: number) {
+    return !this.unsettled.get(MCP_OPERATOR_NAME) && !this.hasUnsentReceipt.get(lastReceipt);
   }
   pending(limit: number) {
     return this.select.all(limit).flatMap(({ seq, id, state, result }) => {

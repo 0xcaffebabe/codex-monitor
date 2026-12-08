@@ -67,7 +67,7 @@ export class McpCredentials {
     return row?.fingerprint === fingerprint;
   }
 
-  bindCreation(workspaceId: string, requestId: string, mainNodeSource: string) {
+  bindDispatchSource(workspaceId: string, requestId: string, mainNodeSource: string) {
     this.db.prepare(`UPDATE mcp_requests SET main_node_source=?
       WHERE workspace_id=? AND request_id=? AND main_node_source IS NULL`)
       .run(mainNodeSource, workspaceId, requestId);

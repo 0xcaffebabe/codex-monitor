@@ -27,6 +27,7 @@ export const mainNodeOriginRequest = z.strictObject({
   turnId: z.uuid().optional(),
   callId: z.string().min(1).max(200).optional(),
   key: originKey.optional(),
+  appendSessionId: z.uuid().optional(),
   managedWaitFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 

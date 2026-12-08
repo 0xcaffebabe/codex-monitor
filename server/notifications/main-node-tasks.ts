@@ -1,0 +1,299 @@
+import type { DatabaseSync } from 'node:sqlite';
+import type { MainNodeCompletion } from '../../src/types.js';
+import type { ManagedTurnWaits } from '../turn-waits/managed.js';
+import {
+  isTerminalTurnWait,
+  type TurnWaitTarget,
+  type WorkspaceTurn,
+} from '../turn-waits/protocol.js';
+import type { TurnWaits } from '../turn-waits/service.js';
+import type { BrowserTurnEnd, TurnEndEvent } from './events.js';
+
+type Workspace = { id: string; name: string };
+type TaskResult = MainNodeCompletion & { failed: boolean; finishedAt: number };
+type Report = {
+  turnId: string;
+  workspaceName: string;
+  event: string;
+  larkEvent: string | null;
+  larkGeneration: number | null;
+};
+type Release = (input: {
+  workspace: Workspace;
+  event: TurnEndEvent;
+  result: TaskResult;
+  browser: boolean;
+  lark?: { event: TurnEndEvent; generation: number };
+}) => 'await_watch' | void;
+
+const address = ({ workspaceId, sessionId, turnId }: WorkspaceTurn) =>
+  [workspaceId, sessionId, turnId] as const;
+
+/** The Server retains only verified dispatch addresses and terminal reports awaiting publication. */
+export class MainNodeTasks {
+  constructor(
+    private readonly db: DatabaseSync,
+    private readonly waits: Pick<TurnWaits, 'snapshot' | 'outcome' | 'requestsForTurn'>,
+    private readonly managed: Pick<ManagedTurnWaits, 'notificationBatches' | 'notificationOrigin'>,
+  ) {
+    db.exec(`CREATE TABLE IF NOT EXISTS main_node_task_dispatches (
+      target_workspace_id TEXT NOT NULL, request_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL, turn_id TEXT NOT NULL, rejected_at INTEGER,
+      PRIMARY KEY (target_workspace_id, request_id)
+    );
+    CREATE INDEX IF NOT EXISTS main_node_task_dispatch_origins ON
+      main_node_task_dispatches(workspace_id, session_id, turn_id);
+    CREATE TABLE IF NOT EXISTS main_node_task_reports (
+      workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL, root_turn_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+      workspace_name TEXT NOT NULL, event TEXT NOT NULL, lark_event TEXT, lark_generation INTEGER,
+      PRIMARY KEY (workspace_id, session_id, root_turn_id, turn_id)
+    );
+    CREATE TABLE IF NOT EXISTS main_node_task_results (
+      workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL, turn_id TEXT NOT NULL, result TEXT NOT NULL,
+      PRIMARY KEY (workspace_id, session_id, turn_id)
+    );`);
+  }
+
+  hasPendingReports() {
+    return !!this.db.prepare('SELECT 1 FROM main_node_task_reports LIMIT 1').get();
+  }
+
+  begin(origin: WorkspaceTurn, target: TurnWaitTarget) {
+    return !!this.db
+      .prepare(
+        `INSERT INTO main_node_task_dispatches VALUES (?,?,?,?,?,NULL)
+      ON CONFLICT(target_workspace_id,request_id) DO UPDATE SET rejected_at=NULL
+      WHERE workspace_id=excluded.workspace_id AND session_id=excluded.session_id
+        AND turn_id=excluded.turn_id AND rejected_at IS NOT NULL`,
+      )
+      .run(target.workspaceId, target.requestId, ...address(origin)).changes;
+  }
+
+  reject(origin: WorkspaceTurn, target: TurnWaitTarget) {
+    this.db
+      .prepare(
+        `UPDATE main_node_task_dispatches SET rejected_at=?
+      WHERE target_workspace_id=? AND request_id=? AND workspace_id=? AND session_id=? AND turn_id=?`,
+      )
+      .run(Date.now(), target.workspaceId, target.requestId, ...address(origin));
+  }
+
+  isExecutionTurn(turn: WorkspaceTurn) {
+    const linked = this.db.prepare(`SELECT 1 FROM main_node_task_dispatches
+      WHERE target_workspace_id=? AND request_id=?`);
+    return this.waits
+      .requestsForTurn(turn)
+      .some(({ requestId }) => linked.get(turn.workspaceId, requestId));
+  }
+
+  /** Called in the same transaction that persists the outcome and any delivery receipts. */
+  defer(workspace: Workspace, report: BrowserTurnEnd, larkGeneration?: number) {
+    const turn = { workspaceId: workspace.id, sessionId: report.sessionId, turnId: report.turnId };
+    const root = this.root(turn);
+    if (
+      root.turnId === turn.turnId &&
+      !this.dispatches(root).length &&
+      !this.managed.notificationBatches(root).length
+    )
+      return false;
+    if (!this.waits.outcome(turn)) return false;
+    const resolved = this.result(root);
+    if (resolved && (resolved.turnId !== turn.turnId || larkGeneration === undefined)) return true;
+    const { sessionId, turnId, title, project, occurredAt } = report;
+    const event: TurnEndEvent =
+      report.kind === 'session.completed'
+        ? { sessionId, turnId, title, project, occurredAt, kind: report.kind, summary: '' }
+        : { sessionId, turnId, title, project, occurredAt, kind: 'session.failed' };
+    this.db
+      .prepare(
+        `INSERT INTO main_node_task_reports VALUES (?,?,?,?,?,?,?,?)
+      ON CONFLICT(workspace_id,session_id,root_turn_id,turn_id) DO UPDATE SET
+        lark_event=coalesce(excluded.lark_event, lark_event),
+        lark_generation=coalesce(excluded.lark_generation, lark_generation)`,
+      )
+      .run(
+        ...address(root),
+        turnId,
+        workspace.name,
+        JSON.stringify(event),
+        larkGeneration === undefined
+          ? null
+          : JSON.stringify(report.kind === 'session.interrupted' ? event : report),
+        larkGeneration ?? null,
+      );
+    return true;
+  }
+
+  /** The caller records both channel releases and commits before exposing the browser snapshot. */
+  drain(release: Release) {
+    const roots = this.db
+      .prepare(
+        `SELECT DISTINCT workspace_id AS workspaceId,
+      session_id AS sessionId, root_turn_id AS turnId FROM main_node_task_reports`,
+      )
+      .all() as WorkspaceTurn[];
+    const select = this.db.prepare(`SELECT turn_id AS turnId, workspace_name AS workspaceName,
+      event, lark_event AS larkEvent, lark_generation AS larkGeneration FROM main_node_task_reports
+      WHERE workspace_id=? AND session_id=? AND root_turn_id=? AND turn_id=?`);
+    const finish = this.db.prepare('INSERT INTO main_node_task_results VALUES (?,?,?,?)');
+    const clear = this.db.prepare(`DELETE FROM main_node_task_reports
+      WHERE workspace_id=? AND session_id=? AND root_turn_id=?`);
+    const clearIntermediate = this.db.prepare(`DELETE FROM main_node_task_reports
+      WHERE workspace_id=? AND session_id=? AND root_turn_id=? AND turn_id<>?`);
+    for (const root of roots) {
+      const previous = this.result(root);
+      const result = previous ?? this.evaluate(root);
+      if (!result) continue;
+      const report = select.get(...address(root), result.turnId) as Report | undefined;
+      if (!report) continue;
+      if (!previous) finish.run(...address(root), JSON.stringify(result));
+      const decision = release({
+        workspace: { id: root.workspaceId, name: report.workspaceName },
+        event: JSON.parse(report.event) as TurnEndEvent,
+        result,
+        browser: !previous,
+        ...(report.larkEvent &&
+          report.larkGeneration !== null && {
+            lark: {
+              event: JSON.parse(report.larkEvent) as TurnEndEvent,
+              generation: report.larkGeneration,
+            },
+          }),
+      });
+      if (decision === 'await_watch') clearIntermediate.run(...address(root), result.turnId);
+      else clear.run(...address(root));
+    }
+  }
+
+  private dispatches(turn: WorkspaceTurn) {
+    return this.db
+      .prepare(
+        `SELECT target_workspace_id AS workspaceId, request_id AS requestId,
+      rejected_at AS rejectedAt FROM main_node_task_dispatches WHERE workspace_id=? AND session_id=? AND turn_id=?`,
+      )
+      .all(...address(turn)) as (TurnWaitTarget & { rejectedAt: number | null })[];
+  }
+
+  private root(turn: WorkspaceTurn) {
+    let current = turn;
+    const visited = new Set<string>();
+    while (!visited.has(current.turnId)) {
+      visited.add(current.turnId);
+      const origin = this.waits
+        .requestsForTurn(current)
+        .map(({ requestId }) => this.managed.notificationOrigin(current, requestId))
+        .find((turnId) => turnId !== undefined);
+      if (!origin) return current;
+      current = { ...current, turnId: origin };
+    }
+    return turn;
+  }
+
+  private result(root: WorkspaceTurn) {
+    const row = this.db
+      .prepare(
+        'SELECT result FROM main_node_task_results WHERE workspace_id=? AND session_id=? AND turn_id=?',
+      )
+      .get(...address(root));
+    return row && (JSON.parse(String(row.result)) as TaskResult);
+  }
+
+  private evaluate(root: WorkspaceTurn): TaskResult | undefined {
+    const initial = this.waits.outcome(root);
+    if (!initial) return;
+    const issues = new Map<string, MainNodeCompletion['issues'][number]>();
+    const visited = new Set<string>();
+    let final = { turnId: root.turnId, finishedAt: initial.finishedAt, seq: 0 };
+    let finishedAt = initial.finishedAt;
+    let finalFailed = false;
+    let resumeFailed = false;
+
+    const checkTarget = (target: TurnWaitTarget & { rejectedAt?: number | null }) => {
+      const {
+        status,
+        deliveryState,
+        sessionId,
+        turnId,
+        finishedAt: ended,
+      } = this.waits.snapshot(target);
+      const terminalStatus = !deliveryState && target.rejectedAt ? 'delivery_failed' : status;
+      if (!isTerminalTurnWait(terminalStatus)) return false;
+      finishedAt = Math.max(finishedAt, ended ?? target.rejectedAt ?? 0);
+      if (terminalStatus !== 'completed') {
+        const key =
+          sessionId && turnId
+            ? `${target.workspaceId}:${sessionId}:${turnId}`
+            : `${target.workspaceId}:${target.requestId}`;
+        issues.set(key, {
+          workspaceId: target.workspaceId,
+          requestId: target.requestId,
+          status: terminalStatus,
+          ...(sessionId && { sessionId }),
+          ...(turnId && { turnId }),
+        });
+      }
+      return true;
+    };
+    const checkTurn = (turn: WorkspaceTurn): boolean => {
+      if (visited.has(turn.turnId)) return true;
+      visited.add(turn.turnId);
+      if (!this.dispatches(turn).every(checkTarget)) return false;
+      for (const batch of this.managed.notificationBatches(turn)) {
+        if (batch.state === 'waiting' || !batch.targets.every(checkTarget)) return false;
+        if (batch.state === 'cancelled') resumeFailed = true;
+        for (const resume of batch.resumes) {
+          const next = this.waits.snapshot({
+            workspaceId: turn.workspaceId,
+            requestId: resume.requestId,
+          });
+          const finalResume = resume.reason === 'all_terminal';
+          if (
+            next.sessionId === turn.sessionId &&
+            next.turnId &&
+            (next.status === 'completed' ||
+              next.status === 'failed' ||
+              next.status === 'interrupted')
+          ) {
+            const ended = next.finishedAt!;
+            finishedAt = Math.max(finishedAt, ended);
+            if (finalResume) {
+              finalFailed ||= next.status !== 'completed';
+              if (
+                !final.seq ||
+                ended > final.finishedAt ||
+                (ended === final.finishedAt && resume.seq > final.seq)
+              )
+                final = { turnId: next.turnId, finishedAt: ended, seq: resume.seq };
+            }
+            if (!checkTurn({ ...turn, turnId: next.turnId })) return false;
+          } else if (
+            next.status === 'delivery_failed' ||
+            next.status === 'cancelled' ||
+            resume.state === 'failed' ||
+            (batch.state === 'cancelled' && resume.state === 'pending')
+          ) {
+            if (finalResume) resumeFailed = true;
+          } else {
+            return false;
+          }
+        }
+      }
+      return true;
+    };
+    if (!checkTurn(root)) return;
+    return {
+      turnId: final.turnId,
+      finishedAt,
+      failed:
+        (final.seq ? finalFailed : initial.status !== 'completed') ||
+        resumeFailed ||
+        issues.size > 0,
+      issueCount: issues.size,
+      issues: [...issues.values()].slice(0, 8),
+      ...(resumeFailed ? { resumeFailed: true as const } : {}),
+    };
+  }
+}

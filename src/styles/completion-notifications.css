@@ -62,11 +62,19 @@
   margin-top: 1px;
   color: var(--completion-notification-accent);
 }
-.completion-notification a {
+.completion-notification-body {
   flex: 1;
   min-width: 0;
+}
+.completion-notification a {
   color: inherit;
   text-decoration: none;
+}
+.completion-notification-issues a {
+  display: block;
+  color: var(--completion-notification-accent);
+  font-size: var(--font-meta);
+  text-decoration: underline;
 }
 .completion-notification-label {
   display: block;

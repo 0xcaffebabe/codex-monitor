@@ -37,27 +37,65 @@ export function CompletionNotifications() {
             workspace: item.workspaceId,
             session: item.sessionId,
           });
+          if (item.mainNode) {
+            params.set('view', 'attention');
+            params.set('result', item.mainNode.turnId);
+          }
           return (
             <article className="completion-notification" data-status={item.status} key={item.id}>
               <StatusIcon className="completion-notification-icon" size={21} aria-hidden="true" />
-              <a
-                href={`${isOverviewRoute() ? '/' : location.pathname}?${params}`}
-                aria-disabled={pending}
-                onClick={async (event) => {
-                  event.preventDefault();
-                  if (await dismiss(item.id)) navigateWorkspace(item.workspaceId, item.sessionId);
-                }}
-                aria-label={`查看${failed ? '失败' : '已完成'}会话：${title}`}
-              >
-                <span className="completion-notification-label">{failed ? '任务失败' : '任务已完成'}</span>
-                <strong>{title}</strong>
-                <small>
-                  {item.workspaceName} · {time(item.completedAt)}
-                </small>
-                <span className="completion-notification-open">
-                  查看会话 <ArrowUpRight size={14} aria-hidden="true" />
-                </span>
-              </a>
+              <div className="completion-notification-body">
+                <a
+                  href={`${item.mainNode || isOverviewRoute() ? '/' : location.pathname}?${params}`}
+                  aria-disabled={pending}
+                  onClick={async (event) => {
+                    event.preventDefault();
+                    if (await dismiss(item.id))
+                      navigateWorkspace(
+                        item.workspaceId,
+                        item.sessionId,
+                        item.mainNode ? params : undefined,
+                      );
+                  }}
+                  aria-label={`查看${failed ? '失败' : '已完成'}会话：${title}`}
+                >
+                  <span className="completion-notification-label">
+                    {failed ? '任务失败' : '任务已完成'}
+                  </span>
+                  <strong>{title}</strong>
+                  <small>
+                    {item.workspaceName} · {time(item.completedAt)}
+                  </small>
+                  <span className="completion-notification-open">
+                    查看会话 <ArrowUpRight size={14} aria-hidden="true" />
+                  </span>
+                </a>
+                {item.mainNode?.resumeFailed && <small>主会话续跑投递失败</small>}
+                {!!item.mainNode?.issueCount && (
+                  <div className="completion-notification-issues">
+                    <small>{item.mainNode.issueCount} 个子任务未成功</small>
+                    {item.mainNode.issues.map((issue) => {
+                      const key = issue.workspaceId + ':' + issue.requestId;
+                      if (!issue.sessionId)
+                        return <small key={key}>请求 {issue.requestId.slice(-8)}</small>;
+                      const target = new URLSearchParams({
+                        workspace: issue.workspaceId,
+                        session: issue.sessionId,
+                        view: 'attention',
+                      });
+                      if (issue.turnId) target.set('result', issue.turnId);
+                      return (
+                        <a key={key} href={`/?${target}`}>
+                          子会话 {issue.sessionId.slice(-8)}
+                        </a>
+                      );
+                    })}
+                    {item.mainNode.issueCount > item.mainNode.issues.length && (
+                      <small>打开主会话查看其余子任务</small>
+                    )}
+                  </div>
+                )}
+              </div>
               <button
                 className="completion-notification-close"
                 disabled={pending}

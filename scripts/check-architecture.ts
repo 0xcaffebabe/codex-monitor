@@ -194,12 +194,18 @@ export function checkArchitecture(root = process.cwd()) {
         violations.push(`${location}: workspace Clients and their protocol cannot depend on MCP`);
       if (target === 'server/turn-waits/service.ts' && !(
         inside(module.file, 'server/mcp') ||
-        ['server/server-app.ts', 'server/notifications/service.ts', 'server/turn-waits/managed.ts'].includes(module.file)
+        ['server/server-app.ts', 'server/notifications/service.ts', 'server/turn-waits/managed.ts',
+          'server/notifications/main-node-tasks.ts'].includes(module.file)
       ))
         violations.push(`${location}: wait subscriptions and their SQLite ledger belong to the central Server`);
       if (['server/turn-waits/managed.ts', 'server/turn-waits/resume-delivery.ts'].includes(target ?? '') &&
-          module.file !== 'server/server-app.ts' && !inside(module.file, 'server/mcp'))
+          !['server/server-app.ts', 'server/notifications/main-node-tasks.ts'].includes(module.file) &&
+          !inside(module.file, 'server/mcp'))
         violations.push(`${location}: only the central Server owns managed turn waits and continuations`);
+      if (target === 'server/notifications/main-node-tasks.ts' &&
+          !['server/server-app.ts', 'server/notifications/service.ts', 'server/mcp/workspace.ts',
+            'server/mcp/http.ts'].includes(module.file))
+        violations.push(`${location}: Main Node task notification state belongs to the central Server`);
       if (!target) continue;
       if (inside(module.file, 'src') && module.file.endsWith('.tsx') && target === 'src/api.ts')
         violations.push(`${location}: views must use domain hooks instead of the HTTP API`);

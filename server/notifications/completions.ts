@@ -1,9 +1,9 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { CompletionNotification, CompletionNotificationSnapshot } from '../../src/types.js';
+import type { CompletionNotification, CompletionNotificationSnapshot, MainNodeCompletion } from '../../src/types.js';
 import { notificationKey, type BrowserTurnEnd, type TurnEndEvent } from './events.js';
 
-/** Pending notices live only in this process; SQLite retains receipts solely for deduplication. */
+/** Ordinary notices are process-local. A deferred Main Node result survives publication and restart. */
 export class CompletionNotifications {
   readonly since: number;
   private readonly generation = randomUUID();
@@ -19,18 +19,39 @@ export class CompletionNotifications {
       workspace_id TEXT NOT NULL, workspace_name TEXT NOT NULL,
       session_id TEXT NOT NULL, title TEXT NOT NULL, completed_at INTEGER NOT NULL
     );`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('browser_notifications') WHERE name='pending_payload'").get())
+      db.exec('ALTER TABLE browser_notifications ADD COLUMN pending_payload TEXT');
+    db.exec(`CREATE INDEX IF NOT EXISTS browser_notification_pending ON browser_notifications(seq)
+      WHERE pending_payload IS NOT NULL`);
     db.prepare('INSERT OR IGNORE INTO browser_notification_state VALUES(1,?)').run(
       Math.floor(Date.now() / 1000) * 1000,
     );
     this.since = Number(db.prepare('SELECT since FROM browser_notification_state').get()!.since);
+    this.publish(db.prepare(`SELECT seq,pending_payload AS payload FROM browser_notifications
+      WHERE pending_payload IS NOT NULL ORDER BY seq`).all().map(({ seq, payload }) => ({
+        ...JSON.parse(String(payload)) as Omit<CompletionNotification, 'id'>, id: Number(seq),
+      })));
   }
   /** Call inside the report transaction; publish only after that transaction commits. */
-  record(workspace: { id: string; name: string }, event: TurnEndEvent): CompletionNotification | undefined {
+  record(
+    workspace: { id: string; name: string },
+    event: TurnEndEvent,
+    aggregate?: { result: MainNodeCompletion; failed: boolean; finishedAt: number },
+  ): CompletionNotification | undefined {
     if (event.occurredAt < this.since) return;
+    const notice: Omit<CompletionNotification, 'id'> = {
+      workspaceId: workspace.id,
+      workspaceName: workspace.name,
+      sessionId: event.sessionId,
+      title: event.title,
+      completedAt: aggregate?.finishedAt ?? event.occurredAt,
+      status: (aggregate?.failed ?? event.kind === 'session.failed') ? 'failed' : 'completed',
+      ...(aggregate && { mainNode: aggregate.result }),
+    };
     const result = this.db
       .prepare(
         `INSERT OR IGNORE INTO browser_notifications
-      (event_key,workspace_id,workspace_name,session_id,title,completed_at) VALUES(?,?,?,?,?,?)`,
+      (event_key,workspace_id,workspace_name,session_id,title,completed_at,pending_payload) VALUES(?,?,?,?,?,?,?)`,
       )
       .run(
         `${workspace.id}:${notificationKey(event)}`,
@@ -38,23 +59,16 @@ export class CompletionNotifications {
         workspace.name,
         event.sessionId,
         event.title,
-        event.occurredAt,
+        notice.completedAt,
+        aggregate ? JSON.stringify(notice) : null,
       );
     if (!result.changes) return;
-    return {
-      id: Number(result.lastInsertRowid),
-      workspaceId: workspace.id,
-      workspaceName: workspace.name,
-      sessionId: event.sessionId,
-      title: event.title,
-      completedAt: event.occurredAt,
-      status: event.kind === 'session.failed' ? 'failed' : 'completed',
-    };
+    return { ...notice, id: Number(result.lastInsertRowid) };
   }
   publish(notifications: CompletionNotification[]) {
     if (!notifications.length) return;
     for (const notification of notifications) this.pending.set(notification.id, notification);
-    while (this.pending.size > 50) this.pending.delete(this.pending.keys().next().value!);
+    while (this.pending.size > 50) this.remove(this.pending.keys().next().value!);
     this.changed();
   }
   pendingId(eventKey: string) {
@@ -90,11 +104,18 @@ export class CompletionNotifications {
     const snapshot = this.snapshot();
     for (const listener of this.listeners) listener(snapshot);
   }
+  private remove(id: number) {
+    const notice = this.pending.get(id);
+    if (!notice) return false;
+    if (notice.mainNode)
+      this.db.prepare('UPDATE browser_notifications SET pending_payload=NULL WHERE seq=?').run(id);
+    return this.pending.delete(id);
+  }
   dismiss(generation: string, ids: number[]) {
     // An old page cannot clear notices belonging to a restarted Server.
     if (generation !== this.generation) return undefined;
     let changed = false;
-    for (const id of ids) if (this.pending.delete(id)) changed = true;
+    for (const id of ids) if (this.remove(id)) changed = true;
     if (changed) this.changed();
     return this.snapshot();
   }

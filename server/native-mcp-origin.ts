@@ -6,7 +6,13 @@ import {
 } from './turn-waits/managed-protocol.js';
 
 type Runtime = Pick<NativeRpc, 'request'>;
-type Call = { turnId: string; requestId: string; workspaceId: string; managedWaitFingerprint?: string };
+type Call = {
+  turnId: string;
+  requestId: string;
+  workspaceId: string;
+  appendSessionId?: string;
+  managedWaitFingerprint?: string;
+};
 
 export class NativeMcpOrigin {
   private origins = new WeakMap<
@@ -75,7 +81,8 @@ export class NativeMcpOrigin {
       return;
     }
     if (
-      item.tool === 'codex_monitor_create_session' &&
+      (item.tool === 'codex_monitor_create_session' ||
+        (item.tool === 'codex_monitor_append_message' && typeof item.arguments?.sessionId === 'string')) &&
       typeof item.arguments?.requestId === 'string' &&
       typeof item.arguments?.workspaceId === 'string'
     )
@@ -83,6 +90,7 @@ export class NativeMcpOrigin {
         turnId: params.turnId,
         requestId: item.arguments.requestId,
         workspaceId: item.arguments.workspaceId,
+        appendSessionId: item.tool === 'codex_monitor_append_message' ? item.arguments.sessionId : undefined,
       });
   }
 
@@ -97,6 +105,7 @@ export class NativeMcpOrigin {
       call.turnId === request.turnId &&
       call.requestId === request.requestId &&
       call.workspaceId === request.workspaceId &&
+      call.appendSessionId === request.appendSessionId &&
       call.managedWaitFingerprint === request.managedWaitFingerprint;
     return {
       cwd: origin.cwd,

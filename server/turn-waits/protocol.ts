@@ -90,3 +90,10 @@ export type TurnWaitTarget = z.infer<typeof turnWaitTargetSchema>;
 export type TurnWaitResult = z.infer<typeof turnWaitResultSchema>;
 export type TurnWaitInput = z.infer<typeof turnWaitInputSchema>;
 export type TurnWaitOutput = z.infer<typeof turnWaitOutputSchema>;
+
+export function isTerminalTurnWait(status: TurnWaitResult['status']) {
+  return status === 'completed' || status === 'failed' || status === 'interrupted' ||
+    status === 'delivery_failed' || status === 'cancelled' || status === 'workspace_not_found';
+}
+
+export type WorkspaceTurn = Pick<TurnOutcome, 'sessionId' | 'turnId'> & { workspaceId: string };

@@ -245,13 +245,13 @@ export function createMonitorMcpTools(
       outputSchema: receiptOutput,
       annotations: write,
     },
-    ({ workspaceId, nextTurn = false, attachments, ...input }) =>
+    ({ workspaceId, nextTurn = false, attachments, ...input }, ctx) =>
       invoke(workspaceId, {
         operation: 'appendMessage',
         nextTurn,
         ...input,
         ...(attachments?.length && { attachments }),
-      }),
+      }, '', mcpCallOrigin(originHeader, ctx.mcpReq._meta)),
   );
 
   server.registerTool(

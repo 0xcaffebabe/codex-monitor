@@ -10,6 +10,8 @@ import { MonitorClient } from '../../server/client/connection.js';
 import { configFromEnv } from '../../server/config.js';
 import { requestGuard } from '../../server/http/security.js';
 import { createMonitorServer } from '../../server/server-app.js';
+import type { LarkTransport } from '../../server/notifications/lark.js';
+import type { LarkReplyListener } from '../../server/notifications/lark-replies.js';
 import { ApprovalFixtureDesktop } from '../approval-fixture.js';
 import { fixture, ids } from '../fixture.js';
 import { MonitorPage } from './pages/monitor.js';
@@ -34,9 +36,15 @@ async function startMonitor(defer: Cleanup) {
     HOST: '127.0.0.1',
     MONITOR_POLL_MS: '500',
   });
+  const lark: { send?: LarkTransport; listen?: LarkReplyListener } = {};
   const monitor = createMonitorServer(config, {
     publicDir,
-    larkTransport: () => Promise.reject(new Error('External delivery is disabled in E2E')),
+    larkTransport: (...args) => lark.send?.(...args) ??
+      Promise.reject(new Error('External delivery is disabled in E2E')),
+    larkReplyListener: (...args) => lark.listen?.(...args) ?? {
+      close() {},
+      getConnectionStatus: () => ({ state: 'connected', reconnectAttempts: 0 }),
+    },
   });
   const server = createServer(monitor.app);
   defer(
@@ -98,7 +106,7 @@ async function startMonitor(defer: Cleanup) {
     };
   }
 
-  return { url, credentials, setupKey, addWorkspace };
+  return { url, credentials, setupKey, addWorkspace, lark, service: monitor };
 }
 
 export const test = base.extend<{

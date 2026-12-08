@@ -66,6 +66,7 @@ flowchart TD
 | MCP token 和请求指纹 | McpCredentials / Server monitor.sqlite | 管理员换发或撤销，Server 按当前凭据签发工作空间授权。Client 保存执行回执 |
 | MCP 投递与轮次等待 | TurnWaits / Server monitor.sqlite，Client control_requests | 原生回执和精确轮次记录确认归属。上报提交后唤醒订阅，断线时保留已入库事实 |
 | Main Node 托管等待与续跑 | ManagedTurnWaits / Server monitor.sqlite，现有 Client 消息队列 | 登记和去重绑定发起会话。续跑复用同一请求 ID，并在发送前核对配置与凭据 |
+| Main Node 完成汇总 | MainNodeTasks / Server monitor.sqlite | 已核验的来源轮次绑定目标工作空间和请求 ID。用精确回执、终态和续跑链决定发布时间，暂缓结果持久化至原队列和网页去重收据 |
 | Main Node 配置 | MainNodeStore / Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。网页任务台和 Lark 默认创建读取同一配置，提交前复核配置版本 |
 | Main Node 父会话活动 | Server 批量查询的展示数据 | 来源项目与关联目标遵循既有可见范围。列表筛选、排序与详情采用目标状态和时间。控制、审批与托管等待继续读原始轮次 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
@@ -82,7 +83,7 @@ flowchart TD
 | 通知策略/投递/去重 | Server notification store | 持久去重，有限重试，不确定回执不能当成未发送 |
 | Lark卡片已读跟踪 | Server LarkReadTracker / 内存Map | 按消息 ID 和收件人匹配，支持发送响应前到达的回执；配置变更使旧关联失效 |
 | Lark `now` 会话卡片 | Server LarkNow / 内存 Map，Client 会话读取器 | 卡片绑定私聊发起人，切换取消过期读取，写入按卡片串行。会话和消息队列事实沿用 Client |
-| 网页任务通知 | Server CompletionNotifications / 内存列表和 SQLite 去重 | 成功和失败上报提交后发布，关闭广播给所有连接。SSE 重连返回当前快照 |
+| 网页任务通知 | Server CompletionNotifications / 内存列表和 SQLite 去重 | 成功和失败上报提交后发布，关闭广播给所有连接。SSE 重连返回当前快照，已发布的 Main Node 汇总在 Server 重启后仍可关闭 |
 | 认证 token | 浏览器 localStorage 或 sessionStorage / api | remember 决定位置；logout 清理两处并广播 |
 | 草稿、请求 ID、附件引用 | control hooks / sessionStorage | 按账号、工作空间和会话隔离。Main Node 执行会话弹窗使用独立草稿，兼容同一会话作为投递目标 |
 | 主题、布局、新建偏好 | 对应 hook / localStorage | 用户展示偏好，不是服务器业务事实 |

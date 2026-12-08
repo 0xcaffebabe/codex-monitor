@@ -234,6 +234,19 @@ export interface CompletionNotification {
   title: string;
   completedAt: number;
   status?: 'completed' | 'failed';
+  mainNode?: MainNodeCompletion;
+}
+export interface MainNodeCompletion {
+  turnId: string;
+  issueCount: number;
+  issues: {
+    workspaceId: string;
+    requestId: string;
+    sessionId?: string;
+    turnId?: string;
+    status: 'failed' | 'interrupted' | 'cancelled' | 'delivery_failed' | 'workspace_not_found';
+  }[];
+  resumeFailed?: true;
 }
 export interface CompletionNotificationSnapshot {
   generation: string;

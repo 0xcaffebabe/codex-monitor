@@ -32,7 +32,7 @@ export type LarkCardContent = {
   markdown: string;
   title?: string;
   desktopChannelChecked?: boolean;
-  successTemplate?: 'green' | 'purple';
+  successTemplate?: 'green' | 'purple' | 'grey';
 };
 const completionTitle = 'Codex 本轮已结束';
 const legacyCompletionHeading = `✅ ${completionTitle}\n`;

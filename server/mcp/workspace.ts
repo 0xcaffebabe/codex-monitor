@@ -1,14 +1,20 @@
-import { mainNodeChildRoute } from '../main-node-permissions.js';
-import { createMainNodePermissionResolver, createMainNodeWaitOriginResolver, type McpCallOrigin } from './main-node-origin.js';
 import { z } from 'zod';
 import { MAX_UPLOAD_BYTES, attachmentSizeError } from '../../src/attachment-types.js';
 import { hashToken } from '../auth.js';
 import type { Identity } from '../authorization.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
+import { mainNodeChildRoute } from '../main-node-permissions.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
-import { turnIdSchema, turnResultSchema } from '../turn-waits/protocol.js';
+import { turnIdSchema, turnResultSchema, type WorkspaceTurn } from '../turn-waits/protocol.js';
 import type { TurnWaits } from '../turn-waits/service.js';
+import type { MainNodeTasks } from '../notifications/main-node-tasks.js';
 import type { McpCredentials } from './credentials.js';
+import {
+  createMainNodeAppendOriginResolver,
+  createMainNodePermissionResolver,
+  createMainNodeWaitOriginResolver,
+  type McpCallOrigin,
+} from './main-node-origin.js';
 import {
   MAX_MCP_CALLS,
   MAX_MCP_RESULT_BYTES,
@@ -48,6 +54,7 @@ const sessionPage = z.object({
   turnTiming: z.object({ startedAt: z.number(), finishedAt: z.number().nullable() }).optional(),
 });
 const legacyReceipt = z.object({
+  requestId: z.uuid().optional(),
   state: receiptDetails.shape.state,
   threadId: sessionId.optional(),
   turnId: turnIdSchema.optional().catch(undefined),
@@ -137,8 +144,8 @@ export function errorFrom({ status, body }: JsonResponse) {
 
 function parseReceipt(requestId: string, body: unknown) {
   const parsed = legacyReceipt.safeParse(body);
-  if (!parsed.success) return;
-  const { threadId, error, message, goalError, ...receipt } = parsed.data;
+  if (!parsed.success || (parsed.data.requestId && parsed.data.requestId !== requestId)) return;
+  const { requestId: _receiptId, threadId, error, message, goalError, ...receipt } = parsed.data;
   // Existing Clients include the known thread in this error when starting its first turn fails.
   const knownThread = /^会话 ([a-f\d-]{36}) 已创建，但首条消息结果待确认/i.exec(error ?? '')?.[1];
   const known = sessionId.safeParse(knownThread);
@@ -166,13 +173,15 @@ export function createMcpWorkspace(
     | 'larkReplyDesktopChannel'
     | 'turnWaitConnection'
   >,
-  credentials: Pick<McpCredentials, 'identity' | 'reserveRequest' | 'bindCreation'>,
+  credentials: Pick<McpCredentials, 'identity' | 'reserveRequest' | 'bindDispatchSource'>,
   turnWaits: TurnWaits,
   mainNodeTarget: Parameters<typeof createMainNodePermissionResolver>[1],
+  mainNodeTasks: Pick<MainNodeTasks, 'begin' | 'reject'>,
 ) {
   const inFlight = new Map<string, number>();
   const sendOnce = createKeyedExecutor();
   const readMainNodePermissions = createMainNodePermissionResolver(gateway, mainNodeTarget);
+  const verifyMainNodeAppend = createMainNodeAppendOriginResolver(gateway, mainNodeTarget);
   const verifyManagedWait = createMainNodeWaitOriginResolver(gateway, mainNodeTarget);
   const list = () =>
     gateway
@@ -328,9 +337,21 @@ export function createMcpWorkspace(
           return parseReceipt(id, response.body) ?? errorFrom(response);
         };
         const { operation } = request;
-        const creationConflict = () => mcpError(
+        const sourceConflict = () => mcpError(
           'REQUEST_ID_CONFLICT', '请求 ID 已用于其他来源，请查询原请求回执。',
         );
+        const bindSource = (id: string, verified?: WorkspaceTurn) =>
+          credentials.bindDispatchSource(workspaceId, id, verified ? verified.workspaceId + '/' + verified.sessionId : '');
+        const track = (id: string, verified?: WorkspaceTurn) => {
+          if (!verified || gateway.turnWaitConnection(workspaceId) === 'legacy') return;
+          // A retry after an ambiguous send can still acquire its original
+          // receipt. A later validation error cannot prove that send failed.
+          if (mainNodeTasks.begin(verified, { workspaceId, requestId: id })) return verified;
+        };
+        const reject = (id: string, status: number, tracked?: WorkspaceTurn) => {
+          if (tracked && [400, 401, 403, 404, 409, 413, 429].includes(status))
+            mainNodeTasks.reject(tracked, { workspaceId, requestId: id });
+        };
         if (operation === 'createSession' && origin && mainNodeTarget()) {
           const result = await sendOnce(workspaceId + ':' + request.requestId, async () => {
             signal.throwIfAborted();
@@ -344,8 +365,7 @@ export function createMcpWorkspace(
             );
             if (inherited && 'operation' in inherited) return inherited;
             if (inherited) {
-              if (!credentials.bindCreation(workspaceId, request.requestId, inherited.source))
-                return creationConflict();
+              if (!bindSource(request.requestId, inherited.origin)) return sourceConflict();
               if (request.channel === 'desktop') {
                 return mcpError(
                   'MAIN_NODE_PERMISSIONS_UNSUPPORTED',
@@ -354,6 +374,7 @@ export function createMcpWorkspace(
               }
               if (request.attachments?.length && !gateway.supportsAttachmentRequests(workspaceId)) return upgrade();
               turnWaits.begin({ workspaceId, requestId: request.requestId });
+              const tracked = track(request.requestId, inherited.origin);
               const response = await http('POST', mainNodeChildRoute, {
                 requestId: request.requestId,
                 projectId: request.projectId,
@@ -367,6 +388,7 @@ export function createMcpWorkspace(
               });
               const receipt = parseReceipt(request.requestId, response.body);
               if (receipt) return { operation, data: receipt };
+              reject(request.requestId, response.status, tracked);
               if (response.status === 404)
                 return mcpError('CLIENT_UPGRADE_REQUIRED', '目标 Client 版本需要更新才能应用继承的权限。');
               return errorFrom(response);
@@ -455,52 +477,56 @@ export function createMcpWorkspace(
           }
           case 'createSession':
           case 'appendMessage': {
-            const { requestId, prompt, attachments, model, thinking, permissionMode, channel } =
-              request;
-            const extended = !!(
-              attachments?.length ||
-              model ||
-              permissionMode ||
-              channel ||
-              (operation === 'createSession' && request.asGoal)
-            );
-            if (extended && !gateway.supportsAttachmentRequests(workspaceId)) return upgrade();
-            if (
-              !credentials.reserveRequest(
-                workspaceId,
-                requestId,
-                hashToken(JSON.stringify(request)),
+            const submit = async (): Promise<McpWorkspaceResult> => {
+              const { requestId, prompt, attachments, model, thinking, permissionMode, channel } =
+                request;
+              const extended = !!(
+                attachments?.length ||
+                model ||
+                permissionMode ||
+                channel ||
+                (operation === 'createSession' && request.asGoal)
+              );
+              if (extended && !gateway.supportsAttachmentRequests(workspaceId)) return upgrade();
+              if (
+                !credentials.reserveRequest(
+                  workspaceId,
+                  requestId,
+                  hashToken(JSON.stringify(request)),
+                )
               )
-            )
-              return mcpError('REQUEST_ID_CONFLICT', '请求 ID 已被用于其他操作或参数。');
-            if (operation === 'createSession' && !credentials.bindCreation(workspaceId, requestId, ''))
-              return creationConflict();
-            turnWaits.begin({ workspaceId, requestId }, operation === 'appendMessage' ? request.sessionId : undefined);
-            const settings = {
-              ...(attachments?.length && { attachments }),
-              model,
-              thinking,
-              permissionMode,
-              ...(channel === 'desktop' && { channel }),
-            };
-            if (operation === 'createSession' && (extended || !/^\/goal(?:\s|$)/.test(prompt))) {
-              const response = await http('POST', '/api/sessions', {
-                requestId,
-                prompt,
-                projectId: request.projectId,
-                ...settings,
-                ...(extended && { literal: true, asGoal: request.asGoal }),
-              });
-              const data = parseReceipt(requestId, response.body);
-              return data ? { operation, data } : errorFrom(response);
-            }
-            if (operation === 'appendMessage' && extended) {
-              // Consult the persisted receipt before resolving ownership or binding files again.
-              return sendOnce(workspaceId + ':' + requestId, async () => {
-                signal.throwIfAborted();
+                return mcpError('REQUEST_ID_CONFLICT', '请求 ID 已被用于其他操作或参数。');
+              let appendOrigin: WorkspaceTurn | undefined;
+              if (operation === 'appendMessage' && (extended || origin)) {
                 const previous = await readReceipt(requestId);
                 if (!('operation' in previous)) return { operation, data: previous };
                 if (previous.code !== 'NOT_FOUND') return previous;
+                if (origin)
+                  appendOrigin = await verifyMainNodeAppend(origin, { workspaceId, requestId, sessionId: request.sessionId }, authorize, signal);
+              }
+              if (!authorize()) return revoked();
+              if (!bindSource(requestId, appendOrigin)) return sourceConflict();
+              turnWaits.begin({ workspaceId, requestId }, operation === 'appendMessage' ? request.sessionId : undefined);
+              const settings = {
+                ...(attachments?.length && { attachments }),
+                model,
+                thinking,
+                permissionMode,
+                ...(channel === 'desktop' && { channel }),
+              };
+              if (operation === 'createSession' && (extended || !/^\/goal(?:\s|$)/.test(prompt))) {
+                const response = await http('POST', '/api/sessions', {
+                  requestId,
+                  prompt,
+                  projectId: request.projectId,
+                  ...settings,
+                  ...(extended && { literal: true, asGoal: request.asGoal }),
+                });
+                const data = parseReceipt(requestId, response.body);
+                return data ? { operation, data } : errorFrom(response);
+              }
+              if (operation === 'appendMessage' && extended) {
+                const tracked = track(requestId, appendOrigin);
                 const response = await http(
                   'POST',
                   '/api/sessions/' + request.sessionId + '/messages',
@@ -514,81 +540,94 @@ export function createMcpWorkspace(
                   },
                 );
                 const data = parseReceipt(requestId, response.body);
+                if (!data) reject(requestId, response.status, tracked);
                 return data ? { operation, data } : errorFrom(response);
-              });
-            }
+              }
 
-            // The existing notification reply route sends text literally and supports waiting for the next turn.
-            const submission = {
-              workspaceId,
-              userId: identity.user.id,
-              requestId,
-              prompt,
-              attachments: [],
+              // The existing notification reply route sends text literally and supports waiting for the next turn.
+              const submission = {
+                workspaceId,
+                userId: identity.user.id,
+                requestId,
+                prompt,
+                attachments: [],
+              };
+              const desktop =
+                operation === 'appendMessage' &&
+                (await gateway.larkReplyDesktopChannel(workspaceId, request.sessionId, signal));
+              signal.throwIfAborted();
+              if (!authorize()) return revoked();
+              const tracked = track(requestId, appendOrigin);
+              const reply =
+                operation === 'createSession'
+                  ? await gateway.startLarkSession(
+                      { ...submission, projectId: request.projectId },
+                      signal,
+                    )
+                  : await gateway.submitLarkReply(
+                      {
+                        ...submission,
+                        sessionId: request.sessionId,
+                        nextTurn: request.nextTurn,
+                        requireNextTurn: request.nextTurn ? true : undefined,
+                        ...(desktop && { channel: 'desktop' }),
+                      },
+                      signal,
+                    );
+              if (
+                reply.result === 'upgrade' &&
+                operation === 'appendMessage' &&
+                !request.nextTurn &&
+                !prompt.startsWith('/')
+              ) {
+                const response = await http(
+                  'POST',
+                  '/api/sessions/' + request.sessionId + '/messages',
+                  { requestId, prompt },
+                );
+                const data = parseReceipt(requestId, response.body);
+                if (!data) reject(requestId, response.status, tracked);
+                return data ? { operation, data } : errorFrom(response);
+              }
+              if (reply.result === 'upgrade') {
+                reject(requestId, 404, tracked);
+                return mcpError(
+                  'CLIENT_UPGRADE_REQUIRED',
+                  '此 Client 版本没有提供所需的消息提交能力。',
+                );
+              }
+              if (reply.result === 'offline')
+                return mcpError('WORKSPACE_OFFLINE', '工作空间已离线。');
+              if (reply.result === 'busy') {
+                reject(requestId, 429, tracked);
+                return mcpError('BUSY', '工作空间正在处理其他请求。');
+              }
+              const receipt = await readReceipt(requestId);
+              if (!('operation' in receipt)) return { operation, data: receipt };
+              if (!authorize()) return revoked();
+              if (reply.result === 'unavailable') {
+                reject(requestId, 404, tracked);
+                return mcpError('NOT_FOUND', '找不到可操作的会话或项目。');
+              }
+              const state =
+                reply.result === 'sent'
+                  ? 'succeeded'
+                  : reply.result === 'queued'
+                    ? 'queued'
+                    : reply.result === 'unknown'
+                      ? 'unknown'
+                      : 'failed';
+              const id =
+                operation === 'appendMessage'
+                  ? request.sessionId
+                  : 'sessionId' in reply
+                    ? sessionId.safeParse(reply.sessionId).data
+                    : undefined;
+              return { operation, data: { requestId, state, sessionId: id, error: reply.error } };
             };
-            const desktop =
-              operation === 'appendMessage' &&
-              (await gateway.larkReplyDesktopChannel(workspaceId, request.sessionId, signal));
-            signal.throwIfAborted();
-            if (!authorize()) return revoked();
-            const reply =
-              operation === 'createSession'
-                ? await gateway.startLarkSession(
-                    { ...submission, projectId: request.projectId },
-                    signal,
-                  )
-                : await gateway.submitLarkReply(
-                    {
-                      ...submission,
-                      sessionId: request.sessionId,
-                      nextTurn: request.nextTurn,
-                      requireNextTurn: request.nextTurn ? true : undefined,
-                      ...(desktop && { channel: 'desktop' }),
-                    },
-                    signal,
-                  );
-            if (
-              reply.result === 'upgrade' &&
-              operation === 'appendMessage' &&
-              !request.nextTurn &&
-              !prompt.startsWith('/')
-            ) {
-              const response = await http(
-                'POST',
-                '/api/sessions/' + request.sessionId + '/messages',
-                { requestId, prompt },
-              );
-              const data = parseReceipt(requestId, response.body);
-              return data ? { operation, data } : errorFrom(response);
-            }
-            if (reply.result === 'upgrade')
-              return mcpError(
-                'CLIENT_UPGRADE_REQUIRED',
-                '此 Client 版本没有提供所需的消息提交能力。',
-              );
-            if (reply.result === 'offline')
-              return mcpError('WORKSPACE_OFFLINE', '工作空间已离线。');
-            if (reply.result === 'busy') return mcpError('BUSY', '工作空间正在处理其他请求。');
-            const receipt = await readReceipt(requestId);
-            if (!('operation' in receipt)) return { operation, data: receipt };
-            if (!authorize()) return revoked();
-            if (reply.result === 'unavailable')
-              return mcpError('NOT_FOUND', '找不到可操作的会话或项目。');
-            const state =
-              reply.result === 'sent'
-                ? 'succeeded'
-                : reply.result === 'queued'
-                  ? 'queued'
-                  : reply.result === 'unknown'
-                    ? 'unknown'
-                    : 'failed';
-            const id =
-              operation === 'appendMessage'
-                ? request.sessionId
-                : 'sessionId' in reply
-                  ? sessionId.safeParse(reply.sessionId).data
-                  : undefined;
-            return { operation, data: { requestId, state, sessionId: id, error: reply.error } };
+            return operation === 'appendMessage'
+              ? sendOnce(workspaceId + ':' + request.requestId, submit)
+              : submit();
           }
         }
         return mcpError('OPERATION_FAILED', '工作空间操作无效。');

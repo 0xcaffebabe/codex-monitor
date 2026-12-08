@@ -250,10 +250,11 @@ export class NotificationReporter {
     }
     if (this.closed || this.policy !== policy) return;
     const includeFailures = this.supportsFailureNotifications();
-    const browserPending = this.completions.pending(includeFailures, !!observations);
     const receipts = observations?.receipts.pending(MAX_TURN_RECEIPTS) ?? [];
+    const includeTurnEnds = observations?.receipts.canReportTurnEnds(receipts.at(-1)?.seq ?? 0) ?? true;
+    const browserPending = includeTurnEnds ? this.completions.pending(includeFailures, !!observations) : [];
     const pending = policy.enabled
-      ? this.store.pending(includeFailures).slice(0, browserPending.length ? 2 : 4)
+      ? this.store.pending(includeFailures, includeTurnEnds).slice(0, browserPending.length ? 2 : 4)
       : [];
     browserPending.splice(4 - pending.length);
     // Bound UTF-8 bytes as well as item counts, including JSON escapes in source text.

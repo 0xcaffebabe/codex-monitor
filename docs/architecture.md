@@ -121,6 +121,7 @@ server/
     report-store.ts        # Client 扫描断点、事件上报日志和待答问题状态
     messages.ts            # Server 统一格式化消息、工作空间及会话链接
     service.ts             # Server 接收去重、统一投递、退避重试和资源关闭
+    main-node-tasks.ts     # Server 按已验证的派发和精确轮次暂存 Main Node 汇总
     completions.ts         # 网页任务通知快照、订阅与 Client 轮次结果日志
     lark-read-tracker.ts    # 已读事件与私聊卡片匹配、处理早到回执
   usage.ts                 # 增量扫描、SQLite 缓存和查询失效策略

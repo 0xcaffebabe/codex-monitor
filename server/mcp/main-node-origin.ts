@@ -48,7 +48,7 @@ function lookupOrigin(
   gateway: Gateway,
   main: NonNullable<ReturnType<MainNodeStore['target']>>,
   origin: McpCallOrigin & { threadId: string },
-  destination: Pick<MainNodeOriginRequest, 'workspaceId' | 'requestId' | 'managedWaitFingerprint'>,
+  destination: Pick<MainNodeOriginRequest, 'workspaceId' | 'requestId' | 'managedWaitFingerprint' | 'appendSessionId'>,
   authorize: Authorize,
   signal: AbortSignal,
 ) {
@@ -57,6 +57,29 @@ function lookupOrigin(
     ...destination, projectPath: main.projectPath, threadId: origin.threadId,
     turnId: origin.turnId, callId: origin.callId, key,
   } satisfies MainNodeOriginRequest, signal);
+}
+
+const verifiedOrigin = z.strictObject({ state: z.literal('verified') });
+
+export function createMainNodeAppendOriginResolver(gateway: Gateway, target: MainNodeStore['target']) {
+  return async (
+    origin: McpCallOrigin,
+    destination: { workspaceId: string; requestId: string; sessionId: string },
+    authorize: Authorize,
+    signal: AbortSignal,
+  ) => {
+    const main = target();
+    if (!main || !origin.threadId || !origin.turnId || !origin.callId || origin.conflictingThread ||
+        origin.binding?.[0] !== main.workspaceId ||
+        (destination.workspaceId === main.workspaceId && destination.sessionId === origin.threadId)) return;
+    const response = await lookupOrigin(gateway, main, { ...origin, threadId: origin.threadId }, {
+      workspaceId: destination.workspaceId, requestId: destination.requestId, appendSessionId: destination.sessionId,
+    }, authorize, signal);
+    signal.throwIfAborted();
+    if (!authorize() || target()?.revision !== main.revision ||
+        response.status !== 200 || !verifiedOrigin.safeParse(response.body).success) return;
+    return { workspaceId: main.workspaceId, sessionId: origin.threadId, turnId: origin.turnId };
+  };
 }
 
 export function createMainNodeWaitOriginResolver(gateway: Gateway, target: MainNodeStore['target']) {
@@ -77,7 +100,7 @@ export function createMainNodeWaitOriginResolver(gateway: Gateway, target: MainN
       return mcpError('WORKSPACE_OFFLINE', '暂时无法连接 Main Node Client，请用原批次 ID 重试。');
     if (response.status === 400 || response.status === 404)
       return mcpError('CLIENT_UPGRADE_REQUIRED', '请更新 Main Node Client 以核验托管等待来源。');
-    const verified = z.strictObject({ state: z.literal('verified') }).safeParse(response.body);
+    const verified = verifiedOrigin.safeParse(response.body);
     if (response.status !== 200 || !verified.success) return unverifiedWait();
     return {
       workspaceId: main.workspaceId, sessionId: origin.threadId, turnId: origin.turnId,
@@ -172,8 +195,9 @@ export function createMainNodePermissionResolver(
           '当前轮次的沙箱、网络或审批配置无法等价传输。请检查来源的自定义权限和 Codex CLI 版本。',
         );
       case 'verified':
+        if (!origin.turnId) return unverified();
         return {
-          source: main.workspaceId + '/' + origin.threadId,
+          origin: { workspaceId: main.workspaceId, sessionId: origin.threadId, turnId: origin.turnId },
           permissions: result.data.permissions,
         };
     }

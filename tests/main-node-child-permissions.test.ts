@@ -162,6 +162,7 @@ test(
     const sampled = new Set<string>();
     const managedSteps = new Map<string, { name: string; args: object }[]>();
     const heldModels = new Map<string, Promise<void>>();
+    const failedPrompts = new Set<string>();
     const resumeTurns: { batchId: string; requestId: string; threadId: string; turnId: string }[] = [];
     const releases: (() => void)[] = [];
     const hold = (prompt: string) => {
@@ -190,6 +191,12 @@ test(
       if (prompt?.startsWith('{"type":"codex_monitor.main_node_resume"')) {
         const { batchId, requestId } = JSON.parse(prompt.split('\n')[0]);
         resumeTurns.push({ batchId, requestId, threadId: metadata.thread_id, turnId: metadata.turn_id });
+        await heldModels.get('resume:' + batchId);
+      }
+      if (failedPrompts.has(prompt)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: { type: 'invalid_request_error', message: 'Isolated model failure' } }));
+        return;
       }
       const id = 'resp_' + randomUUID();
       const output = step
@@ -269,7 +276,7 @@ test(
         req.on('data', (chunk: Buffer) => chunks.push(chunk));
         req.on('end', () => {
           const { params } = JSON.parse(Buffer.concat(chunks).toString());
-          if (params?.name === 'codex_monitor_create_session' || params?.name === 'codex_monitor_register_turn_wait')
+          if (['codex_monitor_create_session', 'codex_monitor_append_message', 'codex_monitor_register_turn_wait'].includes(params?.name))
             requests.set(params.arguments.batchId ?? params.arguments.requestId, {
               args: params.arguments,
               origin,
@@ -465,7 +472,7 @@ test(
       const completed = async (args: Parameters<typeof getRequest>[0]) =>
         waitFor(async () => {
           const result = await getRequest(args);
-          if (result.code === 'NOT_FOUND' || result.state === 'pending') return;
+          if (result.code === 'NOT_FOUND' || result.state === 'pending' || result.state === 'queued') return;
           assert.equal(result.state, 'succeeded', JSON.stringify(result));
           return result as { sessionId: string; requestId: string; turnId?: string };
         }, 'child receipt');
@@ -711,6 +718,60 @@ test(
       assert.equal(manualPermissions.sandbox.type, 'danger-full-access');
       assert.equal(manualPermissions.approval, 'never');
 
+      const notices = () => service.notifications.completions.snapshot().notifications;
+      const notice = (turnId: string) => notices().find(({ mainNode }) => mainNode?.turnId === turnId);
+      const staged = (turnId: string) => service.auth.db.prepare(
+        'SELECT 1 FROM main_node_task_reports WHERE turn_id=? AND lark_event IS NOT NULL',
+      ).get(turnId);
+      const card = async (turnId: string) => waitFor(async () => {
+        await service.notifications.poll();
+        return larkCards.find(({ body }) => body.elements[0]?.content?.includes(`result=${turnId}`));
+      }, 'Lark completion card for ' + turnId);
+      const cardsFor = (turnId: string) =>
+        larkCards.filter(({ body }) => body.elements[0]?.content?.includes(`result=${turnId}`));
+      const normalText = 'fixture dispatch without managed wait';
+      const success = {
+        workspaceId: child.workspaceId, sessionId: firstChild.sessionId,
+        requestId: randomUUID(), prompt: 'held appended execution', nextTurn: true,
+      };
+      const failure = {
+        workspaceId: child.workspaceId, projectId: child.projectId,
+        requestId: randomUUID(), prompt: 'held failing execution',
+      };
+      const finishSuccess = hold(success.prompt);
+      const finishFailure = hold(failure.prompt);
+      failedPrompts.add(failure.prompt);
+      managedSteps.set(normalText, [
+        { name: 'codex_monitor_append_message', args: success },
+        { name: 'codex_monitor_create_session', args: failure },
+      ]);
+      await continueMain(normalText);
+      const normalTurn = await approve(normalText);
+      await approve(normalText);
+      const failedReceipt = await completed(failure);
+      const successReceipt = await completed(success);
+      assert.equal(successReceipt.sessionId, success.sessionId);
+      await waitFor(() => staged(normalTurn.turnId), 'normal parent is deferred by the native report');
+      assert.ok(!notice(normalTurn.turnId));
+      assert.equal(cardsFor(normalTurn.turnId).length, 0);
+      finishSuccess();
+      const appended = await waitFor(async () => (await getRequest(success)).turnId, 'exact appended turn');
+      assert.equal((await card(appended)).header.template, 'grey');
+      assert.ok(!notice(normalTurn.turnId));
+      assert.equal(cardsFor(normalTurn.turnId).length, 0);
+      finishFailure();
+      const aggregate = await card(normalTurn.turnId);
+      assert.equal(aggregate.header.template, 'red');
+      assert.match(aggregate.body.elements[0]!.content!, new RegExp(failedReceipt.sessionId));
+      const failedTurn = await waitFor(() => notice(normalTurn.turnId), 'native failure reaches the aggregate notice');
+      assert.equal(failedTurn.status, 'failed');
+      assert.deepEqual(failedTurn.mainNode?.issues, [{
+        workspaceId: child.workspaceId, sessionId: failedReceipt.sessionId, requestId: failure.requestId,
+        turnId: failedReceipt.turnId, status: 'failed',
+      }]);
+      assert.equal((await card(failedReceipt.turnId!)).header.template, 'red');
+      assert.equal(cardsFor(normalTurn.turnId).length, 1);
+
       const managedText = 'fixture dispatch and register a managed batch';
       const jobs = [0, 1].map((i) => ({
         workspaceId: child.workspaceId, projectId: child.projectId,
@@ -721,6 +782,7 @@ test(
         batchId: randomUUID(), requests: jobs.map(({ workspaceId, requestId }) => ({ workspaceId, requestId })),
         condition: 'all',
       };
+      const finishResume = hold('resume:' + batch.batchId);
       const register = 'codex_monitor_register_turn_wait';
       managedSteps.set(managedText, [
         ...jobs.map((args) => ({ name: 'codex_monitor_create_session', args })),
@@ -739,6 +801,7 @@ test(
       assert.equal(registered.origin.sessionId, webId);
       assert.equal(registered.origin.turnId, turns.get(managedText)?.turnId);
       await waitFor(async () => (await main.control.state('', webId)).status !== 'active' ? true : undefined, 'original managed turn ended');
+      await waitFor(() => staged(registered.origin.turnId), 'managed parent is deferred');
       assert.equal(resumeTurns.length, 0);
       finishRight!();
       await waitFor(async () => (await status()).results[1]?.status === 'completed' ? true : undefined, 'one managed child completed');
@@ -753,16 +816,18 @@ test(
       }, 'persisted continuation receipt');
       assert.equal(completedBatch.state, 'ready');
       assert.deepEqual(completedBatch.resumes, [{ requestId: resumed.requestId, reason: 'all_terminal', state: 'sent' }]);
+      assert.ok(!notice(registered.origin.turnId) && !notice(resumed.turnId));
+      assert.equal(cardsFor(registered.origin.turnId).length, 0);
+      assert.equal(cardsFor(resumed.turnId).length, 0);
+      finishResume();
       const waited = await mcp('wait_for_turns', { requests: batch.requests, timeoutMs: 1000 });
       assert.deepEqual(waited.results.map(({ status }: { status: string }) => status), ['completed', 'completed']);
       const [result] = waited.results;
       assert.equal((await mcp('read_turn', { workspaceId: result.workspaceId, sessionId: result.sessionId, turnId: result.turnId })).reply, 'fixture response');
-      const card = async (turnId: string) => waitFor(async () => {
-        await service.notifications.poll();
-        return larkCards.find(({ body }) => body.elements[0]?.content?.includes(`result=${turnId}`));
-      }, 'Lark completion card for ' + turnId);
       assert.equal((await card(resumed.turnId)).header.template, 'purple');
-      assert.equal((await card(result.turnId)).header.template, 'green');
+      assert.equal((await card(result.turnId)).header.template, 'grey');
+      assert.equal(notice(resumed.turnId)?.status, 'completed');
+      assert.equal(cardsFor(registered.origin.turnId).length, 0);
       assert.equal(resumeTurns.filter(({ batchId }) => batchId === batch.batchId).length, 1);
       const managedCall = requests.get(batch.batchId)!;
       assert.equal(
@@ -809,10 +874,15 @@ test(
         const result = await approvalStatus();
         return result.resumes?.[1]?.state === 'sent' && result.resumes[1].reason === 'all_terminal' ? result : undefined;
       }, 'one final continuation after the approval clears and the child finishes');
-      await waitFor(
+      const finalApproval = await waitFor(
         () => resumeTurns.find(({ requestId }) => requestId === afterApproval.resumes[1].requestId),
         'the final continuation reaches the model',
       );
+      assert.equal((await card(finalApproval.turnId)).header.template, 'purple');
+      const intermediate = resumeTurns.find(({ requestId }) => requestId === afterApproval.resumes[0].requestId);
+      assert.ok(intermediate);
+      assert.equal(cardsFor(intermediate.turnId).length, 0);
+      assert.equal(cardsFor(turns.get(blockedParent)!.turnId).length, 0);
       assert.equal(resumeTurns.filter(({ batchId }) => batchId === approvalBatch.batchId).length, 2);
 
       const readyText = 'fixture register already complete while the Main Node is active';

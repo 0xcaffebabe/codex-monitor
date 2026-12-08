@@ -8,6 +8,7 @@ import { installMainNodeRoutes } from './http/main-node-routes.js';
 import { MainNodeStore, selectMainNodeProject } from './main-node.js';
 import { WorkspaceGateway } from './workspaces/gateway.js';
 import { NotificationService } from './notifications/service.js';
+import { MainNodeTasks } from './notifications/main-node-tasks.js';
 import type { LarkTransport } from './notifications/lark.js';
 import type { LarkReplyListener } from './notifications/lark-replies.js';
 import { installNotificationRoutes } from './http/notification-routes.js';
@@ -40,6 +41,8 @@ export function createMonitorServer(
     reserve: (workspaceId, requestId) => mcpCredentials.reserveRequest(workspaceId, requestId, 'main-node-resume-v1'),
     deliver: createResumeDelivery(gateway),
   }, config.pollMs);
+  const mainNodeTasks = new MainNodeTasks(auth.db, turnWaits, managedWaits);
+  notifications.mainNodeTasks = mainNodeTasks;
   gateway.authorizeManagedResume = (workspaceId, sessionId, requestId, userId) =>
     managedWaits.authorizeResume(workspaceId, sessionId, requestId, userId);
   notifications.startSession = (input, signal) => gateway.startLarkSession(input, signal);
@@ -78,7 +81,7 @@ export function createMonitorServer(
         requestUpdate: (actor) => maintenance.requestUpdate(auth, actor),
       },
     }),
-  }, turnWaits, managedWaits, () => mainNode.target());
+  }, turnWaits, managedWaits, () => mainNode.target(), mainNodeTasks);
   notifications.readAttachment = (workspaceId, ref, signal) =>
     gateway.readNotificationAttachment(workspaceId, ref, signal);
   notifications.onConfigure = (policy, reset) => gateway.configureNotifications(policy, reset);

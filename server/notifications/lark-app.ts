@@ -22,7 +22,7 @@ const originalCard = z.object({
   schema: z.literal('2.0'),
   header: z.object({
     title: z.object({ tag: z.literal('plain_text'), content: z.string() }),
-    template: z.enum(['green', 'purple']).optional().catch(undefined),
+    template: z.enum(['green', 'purple', 'grey']).optional().catch(undefined),
   }).optional().catch(undefined),
   body: z.object({ elements: z.tuple([
     z.object({ tag: z.literal('markdown'), content: z.string() }),

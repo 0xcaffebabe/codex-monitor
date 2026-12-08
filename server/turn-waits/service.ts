@@ -8,6 +8,7 @@ import {
   type TurnWaitOutput,
   type TurnWaitResult,
   type TurnWaitTarget,
+  type WorkspaceTurn,
 } from './protocol.js';
 
 const MAX_CONCURRENT_WAITS = 64;
@@ -26,6 +27,7 @@ export class TurnWaits {
   private readonly insertOutcome;
   private readonly readOutcome;
   private readonly confirmCandidate;
+  private readonly readTurnRequests;
 
   constructor(
     db: DatabaseSync,
@@ -38,6 +40,8 @@ export class TurnWaits {
     );
     CREATE INDEX IF NOT EXISTS turn_wait_candidates ON turn_wait_requests(workspace_id, session_id, candidate_turn_id)
       WHERE turn_id IS NULL AND candidate_turn_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS turn_wait_by_turn ON turn_wait_requests(workspace_id, session_id, turn_id)
+      WHERE turn_id IS NOT NULL;
     CREATE TABLE IF NOT EXISTS turn_wait_outcomes (
       workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
       session_id TEXT NOT NULL, turn_id TEXT NOT NULL, status TEXT NOT NULL, finished_at INTEGER NOT NULL,
@@ -67,6 +71,8 @@ export class TurnWaits {
       WHERE workspace_id=? AND session_id=? AND turn_id=?`);
     this.confirmCandidate = db.prepare(`UPDATE turn_wait_requests SET turn_id=candidate_turn_id
       WHERE workspace_id=? AND session_id=? AND candidate_turn_id=? AND turn_id IS NULL`);
+    this.readTurnRequests = db.prepare(`SELECT request_id AS requestId FROM turn_wait_requests
+      WHERE workspace_id=? AND session_id=? AND turn_id=?`);
   }
 
   begin({ workspaceId, requestId }: TurnWaitTarget, sessionId?: string) {
@@ -75,6 +81,15 @@ export class TurnWaits {
 
   tracks({ workspaceId, requestId }: TurnWaitTarget) {
     return !!this.readReceipt.get(workspaceId, requestId);
+  }
+
+  outcome({ workspaceId, sessionId, turnId }: WorkspaceTurn) {
+    return this.readOutcome.get(workspaceId, sessionId, turnId) as
+      Pick<TurnOutcome, 'status' | 'finishedAt'> | undefined;
+  }
+
+  requestsForTurn({ workspaceId, sessionId, turnId }: WorkspaceTurn) {
+    return this.readTurnRequests.all(workspaceId, sessionId, turnId) as { requestId: string }[];
   }
 
   subscribe(listener: Recheck) {
@@ -174,8 +189,7 @@ export class TurnWaits {
     if (deliveryState === 'failed') return { ...current, status: 'delivery_failed' };
     if (deliveryState === 'cancelled') return { ...current, status: 'cancelled' };
     if (sessionId && candidate) {
-      const outcome = this.readOutcome.get(workspaceId, sessionId, candidate) as
-        Pick<TurnOutcome, 'status' | 'finishedAt'> | undefined;
+      const outcome = this.outcome({ workspaceId, sessionId, turnId: candidate });
       if (outcome) return { ...current, turnId: candidate, ...outcome };
     }
     const connection = this.connection(workspaceId);
