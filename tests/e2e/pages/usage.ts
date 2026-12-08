@@ -1,4 +1,4 @@
-import type { Page } from '@playwright/test';
+import { expect, type Page } from '@playwright/test';
 
 export class UsagePage {
   readonly sub2api;
@@ -27,6 +27,10 @@ export class UsagePage {
 
   async configureSub2Api(baseUrl: string, adminKey: string) {
     await this.sub2api.getByRole('button', { name: '配置 Sub2API', exact: true }).click();
+    await expect(this.settings.getByRole('tab', { name: 'Sub2API', exact: true })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     await this.relayAddress.fill(baseUrl);
     await this.relayAdminKey.fill(adminKey);
     await this.settings.getByRole('button', { name: '保存 Sub2API 配置', exact: true }).click();

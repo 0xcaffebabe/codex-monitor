@@ -50,8 +50,9 @@ test('Main Node supports reading and returning to the task list at 320 pixels', 
   await settings.getByLabel('Main Node 工作空间').selectOption(local.id);
   await settings.getByLabel('Main Node 项目').selectOption(projectId);
   await settings.getByRole('button', { name: '保存 Main Node' }).tap();
-  await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '已保存 Main Node 配置' })).toBeVisible();
   await page.getByTitle('关闭设置').tap();
+  await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
   const file = info.outputPath('main-node-mobile.png');
   await page.screenshot({ path: file, animations: 'disabled' });
   await info.attach('main-node-mobile', { path: file, contentType: 'image/png' });

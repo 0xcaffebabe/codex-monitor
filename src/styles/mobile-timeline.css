@@ -64,13 +64,17 @@
     bottom: 60px;
     right: 16px;
   }
-  .modal-backdrop {
-    padding: 14px;
-    align-items: center;
-  }
   .settings-modal {
     max-height: 94dvh;
     border-radius: 12px;
+  }
+  .access-settings {
+    --settings-inset: 14px;
+    --settings-gutter: 18px;
+  }
+  .settings-tab {
+    min-height: 44px;
+    padding-inline: 10px;
   }
   .settings-modal > header {
     padding: 19px 17px;

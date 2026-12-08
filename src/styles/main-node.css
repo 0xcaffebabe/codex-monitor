@@ -198,13 +198,17 @@
   display: none;
 }
 .main-node-settings-actions {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 8px;
 }
 .main-node-settings-form select {
   max-width: 100%;
 }
 .main-node-settings-form p {
+  flex-basis: 100%;
   margin: 0;
 }
 @media (max-width: 760px) {

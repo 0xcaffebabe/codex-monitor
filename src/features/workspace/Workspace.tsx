@@ -86,6 +86,12 @@ export function Workspace(
   const activeObservation = props.attention.groups.find(({ workspace, fresh }) => fresh && workspace.id === props.workspaceId)?.snapshot;
   const watched = props.taskWatches.watches.some((item) => item.workspaceId === props.workspaceId && item.sessionId === selected);
   const layout = useDesktopLayout(creating ? 'new' : selected, model.searchRef);
+  const toastMessage = toast && (
+    <div className="toast" role="status">
+      <Check size={16} />
+      {toast}
+    </div>
+  );
   return (
     <div
       className={cx(
@@ -193,7 +199,7 @@ export function Workspace(
               select(id);
             }}
             revision={usageRevision}
-            sub2Api={user.role === 'admin' ? { openSettings: () => setSettings(true) } : undefined}
+            sub2Api={user.role === 'admin' ? { openSettings: () => setSettings('sub2api') } : undefined}
           />
         ) : (
           <>
@@ -316,20 +322,18 @@ export function Workspace(
         }}
         sessions={sessionsTab && !hasDetail}
       />
-      {settings && (
+      {settings ? (
         <Settings
           user={user}
           overview={overview}
-          onClose={() => setSettings(false)}
+          initialTab={settings === 'sub2api' ? settings : undefined}
+          toast={toastMessage}
+          onClose={() => setSettings(null)}
           notify={notify}
           onSub2ApiChange={() => setUsageRevision((value) => value + 1)}
         />
-      )}
-      {toast && (
-        <div className="toast" role="status">
-          <Check size={16} />
-          {toast}
-        </div>
+      ) : (
+        toastMessage
       )}
     </div>
   );

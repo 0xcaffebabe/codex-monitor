@@ -257,14 +257,16 @@ test('viewers can read the configured project and see when it becomes unavailabl
   monitor,
 }) => {
   await page.getByRole('button', { name: '设置与访问管理' }).click();
-  const users = page.locator('.settings-body > section').filter({
-    has: page.getByRole('heading', { name: '访问账户' }),
-  });
+  const settings = page.getByRole('dialog', { name: '设置与访问管理' });
+  await settings.getByRole('tab', { name: '访问账户', exact: true }).click();
+  const users = settings.getByRole('tabpanel', { name: '访问账户', exact: true });
   const viewer = { username: 'viewer', password: 'fixture-password-for-viewer' };
   await users.getByLabel('用户名').fill(viewer.username);
   await users.getByLabel('密码').fill(viewer.password);
   await users.getByRole('button', { name: '创建账户' }).click();
   await expect(users.getByText(viewer.username, { exact: true })).toBeVisible();
+  await settings.getByRole('tab', { name: 'Main Node', exact: true }).click();
+  await expect(config(page)).toBeVisible();
   await page.getByTitle('关闭设置').click();
   await signedIn.account.logOut();
   await signedIn.account.logIn(viewer);
@@ -306,4 +308,15 @@ test('viewers can read the configured project and see when it becomes unavailabl
   ).toBeVisible();
   await returnHome.click();
   await expect(signedIn.workspace.activityHeading).toBeVisible();
+
+  for (const route of [
+    { workspace: local.id, tabs: ['本机数据源', '已授权设备', '修改密码'] },
+    { workspace: 'missing', tabs: ['已授权设备', '修改密码'] },
+  ]) {
+    await page.goto(`/?workspace=${route.workspace}&view=all`);
+    await page.getByRole('button', { name: '设置与访问管理', exact: true }).click();
+    await expect(settings.getByRole('tab')).toHaveText(route.tabs);
+    await expect(settings.getByRole('tabpanel')).toHaveAccessibleName(route.tabs[0]);
+    await settings.getByRole('button', { name: '完成', exact: true }).click();
+  }
 });

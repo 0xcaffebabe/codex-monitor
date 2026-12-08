@@ -45,7 +45,7 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
       () => new URLSearchParams(location.search).get('session') || undefined,
     ),
     [menu, setMenu] = useState(false),
-    [settings, setSettings] = useState(false),
+    [settings, setSettings] = useState<'default' | 'sub2api' | null>(null),
     [creating, setCreating] = useState(
       initialParams.get('view') === 'new' && !initialParams.get('session'),
     ),
@@ -114,7 +114,7 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
       }
       if (e.key === 'Escape') {
         setMenu(false);
-        setSettings(false);
+        setSettings(null);
       }
     };
     window.addEventListener('keydown', listener);
@@ -124,7 +124,7 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
     return subscribeNavigation(() => {
       const params = new URLSearchParams(location.search);
       setMenu(false);
-      setSettings(false);
+      setSettings(null);
       setCreating(params.get('view') === 'new' && !params.get('session'));
       setSelected(params.get('session') || undefined);
       setTab(tabFromParams(params));
