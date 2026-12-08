@@ -4,7 +4,7 @@ import type { LarkStartSettings, NotificationDelivery, NotificationSettings } fr
 
 type NotificationState = { settings: NotificationSettings; deliveries: NotificationDelivery[] };
 const defaultApp = { appRegion: 'lark', appId: '', appSecret: '', replyOpenIds: '' } as const;
-const emptyLarkStart: LarkStartSettings = { defaultAlias: '', targets: [] };
+const emptyLarkStart: LarkStartSettings = { targets: [] };
 
 export function useNotifications(notify: (message: string) => void) {
   const [saved, setSaved] = useState<NotificationSettings>();

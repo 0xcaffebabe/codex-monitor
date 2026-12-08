@@ -9,19 +9,22 @@ import type { NotificationConfig } from './store.js';
 
 type Workspace = { id: string; name: string; online: boolean; readable: boolean };
 type Session = HelpSnapshot['running'][number] & { workspace: Workspace };
+export type LarkHelpStartTarget = LarkStartTarget | 'main-node';
 type Menu = {
   commandId: string;
   chatId: string;
   owner: string;
   expires: number;
-  projects: Map<string, LarkStartTarget>;
+  projects: Map<string, LarkHelpStartTarget>;
+  mainNodeOption?: string;
   sessions: Map<string, Session>;
 };
 type Event = NonNullable<ReturnType<typeof larkCardAction>>;
 type Actions = {
   workspaces: () => Workspace[];
   read: (workspaceId: string, details: boolean, signal: AbortSignal) => Promise<HelpSnapshot | undefined>;
-  start: (target: LarkStartTarget, workspace: Workspace, prompt: string) => LarkActionResponse;
+  mainNodeError: () => string | undefined;
+  start: (target: LarkHelpStartTarget, prompt: string) => LarkActionResponse;
   send: (target: { workspaceId: string; sessionId: string }, prompt: string) => Promise<LarkActionResponse>;
 };
 
@@ -138,17 +141,18 @@ export class LarkHelp {
     const workspaces = actions.workspaces();
     switch (name ?? value?.help) {
       case 'home': return show(home(config));
-      case 'new': return show(this.newSession(config, workspaces, menu));
+      case 'new': return show(this.newSession(config, workspaces, menu, actions.mainNodeError()));
       case 'start': {
         const prompt = input?.[larkReplyForm.inputName];
         if (!prompt) return error('请输入任务内容，最多 1000 个字符。');
-        const target = menu.projects.get(input?.[selectField] ?? '');
+        const target = menu.projects.get(input?.[selectField] ?? menu.mainNodeOption ?? '');
+        if (target === 'main-node') return actions.start(target, prompt);
         const current = config.larkStart.targets.find((item) => item.alias === target?.alias);
         if (!target || !current || current.workspaceId !== target.workspaceId || current.projectId !== target.projectId)
           return error('项目已变更，请重新打开「新建会话」。');
         const workspace = workspaces.find(({ id }) => id === current.workspaceId);
         if (!workspace?.online) return error('工作空间已离线，请选择在线工作空间。');
-        return actions.start(current, workspace, prompt);
+        return actions.start(current, prompt);
       }
       case 'workspaces': return show(this.workspaces(config, workspaces));
       case 'workspace': {
@@ -179,21 +183,23 @@ export class LarkHelp {
     }
   }
 
-  private newSession(config: NotificationConfig, workspaces: Workspace[], menu: Menu) {
+  private newSession(config: NotificationConfig, workspaces: Workspace[], menu: Menu, mainNodeError?: string) {
     const choices = config.larkStart.targets.flatMap((target) => {
       const workspace = workspaces.find(({ id, online }) => id === target.workspaceId && online);
       return workspace ? [{ target, text: workspace.name + ' / ' + (target.projectName ?? target.alias) + ' · ' + target.alias }] : [];
-    }).sort((a, b) => Number(b.target.alias === config.larkStart.defaultAlias) - Number(a.target.alias === config.larkStart.defaultAlias));
-    if (!choices.length) return blank(config, '新建会话', '没有在线的已配置项目。可在 Monitor 的「群聊新建会话目标」中管理项目。');
+    });
+    const mainNodeOption = randomUUID();
+    menu.mainNodeOption = mainNodeOption;
+    menu.projects.set(mainNodeOption, 'main-node');
     const projects = choices.slice(0, optionLimit).map(({ target, text }) => {
       const value = randomUUID();
       menu.projects.set(value, target);
-      return { text, value, alias: target.alias };
+      return { text, value };
     });
+    projects.unshift({ value: mainNodeOption, text: 'Main Node（默认）' });
     while (menu.projects.size > 100) menu.projects.delete(menu.projects.keys().next().value!);
-    return card('新建会话', form('start', '创建会话',
-      options(projects, projects.find(({ alias }) => alias === config.larkStart.defaultAlias)?.value),
-      promptInput()), homeButton());
+    return card('新建会话', ...(mainNodeError ? [panel(mainNodeError)] : []),
+      form('start', '创建会话', options(projects, mainNodeOption), promptInput()), homeButton());
   }
 
   private workspaces(config: NotificationConfig, workspaces: Workspace[]) {

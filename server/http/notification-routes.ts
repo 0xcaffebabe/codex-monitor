@@ -28,16 +28,16 @@ const publicUrl = z
   });
 const alias = z.string().trim().toLowerCase().regex(/^[a-z0-9][a-z0-9_-]{0,15}$/);
 const larkStart = z.object({
-  defaultAlias: z.union([z.literal(''), alias]),
+  defaultAlias: z.union([z.literal(''), alias]).optional(),
   targets: z.array(z.object({
     alias,
     workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
     projectId: z.uuid(),
     projectName: z.string().trim().min(1).max(500).optional(),
   }).strict()).max(20),
-}).strict().refine(({ defaultAlias, targets }) =>
-  new Set(targets.map((target) => target.alias)).size === targets.length &&
-  (!targets.length ? !defaultAlias : targets.some((target) => target.alias === defaultAlias)));
+}).strict().refine(({ targets }) =>
+  new Set(targets.map((target) => target.alias)).size === targets.length)
+  .transform(({ targets }) => ({ targets }));
 
 export const notificationSettings = z
   .object({
@@ -105,7 +105,7 @@ export function installNotificationRoutes(
     },
     async configure(raw: unknown, actor: OperationActor, allowed: () => boolean | Promise<boolean>) {
       const parsed = notificationSettings.safeParse(raw);
-      if (!parsed.success) throw new OperationError('请检查飞书/Lark 通知配置、授权 Open ID 和会话目标。简称须唯一，并选定一个默认目标。', 400);
+      if (!parsed.success) throw new OperationError('请检查飞书/Lark 通知配置、授权 Open ID 和会话目标。简称须唯一。', 400);
       const config = { ...notifications.store.config(), ...parsed.data };
       if (config.enabled && !notificationConfigured(config))
         throw new OperationError('启用私聊通知前请填写 App ID、App Secret 和接收人的 Open ID', 400);

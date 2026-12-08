@@ -203,3 +203,9 @@ MCP 验证凭据后接收限定大小的 Base64 请求，中心 Server 只负责
 发起调用的 Codex 通过原 App Server 连接发出 `mcpServer/elicitation/request`。Client 识别标记为 `mcp_tool_call`、无需输入字段且关联到轮次的表单，交由原网页审批列表。网页按发起方工作空间和会话授权，答复只作用于原请求。主动确认可允许本次或拒绝，轮次取消或超时按取消处理。
 
 审批显示服务、工具和参数。Monitor 附件上传的审批只投影文件信息与大小，原字节由 Codex 保留并在获准后发送。机器测试覆盖大附件、拒绝、取消、非审批表单、跨工作空间与实时角色校验。[Codex App Server 审批协议](https://learn.chatgpt.com/docs/app-server#mcp-server-elicitation-requests)
+
+## ADR-030 Lark 默认创建读取 Main Node 配置
+
+Server 的 `MainNodeStore` 提供同一份配置给任务台及 Lark。私聊未指定项目时采用 Main Node。`help` 新建卡片把 Main Node 作为预选项，提交时读取当前配置。项目简称用于显式选择，聊天也支持工作空间和项目名称。通知配置兼容旧 JSON 与带 `defaultAlias` 的写入，运行时只读取简称列表。
+
+默认创建沿用 Lark 授权账号，经网关限时读取目标 Client 的项目目录，核对项目 ID、路径和 Main Node 配置版本后提交。未配置、工作空间移除或离线、项目失效和配置变更均反馈给发起方。创建沿用原附件、幂等和回执通道。隔离接口测试覆盖两台 Client、旧默认别名、空简称列表、已打开的卡片、显式选择及目标不可用。

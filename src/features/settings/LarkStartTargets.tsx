@@ -21,43 +21,29 @@ export function LarkStartTargets({ value, onChange }: LarkStartTargetsOptions) {
   return (
     <fieldset className="lark-start-targets">
       <legend>Lark 新建会话目标</legend>
+      <p className="help">未指定项目时使用 Main Node 设置中的工作空间和项目。</p>
       {value.targets.length > 0 && (
-        <>
-          <label>
-            默认目标
-            <select
-              value={value.defaultAlias}
-              onChange={(event) => onChange({ ...value, defaultAlias: event.target.value })}
-            >
-              {value.targets.map(({ alias }) => (
-                <option value={alias} key={alias}>
-                  {alias}
-                </option>
-              ))}
-            </select>
-          </label>
-          <ul>
-            {value.targets.map((target) => (
-              <li key={target.alias}>
-                <code>{target.alias}</code>
-                <span>
-                  {workspaces.find(({ id }) => id === target.workspaceId)?.name ??
-                    target.workspaceId}{' '}
-                  / {target.projectName ?? target.projectId}
-                </span>
-                <button
-                  className="icon-button"
-                  type="button"
-                  title={`移除简称 ${target.alias}`}
-                  aria-label={`移除简称 ${target.alias}`}
-                  onClick={() => remove(target.alias)}
-                >
-                  <X size={15} />
-                </button>
-              </li>
-            ))}
-          </ul>
-        </>
+        <ul>
+          {value.targets.map((target) => (
+            <li key={target.alias}>
+              <code>{target.alias}</code>
+              <span>
+                {workspaces.find(({ id }) => id === target.workspaceId)?.name ??
+                  target.workspaceId}{' '}
+                / {target.projectName ?? target.projectId}
+              </span>
+              <button
+                className="icon-button"
+                type="button"
+                title={`移除简称 ${target.alias}`}
+                aria-label={`移除简称 ${target.alias}`}
+                onClick={() => remove(target.alias)}
+              >
+                <X size={15} />
+              </button>
+            </li>
+          ))}
+        </ul>
       )}
       {value.targets.length < 20 && (
         <>

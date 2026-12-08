@@ -27,7 +27,7 @@ import type { NotificationService } from '../notifications/service.js';
 import type { NotificationPolicy } from '../notifications/events.js';
 import type { NotificationAttachmentRef, NotificationAttachmentResult } from '../notifications/attachments.js';
 import { LarkDeliveryError } from '../notifications/lark.js';
-import type { LarkReplyResult, LarkReplySubmission, LarkStartResult, LarkStartSubmission } from '../notifications/lark-replies.js';
+import { larkRequestId, type LarkReplyResult, type LarkReplySubmission, type LarkStartResult, type LarkStartSubmission } from '../notifications/lark-replies.js';
 import type { HelpSnapshot } from '../notifications/help-snapshot.js';
 import type { LarkNowRead, LarkNowResult } from '../../src/types.js';
 import {
@@ -572,6 +572,24 @@ export class WorkspaceGateway {
   async startLarkSession(input: LarkStartSubmission, signal: AbortSignal): Promise<LarkStartResult> {
     const response = await this.submitLarkMessage(input, signal);
     return response.result === 'sent' && !response.sessionId ? { result: 'unknown' } : response;
+  }
+  readLarkStartProjects(workspaceId: string, userId: string, signal: AbortSignal) {
+    const timeout = 8000;
+    const expiresAt = Date.now() + timeout;
+    const readSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    const sessionId = larkRequestId('project-catalog', userId);
+    const admin = this.auth.db.prepare("SELECT username FROM users WHERE id=? AND role='admin'");
+    // Issue a bounded gateway grant for the catalog read without creating a Server login.
+    const authorize: Grant = () => {
+      if (readSignal.aborted || Date.now() >= expiresAt) return null;
+      const actor = admin.get(userId);
+      return actor ? {
+        user: { id: userId, username: String(actor.username), role: 'admin' },
+        sessionId,
+        expiresAt,
+      } : null;
+    };
+    return this.requestJson(workspaceId, authorize, 'GET', '/api/control', undefined, readSignal);
   }
   private async submitLarkMessage(input: LarkReplySubmission | LarkStartSubmission, signal: AbortSignal): Promise<LarkStartResult> {
     const { workspaceId, userId, requestId, prompt, attachments } = input;

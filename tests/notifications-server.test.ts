@@ -214,10 +214,15 @@ test('Lark now updates the same private card and queues a follow-up for the sele
   }
 });
 
-test('Lark starts sessions by name, default, or alias and continues from the startup card', async () => {
+test('Lark starts sessions on Main Node or an explicit target and continues from the startup card', async (t) => {
   const a = fixture(), b = fixture();
   a.config.pollMs = b.config.pollMs = 50;
-  const desks = [new FixtureDesktop(a), new FixtureDesktop(b)];
+  const paths = [path.join(a.root, 'work'), path.join(b.root, 'work')];
+  for (const project of paths) mkdirSync(project);
+  const desks = [new FixtureDesktop(a, 0, paths[0]), new FixtureDesktop(b, 0, paths[1])];
+  const remoteProject = randomUUID();
+  const remoteProjects = async () => [{ id: remoteProject, name: 'work', path: paths[1] }];
+  desks[1].projects = remoteProjects;
   type MenuCard = {
     header?: { title: { content: string } };
     body: { elements: MenuElement[] };
@@ -305,9 +310,11 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
       Authorization: `Bearer ${server.service.auth.issue(owner, 'test').token}`,
       'Content-Type': 'application/json',
     };
-    const targets = workspaces.map(({ workspace }, index) =>
-      ({ alias: index === 0 ? 'w' : 'm', workspaceId: workspace.id, projectId, projectName: 'work' }));
-    const save = (defaultAlias: string, configured = targets) => fetch(server.base + '/api/notifications', {
+    const targets = workspaces.map(({ workspace }, index) => ({
+      alias: index === 0 ? 'w' : 'm', workspaceId: workspace.id,
+      projectId: index === 0 ? projectId : remoteProject, projectName: 'work',
+    }));
+    const save = (defaultAlias?: string, configured = targets) => fetch(server.base + '/api/notifications', {
       method: 'PUT', headers,
       body: JSON.stringify({
         provider: 'lark', appId: 'cli_monitor', appSecret: 'test',
@@ -315,8 +322,19 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
         larkStart: { defaultAlias, targets: configured },
       }),
     });
-    assert.equal((await save('missing')).status, 400);
-    assert.equal((await save('', [])).status, 200);
+    const mainNodeUrl = server.base + '/api/main-node';
+    const setMainNode = async (index: number) => {
+      const { workspaceId, projectId } = targets[index];
+      assert.equal((await fetch(mainNodeUrl, {
+        method: 'PUT', headers, body: JSON.stringify({ workspaceId, projectId }),
+      })).status, 200);
+    };
+    const seedLegacyDefault = (defaultAlias: string) => server.service.auth.db
+      .prepare('UPDATE notification_settings SET lark_start=? WHERE id=1')
+      .run(JSON.stringify({ defaultAlias, targets }));
+    assert.equal((await save('w', [targets[0], targets[0]])).status, 400);
+    assert.equal((await save('missing')).status, 200);
+    assert.equal((await save(undefined, [])).status, 200);
     const service = server.service.notifications;
     const event = (messageId: string, text: string, options: {
       parentId?: string; rootId?: string; mentioned?: string; sender?: string; createdAt?: string; privateChat?: string;
@@ -376,9 +394,13 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
     assert.match((await waitForCard('om_quoted_name')).text, /Windows PC/);
     assert.deepEqual(desks.map(({ creates }) => creates), [1, 1]);
 
-    const saved = await save('w');
+    const saved = await save('m');
     assert.equal(saved.status, 200);
-    assert.deepEqual((await saved.json()).settings.larkStart, { defaultAlias: 'w', targets });
+    assert.deepEqual((await saved.json()).settings.larkStart, { targets });
+    seedLegacyDefault('m');
+    const legacy = await fetch(server.base + '/api/notifications', { headers });
+    assert.deepEqual((await legacy.json()).settings.larkStart, { targets });
+    await setMainNode(0);
     const create = desks[0].create.bind(desks[0]);
     desks[0].create = async (...args) => {
       const result = await create(...args);
@@ -395,7 +417,9 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
     };
     await receive(event('om_help', ''));
     const help = (await waitForCard('om_help')).text;
-    assert.match(help, /w.*Windows.*默认/);
+    assert.match(help, /直接发送任务可使用 Main Node/);
+    assert.match(help, /m.*rt-pc/);
+    assert.doesNotMatch(help, /m.*rt-pc.*默认/);
     assert.match(help, /简称 任务内容/);
     assert.ok(!cards.has('om_group_message') && !cards.has('om_wrong_user'));
 
@@ -444,7 +468,7 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
       body: JSON.stringify({
         provider: 'lark', appId: 'cli_monitor', appSecret: 'test',
         enabled: true, publicUrl: 'https://monitor.example.com/', replyOpenIds: ['ou_allowed', 'ou_member'],
-        larkStart: { defaultAlias: 'w', targets },
+        larkStart: { defaultAlias: 'm', targets },
       }),
     })).status, 200);
     await receive(event('om_incorrect_help_mention', 'help', { mentioned: 'ou_teammate' }));
@@ -508,7 +532,9 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
     const creation = await page(menu.card, '新建会话');
     const [selectProject, prompt, createButton] = menuForm(creation);
     assert.equal(selectProject.options?.[0].value, selectProject.initial_option);
-    assert.match(selectProject.options![0].text.content, /Windows PC/);
+    assert.equal(selectProject.options![0].text.content, 'Main Node（默认）');
+    assert.ok(selectProject.options?.some(({ text }) => text.content.includes('Windows PC')));
+    assert.ok(selectProject.options?.some(({ text }) => text.content.includes('rt-pc')));
     assert.match((await click({ name: createButton.name, form_value: {
       [selectProject.name!]: 'unknown', [prompt.name!]: '不能创建',
     } }))!.toast!.content, /项目已变更/);
@@ -549,6 +575,82 @@ test('Lark starts sessions by name, default, or alias and continues from the sta
     assert.match(String(privateReply.item_json), /log\.txt/);
     assert.doesNotMatch(String(privateReply.item_json), /另一个聊天的消息/);
     assert.ok(!cards.has('om_private_denied') && !reactions.has('om_cross_chat'));
+
+    const openCreation = async (id: string) => {
+      await receive(event(id, 'help', privateOptions));
+      const { id: messageId, card } = await waitForCard(id);
+      const fromMenu = { chatId: 'oc_private', messageId };
+      const response = await click(press(card, '新建会话'), fromMenu);
+      const creation = response?.card?.data as MenuCard;
+      const [select, prompt, button] = menuForm(creation);
+      return {
+        messageId, creation, select,
+        submit: (value?: string) => click({
+          name: button.name, form_value: { [select.name!]: value, [prompt.name!]: '从新建卡片提交任务' },
+        }, fromMenu),
+      };
+    };
+
+    await t.test('defaults follow Main Node even with no aliases and from a previously opened card', async () => {
+      assert.equal((await save(undefined, [])).status, 200);
+      await receive(event('om_no_aliases', '无简称时的默认任务', privateOptions));
+      assert.match((await waitForCard('om_no_aliases')).text, /会话已启动[\s\S]*Windows PC/);
+      const emptyMenu = await openCreation('om_empty_alias_menu');
+      assert.deepEqual(emptyMenu.select.options?.map(({ text }) => text.content), ['Main Node（默认）']);
+      assert.equal(emptyMenu.select.initial_option, emptyMenu.select.options?.[0].value);
+
+      await setMainNode(1);
+      assert.equal((await emptyMenu.submit(emptyMenu.select.initial_option))?.toast?.type, 'info');
+      assert.match((await waitForCard(emptyMenu.messageId)).text, /会话已启动[\s\S]*rt-pc/);
+      await receive(event('om_after_change', '切换 Main Node 后的任务', privateOptions));
+      assert.match((await waitForCard('om_after_change')).text, /会话已启动[\s\S]*rt-pc/);
+
+      assert.equal((await save('w')).status, 200);
+      seedLegacyDefault('w');
+      const explicitMenu = await openCreation('om_explicit_alias_menu');
+      const option = explicitMenu.select.options?.find(({ text }) => text.content.endsWith(' · w'));
+      assert.ok(option);
+      assert.equal((await explicitMenu.submit(option.value))?.toast?.type, 'info');
+      assert.match((await waitForCard(explicitMenu.messageId)).text, /会话已启动[\s\S]*Windows PC/);
+    });
+
+    await t.test('an invalid, offline, removed or cleared Main Node never starts on the legacy alias', async () => {
+      const counts = desks.map(({ creates }) => creates);
+      desks[1].projects = async () => (await remoteProjects()).map((project) => ({
+        ...project, path: path.join(b.root, 'moved'),
+      }));
+      await receive(event('om_changed_path', '项目目录已变更的任务', privateOptions));
+      assert.match((await waitForCard('om_changed_path')).text, /Main Node 项目已失效或目录已变更/);
+      const invalidMenu = await openCreation('om_invalid_project_menu');
+      assert.equal((await invalidMenu.submit())?.toast?.type, 'info');
+      assert.match((await waitForCard(invalidMenu.messageId)).text, /Main Node 项目已失效或目录已变更/);
+      desks[1].projects = async () => [];
+      await receive(event('om_deleted_project', '项目已移除的任务', privateOptions));
+      assert.match((await waitForCard('om_deleted_project')).text, /Main Node 项目已失效/);
+      desks[1].projects = remoteProjects;
+
+      await clients.pop()!.close();
+      await until(() => !server.service.gateway.list(false).find(({ id }) => id === targets[1].workspaceId)?.online);
+      await receive(event('om_main_node_offline', '节点离线时的任务', privateOptions));
+      assert.match((await waitForCard('om_main_node_offline')).text, /Main Node 工作空间已离线/);
+      const offlineMenu = await openCreation('om_offline_project_menu');
+      assert.match(offlineMenu.creation.body.elements[0].content!, /Main Node 工作空间已离线/);
+      assert.ok(offlineMenu.select.options?.some(({ text }) => text.content.endsWith(' · w')));
+      assert.match((await offlineMenu.submit())!.toast!.content, /Main Node 工作空间已离线/);
+
+      assert.equal((await fetch(server.base + '/api/workspaces/' + targets[1].workspaceId, {
+        method: 'DELETE', headers,
+      })).status, 204);
+      await receive(event('om_main_node_removed', '节点移除后的任务', privateOptions));
+      assert.match((await waitForCard('om_main_node_removed')).text, /Main Node 工作空间已移除/);
+      assert.equal((await fetch(mainNodeUrl, { method: 'DELETE', headers })).status, 200);
+      await receive(event('om_main_node_cleared', '配置清除后的任务', privateOptions));
+      assert.match((await waitForCard('om_main_node_cleared')).text, /尚未配置 Main Node/);
+      const clearedMenu = await openCreation('om_cleared_project_menu');
+      assert.match(clearedMenu.creation.body.elements[0].content!, /尚未配置 Main Node/);
+      assert.match((await clearedMenu.submit())!.toast!.content, /尚未配置 Main Node/);
+      assert.deepEqual(desks.map(({ creates }) => creates), counts);
+    });
   } finally {
     await Promise.all(clients.map((client) => client.close()));
     await server.close();

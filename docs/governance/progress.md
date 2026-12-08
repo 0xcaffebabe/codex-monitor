@@ -276,6 +276,13 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 独立顶栏分支在 Apple Silicon macOS 27.2.1、Node 26.14.0 上通过 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 287 个模块，单元及接口测试 334 项通过、3 项按条件跳过，桌面和移动 Chromium 测试 63 项通过、1 项按条件跳过。Windows、Linux、iOS Safari 真机和生产环境未验证。
 - 合并 G53 后，macOS 上独立工作树构建通过，Main Node、账户设置和 Sub2API 的桌面与触屏 Chromium 定向回归 14 项通过。只读测试通过顶栏往返，并检查有无当前工作空间时的设置标签。
 
+## G56 Lark 默认新建会话使用 Main Node
+
+- 私聊和 `help` 卡片默认使用当前 Main Node 工作空间和项目。通知设置展示提示并继续管理显式简称。Server 读取存量简称，也接受旧 `defaultAlias` 字段，默认目标由 Main Node 配置决定。见 ADR-030。
+- mock Lark 回归通过真实加密 Client 网关覆盖旧默认别名指向另一项目、空简称列表、卡片预选、已打开卡片跟随配置、显式选择、项目移除及路径变化、节点离线或移除、清除 Main Node 后的反馈。引用附件和会话回执继续由同组回归验证。
+- Apple Silicon macOS 上，合并工作树通过构建、29 项定向接口测试和 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 288 个模块，336 项单元及接口测试通过、3 项跳过，65 项 Chromium 测试通过、1 项跳过。另有 1 项 320 像素 Sub2API 直达标签和草稿保留用例通过。
+- 真实 Lark 卡片和投递、生产环境、Windows、Linux、Safari 和移动真机待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。
