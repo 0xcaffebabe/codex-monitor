@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api, post } from '../../api';
-import type { ManagedWorkspace, UpdateStatus } from '../../workspaces';
+import { clientUpdateInProgress, type ManagedWorkspace, type UpdateStatus } from '../../workspaces';
 import { initializeWorkspace, navigateWorkspace, subscribeNavigation } from '../../workspace-scope';
 import { copyText } from '../../shared/clipboard';
 import { preferredNewSessionWorkspace } from '../control/new-session-preferences';
@@ -15,6 +15,27 @@ type WorkspaceList = {
   serverUpdateSupported?: boolean;
   serverUpdate?: UpdateStatus;
 };
+type ClientUpdateBatchResult = {
+  accepted: number;
+  failures: { id: string; name: string; message: string }[];
+};
+
+function readWorkspaceList(signal?: AbortSignal) {
+  return api<WorkspaceList>('/api/workspaces', { signal });
+}
+
+function canRequestClientUpdate(workspace: ManagedWorkspace) {
+  return (
+    workspace.id !== 'local' &&
+    workspace.online &&
+    workspace.clientUpdateSupported === true &&
+    !clientUpdateInProgress(workspace.clientUpdate)
+  );
+}
+
+function requestClientUpdate(id: string) {
+  return post<unknown>(`/api/workspaces/${encodeURIComponent(id)}/update`);
+}
 
 function clientCommand(id: string, key: string) {
   const serverUrl = location.origin.replace(/^http/, 'ws');
@@ -37,13 +58,18 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
   const [managing, setManaging] = useState(false),
     [name, setName] = useState(''),
     [pending, setPending] = useState('');
+  const actionInProgress = useRef(false);
+  const [clientUpdateBatch, setClientUpdateBatch] = useState<ClientUpdateBatchResult | null>(null);
+  const updatableClientIds = new Set(
+    workspaces.filter(canRequestClientUpdate).map((workspace) => workspace.id),
+  );
   const [connectionCommand, setConnectionCommand] = useState(''),
     [copied, setCopied] = useState(false);
   const [connectionCopy, setConnectionCopy] = useState<ConnectionCopy | null>(null);
   const copyRequest = useRef<AbortController | null>(null);
   const load = useCallback(async (signal?: AbortSignal) => {
     try {
-      const result = await api<WorkspaceList>('/api/workspaces', { signal });
+      const result = await readWorkspaceList(signal);
       if (signal?.aborted) return;
       if (syncSelection && !selected.current && result.workspaces.length) {
         const params = new URLSearchParams(location.search);
@@ -99,8 +125,18 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
     setConnectionCommand(clientCommand(id, key));
     setCopied(false);
   };
-  const action = async (id: string, operation: () => Promise<void>) => {
+  const beginAction = (id: string) => {
+    if (actionInProgress.current) return false;
+    actionInProgress.current = true;
     setPending(id);
+    return true;
+  };
+  const finishAction = () => {
+    actionInProgress.current = false;
+    setPending('');
+  };
+  const action = async (id: string, operation: () => Promise<void>) => {
+    if (!beginAction(id)) return;
     setError('');
     setConnectionCopy(null);
     try {
@@ -109,7 +145,7 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
     } catch (error) {
       setError((error as Error).message);
     } finally {
-      setPending('');
+      finishAction();
     }
   };
   const create = () =>
@@ -133,9 +169,26 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
     action(id, async () => {
       await api(`/api/workspaces/${id}`, { method: 'PATCH', body: JSON.stringify({ name }) });
     });
-  const updateClient = (id: string) =>
-    action(id, async () => {
-      await post(`/api/workspaces/${encodeURIComponent(id)}/update`);
+  const updateClient = async (id: string) => {
+    if (!updatableClientIds.has(id)) return;
+    await action(id, async () => {
+      await requestClientUpdate(id);
+    });
+  };
+  const updateClients = () =>
+    action('client-updates', async () => {
+      setClientUpdateBatch(null);
+      const confirmed = await readWorkspaceList();
+      const targets = confirmed.workspaces.filter(canRequestClientUpdate);
+      const results = await Promise.allSettled(targets.map(({ id }) => requestClientUpdate(id)));
+      const failures: ClientUpdateBatchResult['failures'] = [];
+      for (const [index, result] of results.entries()) {
+        if (result.status === 'rejected') {
+          const { id, name } = targets[index];
+          failures.push({ id, name, message: (result.reason as Error).message });
+        }
+      }
+      setClientUpdateBatch({ accepted: targets.length - failures.length, failures });
     });
   const updateServer = () =>
     action('server-update', async () => {
@@ -151,9 +204,9 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
     }
   };
   const copyWorkspaceCommand = async (id: string) => {
+    if (!beginAction(id)) return;
     const request = new AbortController();
     copyRequest.current = request;
-    setPending(id);
     setCopied(false);
     setConnectionCopy({ id, status: 'copying' });
     try {
@@ -173,7 +226,7 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
       }
     } finally {
       copyRequest.current = null;
-      setPending('');
+      finishAction();
     }
   };
   return {
@@ -197,7 +250,11 @@ export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
     rotate,
     remove,
     rename,
+    updatableClientIds,
+    clientUpdateBatch,
+    dispatchingClientUpdates: pending === 'client-updates',
     updateClient,
+    updateClients,
     updateServer,
     copy,
     copyWorkspaceCommand,

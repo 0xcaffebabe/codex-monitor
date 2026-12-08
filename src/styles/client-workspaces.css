@@ -72,7 +72,19 @@
 .client-create {
   display: grid;
   gap: 8px;
-  padding-bottom: 18px;
+}
+.client-batch-actions {
+  display: flex;
+  justify-content: flex-end;
+  padding: 8px 0 12px;
+}
+.client-batch-failures {
+  margin-inline: 0;
+  overflow-wrap: anywhere;
+}
+.client-batch-failures ul {
+  margin: 0;
+  padding-inline-start: 1.2em;
 }
 .client-create > div,
 .client-actions {

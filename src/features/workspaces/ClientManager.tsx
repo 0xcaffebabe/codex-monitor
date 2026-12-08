@@ -106,7 +106,7 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
   const [cleaning, setCleaning] = useState(false);
   const update = workspace.clientUpdate;
   const updating = clientUpdateInProgress(update);
-  const canUpdate = workspace.online && !!workspace.clientUpdateSupported && !updating;
+  const canUpdate = model.updatableClientIds.has(workspace.id) && !model.pending;
   const updateTitle = updating
     ? updateLabels[update!.phase]
     : !workspace.online
@@ -136,7 +136,7 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
               className="client-update"
               aria-label="更新并重启"
               aria-haspopup="dialog"
-              disabled={!!model.pending || !canUpdate}
+              disabled={!canUpdate}
               onClick={() => setConfirming('update')}
             >
               <RefreshCw size={14} aria-hidden="true" />
@@ -230,7 +230,7 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
           title="更新客户端"
           message={`客户端「${workspace.name}」的部署代码将重置到 Git 上游。本地已跟踪文件的改动和仅在本地的提交会被丢弃，客户端重启时将短暂离线。`}
           confirmLabel="确认更新"
-          disabled={!!model.pending || !canUpdate}
+          disabled={!canUpdate}
           onConfirm={() => {
             setConfirming('');
             void model.updateClient(workspace.id);
@@ -265,9 +265,19 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
 export function ClientManager({ model }: { model: WorkspacesModel }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [confirmingServerUpdate, setConfirmingServerUpdate] = useState(false);
+  const [confirmingClientUpdates, setConfirmingClientUpdates] = useState(false);
   const serverUpdate = model.serverUpdate;
   const updatingServer = clientUpdateInProgress(serverUpdate);
   const canUpdateServer = model.serverUpdateSupported && !updatingServer && !model.pending;
+  const canUpdateClients = model.updatableClientIds.size > 0 && !model.pending;
+  const batch = model.clientUpdateBatch;
+  let batchMessage = model.dispatchingClientUpdates ? '正在发起客户端更新请求…' : '';
+  if (batch) {
+    const failed = batch.failures.length;
+    batchMessage = batch.accepted || failed
+      ? `本次已发起 ${batch.accepted} 个客户端更新请求${failed ? `，${failed} 个请求失败` : ''}。`
+      : '当前没有符合条件的客户端。';
+  }
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -369,6 +379,43 @@ export function ClientManager({ model }: { model: WorkspacesModel }) {
             </button>
           </div>
         </form>
+        <div className="client-batch-actions">
+          <button
+            type="button"
+            className="secondary"
+            aria-haspopup="dialog"
+            disabled={!canUpdateClients}
+            onClick={() => setConfirmingClientUpdates(true)}
+          >
+            <RefreshCw size={16} aria-hidden="true" />
+            一键更新客户端
+          </button>
+        </div>
+        {batchMessage && <p className="help" role="status">{batchMessage}</p>}
+        {!!batch?.failures.length && (
+          <div className="alert error client-batch-failures" role="alert">
+            <ul>
+              {batch.failures.map(({ id, name, message }) => (
+                <li key={id}>
+                  <strong>{name}</strong>（<code>{id}</code>） {message}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        {confirmingClientUpdates && (
+          <UpdateConfirmation
+            title="批量更新客户端"
+            message="将更新确认时在线、支持独立更新且未在更新的客户端。各客户端的部署目录将硬重置到 Git 上游。本地已跟踪文件的改动和仅在本地的提交会被丢弃，客户端重启时将短暂离线。"
+            confirmLabel="确认批量更新"
+            disabled={!canUpdateClients}
+            onConfirm={() => {
+              setConfirmingClientUpdates(false);
+              void model.updateClients();
+            }}
+            onCancel={() => setConfirmingClientUpdates(false)}
+          />
+        )}
         {model.connectionCommand && (
           <section className="client-config" aria-label="Client 连接命令">
             <h3>client 启动命令</h3>
