@@ -14,6 +14,7 @@ import { promptShortcuts } from './prompt-shortcuts';
 import { ContextUsageRing } from './ContextUsageRing';
 
 type ComposerProps = MessageComposerProps & {
+  draftKey?: string;
   overview?: {
     title: string;
     online: boolean;
@@ -58,7 +59,8 @@ function SessionMessageComposer(props: ComposerProps) {
   const modelSummary = canChangeModel ? modelSettingsSummary(modelSettings) : undefined;
   const formProps: PromptFormProps = {
     workspaceId,
-    storageKey: `codex-monitor.${overview ? 'overview-draft' : 'draft'}.${user.id}.${threadId}`,
+    storageKey:
+      props.draftKey ?? `codex-monitor.${overview ? 'overview-draft' : 'draft'}.${user.id}.${threadId}`,
     url: props.messageUrl ?? (sessionUrl + '/messages'),
     enabled: !!state?.available && (!overview || (overview.online && !overview.hidden)),
     label: state?.compacting ? '加入队列' : state?.running ? '追加消息' : '发送消息',

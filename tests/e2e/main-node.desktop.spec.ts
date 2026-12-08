@@ -26,7 +26,7 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   await info.attach(name, { path: file, contentType: 'image/png' });
 }
 
-test('Main Node shows native MCP executions beside the source and opens the exact target session', async ({
+test('Main Node opens and handles executions in place on the recorded workspace and session', async ({
   page,
   signedIn: _signedIn,
   monitor,
@@ -34,10 +34,13 @@ test('Main Node shows native MCP executions beside the source and opens the exac
   const sourceTitle = '接手设置弹窗布局';
   const executionTitle = '加宽设置与访问管理弹窗并加入标签页';
   const source = await monitor.addWorkspace('rt-pc', sourceTitle);
-  const target = await monitor.addWorkspace('mac-mini', executionTitle);
-  target.data.state
-    .prepare('UPDATE threads SET cwd=? WHERE id=?')
-    .run(path.join(target.data.root, 'codex-monitor'), ids.modern);
+  const target = await monitor.addWorkspace(
+    'mac-mini',
+    executionTitle,
+    undefined,
+    path.join(source.data.root, 'codex-monitor'),
+  );
+  target.data.append('仅 mac-mini 会话有这条执行进展');
   const created = executionEvent(target.id);
   appendExecutions(
     source.data.home,
@@ -45,6 +48,8 @@ test('Main Node shows native MCP executions beside the source and opens the exac
     created,
     executionEvent(target.id, { requestId: created.payload.item.arguments.requestId }),
     executionEvent(target.id, { tool: 'append', at: firstDispatch + 1000 }),
+    executionEvent(target.id, { target: ids.legacy, at: firstDispatch - 1000 }),
+    executionEvent(source.id, { tool: 'append', at: firstDispatch - 2000 }),
   );
   await page.goto(mainNode);
   await page.getByRole('button', { name: '配置工作空间和项目' }).click();
@@ -58,15 +63,19 @@ test('Main Node shows native MCP executions beside the source and opens the exac
   await list.getByRole('link', { name: sourceTitle }).click();
 
   const records = page.getByRole('complementary', { name: '执行记录' });
-  const link = records.getByRole('link', { name: executionTitle });
-  const detail = page.getByRole('region', { name: '会话详情', exact: true });
+  const card = records.getByRole('listitem').filter({
+    has: page.getByRole('button', { name: executionTitle, exact: true }),
+  });
+  const entry = card.getByRole('button', { name: executionTitle, exact: true });
+  const detail = page
+    .getByRole('region', { name: '主会话详情', exact: true })
+    .getByRole('region', { name: '会话详情', exact: true });
   await expect(detail.getByText('已接入本机会话。', { exact: true })).toBeVisible();
-  await expect(link).toBeVisible();
-  await expect(records.getByText('mac-mini / codex-monitor')).toBeVisible();
-  await expect(records.getByText('进行中', { exact: true })).toBeVisible();
-  await expect(records.getByText('投递 2 次')).toBeVisible();
-  await expect(records.getByRole('listitem')).toHaveCount(1);
-  await expect(records.getByText('检查旧版本会话解析')).toHaveCount(0);
+  await expect(entry).toBeVisible();
+  await expect(card.getByText('mac-mini / codex-monitor')).toBeVisible();
+  await expect(card.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(card.getByText('投递 2 次')).toBeVisible();
+  await expect(records.getByRole('listitem')).toHaveCount(3);
   const readerBox = (await detail.boundingBox())!;
   expect((await records.boundingBox())!.x).toBeGreaterThanOrEqual(
     readerBox.x + readerBox.width - 1,
@@ -79,34 +88,81 @@ test('Main Node shows native MCP executions beside the source and opens the exac
   await shortcuts.closeButton('usage').click();
   await expect(page).toHaveURL(selectedUrl);
   await expect(search).toHaveValue(sourceTitle);
-  await expect(link).toBeVisible();
+  await expect(entry).toBeVisible();
 
-  const editor = page.getByRole('textbox', { name: '发送给 Codex 的消息' });
+  const editor = detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
   await editor.fill('核对主会话继续输入');
-  await page.getByRole('button', { name: /^(发送消息|追加消息)$/ }).click();
+  await detail.getByRole('button', { name: /^(发送消息|追加消息)$/ }).click();
   await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
   expect(source.control.sends).toBe(1);
   expect(target.control.sends).toBe(0);
+  await editor.fill('主会话未发送的草稿');
   await screenshot(page, info, 'main-node-execution-records');
 
-  await link.click();
-  const query = new URL(page.url()).searchParams;
-  expect(query.get('workspace')).toBe(target.id);
-  expect(query.get('session')).toBe(ids.modern);
-  expect(query.has('result')).toBe(false);
-  await expect(page.getByRole('heading', { name: executionTitle, exact: true })).toBeVisible();
-  await page.goBack();
-  await expect(link).toBeVisible();
+  let syncing = true;
+  await page.route(
+    (url) => url.pathname === `/api/workspaces/${target.id}/sessions/${ids.modern}`,
+    (route) =>
+      syncing ? route.fulfill({ status: 202, json: { state: 'syncing' } }) : route.continue(),
+  );
+  const execution = page.getByRole('dialog', { name: '执行会话详情', exact: true });
+  const close = execution.getByRole('button', { name: '关闭执行会话详情' });
+  const executionEditor = execution.getByRole('textbox', { name: '发送给 Codex 的消息' });
+  await entry.press('Enter');
+  await expect(page).toHaveURL(selectedUrl);
+  await expect(close).toBeFocused();
+  await expect(execution.getByText('新会话已创建，正在同步记录…')).toBeVisible();
+  await expect(executionEditor).toHaveCount(0);
+  syncing = false;
+  await expect(execution.getByRole('heading', { name: executionTitle, exact: true })).toBeVisible();
+  await expect(execution.getByText('仅 mac-mini 会话有这条执行进展')).toBeVisible();
+  await expect(executionEditor).toHaveValue('');
+  await executionEditor.fill('发给 mac-mini 的执行会话');
+  await execution.getByRole('button', { name: '追加消息', exact: true }).click();
+  await expect(execution.getByText('测试回复：发给 mac-mini 的执行会话')).toBeVisible();
+  await expect(execution.locator('.detail-heading-meta').getByText('已完成')).toBeVisible();
+  expect(target.control.sends).toBe(1);
+  expect(source.control.sends).toBe(1);
+  await screenshot(page, info, 'main-node-execution-detail');
+  await page.keyboard.press('Escape');
+  await expect(execution).toBeHidden();
+  await expect(entry).toBeFocused();
+  await expect(page).toHaveURL(selectedUrl);
+  await expect(list.getByRole('link', { name: sourceTitle })).toHaveAttribute(
+    'aria-current',
+    'page',
+  );
+  await expect(editor).toHaveValue('主会话未发送的草稿');
+
+  await records.getByRole('button', { name: '检查旧版本会话解析' }).click();
+  await expect(execution.getByRole('heading', { name: '检查旧版本会话解析' })).toBeVisible();
+  await expect(execution.getByText('请检查历史会话')).toBeVisible();
+  await expect(execution.getByText('仅 mac-mini 会话有这条执行进展')).toHaveCount(0);
+  await close.click();
+  await records.getByRole('button', { name: sourceTitle }).click();
+  await expect(execution.getByRole('heading', { name: sourceTitle })).toBeVisible();
+  await expect(executionEditor).toHaveValue('');
+  await executionEditor.fill('同一会话的执行详情草稿');
+  await close.click();
+  await expect(editor).toHaveValue('主会话未发送的草稿');
   await search.fill('');
   await list.getByRole('link', { name: '检查旧版本会话解析' }).click();
   await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
-  await expect(link).toHaveCount(0);
+  await expect(entry).toHaveCount(0);
 
   await list.getByRole('link', { name: sourceTitle }).click();
-  await expect(link).toBeVisible();
+  await expect(card.getByText('已完成', { exact: true })).toBeVisible();
+  await entry.click();
+  await expect(execution.getByText('测试回复：发给 mac-mini 的执行会话')).toBeVisible();
   await target.stop();
-  await expect(records.getByText('目标节点离线')).toBeVisible();
-  await expect(link).toBeVisible();
+  await expect(execution.getByText('工作空间已离线，等待重新连接。')).toBeVisible();
+  await expect(execution.getByText('仅 mac-mini 会话有这条执行进展')).toBeVisible();
+  await expect(execution.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled();
+  await close.click();
+  await expect(card.getByText('目标节点离线')).toBeVisible();
+  await entry.click();
+  await expect(execution.getByText('工作空间已离线，等待重新连接。')).toBeVisible();
+  await close.click();
   await source.stop();
   await expect(records.getByText('主节点离线，显示上次读取的执行记录。')).toBeVisible();
   await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
@@ -345,6 +401,9 @@ test('viewers can read the configured project and see when it becomes unavailabl
   local,
   monitor,
 }) => {
+  const executionTitle = '只读用户可查的执行会话';
+  const target = await monitor.addWorkspace('执行节点', executionTitle);
+  appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
   await page.getByRole('button', { name: '设置与访问管理' }).click();
   const settings = page.getByRole('dialog', { name: '设置与访问管理' });
   await settings.getByRole('tab', { name: '访问账户', exact: true }).click();
@@ -386,6 +445,23 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await expect(page.getByRole('textbox', { name: '发送给 Codex 的消息' })).toHaveCount(0);
   await expect(page.getByRole('button', { name: '系统设置' })).toHaveCount(0);
   await expect(page.getByRole('link', { name: '新建主会话' })).toHaveCount(0);
+
+  await page
+    .getByRole('complementary', { name: '执行记录' })
+    .getByRole('button', { name: executionTitle })
+    .click();
+  const execution = page.getByRole('dialog', { name: '执行会话详情', exact: true });
+  await expect(execution.getByRole('heading', { name: executionTitle })).toBeVisible();
+  await expect(execution.getByRole('textbox', { name: '发送给 Codex 的消息' })).toHaveCount(0);
+  await execution.getByRole('button', { name: '更多会话操作' }).click();
+  await expect(execution.getByRole('group', { name: '项目工具' })).toHaveCount(0);
+  await execution.getByRole('button', { name: '会话信息', exact: true }).click();
+  const information = page.getByRole('dialog', { name: '会话信息', exact: true });
+  await expect(information).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(information).toBeHidden();
+  await expect(execution).toBeVisible();
+  await execution.getByRole('button', { name: '关闭执行会话详情' }).click();
 
   local.control.projects = async () => [];
   await page.reload();

@@ -34,6 +34,7 @@ export function Detail(
     offline?: boolean;
     canSend?: boolean;
     messageUrl?: string;
+    draftKey?: string;
     activeSessions?: AttentionSession[];
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
     overview?: {
@@ -282,6 +283,7 @@ export function Detail(
               workspaceId={workspaceId}
               control={control}
               messageUrl={props.messageUrl}
+              draftKey={props.draftKey}
               context={page?.context}
               overview={overview && {
                 title: `${props.workspaceName} · ${overview.title}`,

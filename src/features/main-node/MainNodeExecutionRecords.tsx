@@ -1,7 +1,11 @@
-import { ArrowUpRight, ChevronDown } from 'lucide-react';
-import { useId, useState } from 'react';
+import { ChevronRight, X } from 'lucide-react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { date, time } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
+import type { User } from '../../types';
+import type { ManagedWorkspace } from '../../workspaces';
+import { Detail } from '../session/SessionDetail';
+import { useSessionDetail } from '../session/useSessionDetail';
 import { useMainNodeExecutions } from './useMainNodeExecutions';
 
 const unavailable = {
@@ -12,17 +16,24 @@ const unavailable = {
   unavailable: '目标会话状态暂不可读',
 };
 
+type SelectedExecution = { workspaceId: string; sessionId: string; workspaceName: string };
+
 export function MainNodeExecutionRecords({
   revision,
   sessionId,
   online,
+  user,
+  workspaces,
+  sheet,
 }: {
   revision: string;
   sessionId: string;
   online: boolean;
+  user: User;
+  workspaces: ManagedWorkspace[];
+  sheet?: { open: boolean; onClose: () => void };
 }) {
-  const [expanded, setExpanded] = useState(false);
-  const panelId = useId();
+  const [selected, setSelected] = useState<SelectedExecution>();
   const { snapshot, state, offset, previousPage, nextPage } = useMainNodeExecutions(
     revision,
     sessionId,
@@ -40,97 +51,223 @@ export function MainNodeExecutionRecords({
     'server-upgrade': '更新 Monitor Server 后可读取执行记录。',
     error: snapshot?.error || '暂时无法读取执行记录。',
   };
-  return (
-    <aside className="main-node-records" aria-label="执行记录" data-expanded={expanded}>
-      <h2>执行记录</h2>
-      <button
-        type="button"
-        className="main-node-records-toggle"
-        aria-controls={panelId}
-        aria-expanded={expanded}
-        onClick={() => setExpanded(!expanded)}
-      >
-        执行记录 <ChevronDown size={16} aria-hidden="true" />
-      </button>
-      <div id={panelId} className="main-node-records-body">
-        {messages[state] && <p role="status">{messages[state]}</p>}
-        {records.length > 0 && (
-          <ul>
-            {records.map(
-              ({
-                workspaceId,
-                workspaceName,
-                sessionId,
-                target,
-                lastKnown,
-                dispatchedAt,
-                dispatchCount,
-              }) => {
-                const session = target.state === 'available' ? target.session : lastKnown;
-                const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
-                const href =
-                  '/?' +
-                  new URLSearchParams({ workspace: workspaceId, session: sessionId, view: 'all' });
-                return (
-                  <li className="main-node-record" key={`${workspaceId}:${sessionId}`}>
-                    {workspaceName ? (
-                      <a href={href}>
-                        {title}
-                        <ArrowUpRight size={14} aria-hidden="true" />
-                      </a>
-                    ) : (
-                      <strong>{title}</strong>
+  const list = (
+    <div className="main-node-records-body">
+      {messages[state] && <p role="status">{messages[state]}</p>}
+      {records.length > 0 && (
+        <ul>
+          {records.map(
+            ({
+              workspaceId,
+              workspaceName,
+              sessionId,
+              target,
+              lastKnown,
+              dispatchedAt,
+              dispatchCount,
+            }) => {
+              const session = target.state === 'available' ? target.session : lastKnown;
+              const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
+              return (
+                <li className="main-node-record" key={`${workspaceId}:${sessionId}`}>
+                  {workspaceName ? (
+                    <button
+                      type="button"
+                      aria-haspopup="dialog"
+                      onClick={(event) => {
+                        event.currentTarget.focus({ preventScroll: true });
+                        setSelected({ workspaceId, sessionId, workspaceName });
+                      }}
+                    >
+                      {title}
+                      <ChevronRight size={16} aria-hidden="true" />
+                    </button>
+                  ) : (
+                    <strong>{title}</strong>
+                  )}
+                  <p>
+                    {[workspaceName ?? workspaceId, session?.project].filter(Boolean).join(' / ')}
+                  </p>
+                  <div className="main-node-record-status">
+                    {target.state !== 'available' && <span>{unavailable[target.state]}</span>}
+                    {session && (
+                      <span>
+                        {state === 'source-offline' || target.state !== 'available'
+                          ? '上次会话状态'
+                          : '会话状态'}
+                        <Status status={session.status} />
+                      </span>
                     )}
-                    <p>
-                      {[workspaceName ?? workspaceId, session?.project].filter(Boolean).join(' / ')}
-                    </p>
-                    <div className="main-node-record-status">
-                      {target.state !== 'available' && <span>{unavailable[target.state]}</span>}
-                      {session && (
-                        <span>
-                          {state === 'source-offline' || target.state !== 'available'
-                            ? '上次会话状态'
-                            : '会话状态'}
-                          <Status status={session.status} />
-                        </span>
-                      )}
-                    </div>
-                    <div className="main-node-record-delivery">
-                      <span>投递 {dispatchCount} 次</span>
-                      {dispatchedAt > 0 && (
-                        <time dateTime={new Date(dispatchedAt).toISOString()}>
-                          {date(dispatchedAt)} {time(dispatchedAt)}
-                        </time>
-                      )}
-                    </div>
-                  </li>
-                );
-              },
-            )}
-          </ul>
-        )}
-        {snapshot?.limited && <p>部分较早或过大的日志记录未纳入。</p>}
-        {(offset > 0 || snapshot?.hasMore) && (
-          <nav className="main-node-record-pages" aria-label="执行记录分页">
-            <button
-              className="secondary"
-              type="button"
-              onClick={previousPage}
-              disabled={!online || !offset}
-            >
-              上一页
-            </button>
-            <button
-              className="secondary"
-              type="button"
-              onClick={nextPage}
-              disabled={!online || state !== 'available' || !snapshot?.hasMore}
-            >
-              下一页
-            </button>
-          </nav>
-        )}
-      </div>
-    </aside>
+                  </div>
+                  <div className="main-node-record-delivery">
+                    <span>投递 {dispatchCount} 次</span>
+                    {dispatchedAt > 0 && (
+                      <time dateTime={new Date(dispatchedAt).toISOString()}>
+                        {date(dispatchedAt)} {time(dispatchedAt)}
+                      </time>
+                    )}
+                  </div>
+                </li>
+              );
+            },
+          )}
+        </ul>
+      )}
+      {snapshot?.limited && <p>部分较早或过大的日志记录未纳入。</p>}
+      {(offset > 0 || snapshot?.hasMore) && (
+        <nav className="main-node-record-pages" aria-label="执行记录分页">
+          <button
+            className="secondary"
+            type="button"
+            onClick={previousPage}
+            disabled={!online || !offset}
+          >
+            上一页
+          </button>
+          <button
+            className="secondary"
+            type="button"
+            onClick={nextPage}
+            disabled={!online || state !== 'available' || !snapshot?.hasMore}
+          >
+            下一页
+          </button>
+        </nav>
+      )}
+    </div>
+  );
+  return (
+    <>
+      {sheet ? (
+        sheet.open && (
+          <ExecutionDialog
+            className="main-node-records-sheet"
+            title="执行记录"
+            onClose={sheet.onClose}
+          >
+            {list}
+          </ExecutionDialog>
+        )
+      ) : (
+        <aside className="main-node-records" aria-label="执行记录">
+          <h2>执行记录</h2>
+          {list}
+        </aside>
+      )}
+      {selected && (
+        <ExecutionDetail
+          key={`${selected.workspaceId}:${selected.sessionId}`}
+          execution={selected}
+          workspace={workspaces.find(({ id }) => id === selected.workspaceId)}
+          user={user}
+          onClose={() => setSelected(undefined)}
+        />
+      )}
+    </>
+  );
+}
+
+function ExecutionDetail({
+  execution: { workspaceId, sessionId, workspaceName },
+  workspace,
+  user,
+  onClose,
+}: {
+  execution: SelectedExecution;
+  workspace?: ManagedWorkspace;
+  user: User;
+  onClose: () => void;
+}) {
+  const [notice, setNotice] = useState('');
+  const mounted = useRef(false);
+  const name = workspace?.name ?? workspaceName;
+  const online = !!workspace?.online;
+  const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online });
+  const { page } = detail;
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
+  const refresh = () => {
+    if (mounted.current && online) void detail.loadDetail(sessionId);
+  };
+  return (
+    <ExecutionDialog
+      className="main-node-execution-detail"
+      title="执行会话详情"
+      workspaceName={name}
+      onClose={onClose}
+    >
+      <Detail
+        user={user}
+        page={page}
+        workspaceId={workspaceId}
+        workspaceName={name}
+        connected={online}
+        offline={!online}
+        reconnect={online ? page?.reconnect : undefined}
+        loading={online && detail.detailBusy}
+        syncing={detail.detailSyncing}
+        error={detail.detailError}
+        outlineData={detail.outlineData}
+        outlineError={detail.outlineError}
+        onOutlineEntry={detail.loadOutlineEntry}
+        onRetry={refresh}
+        onOlder={() => detail.loadDetail(sessionId, true, page?.before ?? undefined)}
+        onMessageSent={refresh}
+        draftKey={`codex-monitor.execution-draft.${user.id}.${sessionId}`}
+        notify={setNotice}
+      />
+      {notice && (
+        <div className="toast" role="status" onClick={() => setNotice('')}>
+          {notice}
+        </div>
+      )}
+    </ExecutionDialog>
+  );
+}
+
+function ExecutionDialog({
+  className,
+  title,
+  workspaceName,
+  children,
+  onClose,
+}: {
+  className: string;
+  title: string;
+  workspaceName?: string;
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const heading = useId();
+  useLayoutEffect(() => {
+    const element = dialog.current!;
+    element.showModal();
+    return () => element.close();
+  }, []);
+  return (
+    <dialog
+      ref={dialog}
+      className={`main-node-execution-dialog ${className}`}
+      aria-labelledby={heading}
+      onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        onClose();
+      }}
+    >
+      <header className="main-node-execution-dialog-header">
+        <h2 id={heading}>{title}</h2>
+        {workspaceName && <span title={workspaceName}>{workspaceName}</span>}
+        <button type="button" className="icon-button" aria-label={`关闭${title}`} onClick={onClose}>
+          <X size={18} aria-hidden="true" />
+        </button>
+      </header>
+      {children}
+    </dialog>
   );
 }

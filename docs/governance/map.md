@@ -41,7 +41,7 @@ flowchart TD
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
 | MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/central-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具组合工作空间 API 和中心操作 |
 | Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
-| Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts` | 来源 Client 校验原生投递证据，Server 按配置和登录身份查询目标摘要 |
+| Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 校验投递证据，Server 查询目标摘要，浏览器按记录的工作空间与会话隔离详情及处理 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
 | Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
 | 本机能力装配 | `workspace-runtime.ts` | 创建依赖并负责 close；不把业务继续堆进入口 |
@@ -79,7 +79,7 @@ flowchart TD
 | Lark `now` 会话卡片 | Server LarkNow / 内存 Map，Client 会话读取器 | 卡片绑定私聊发起人，切换取消过期读取，写入按卡片串行。会话和消息队列事实沿用 Client |
 | 网页任务通知 | Server CompletionNotifications / 内存列表和 SQLite 去重 | 成功和失败上报提交后发布，关闭广播给所有连接。SSE 重连返回当前快照 |
 | 认证 token | 浏览器 localStorage 或 sessionStorage / api | remember 决定位置；logout 清理两处并广播 |
-| 草稿、请求 ID、附件引用 | control hooks / sessionStorage | 按账号/工作空间/会话隔离；成功后清理，失败保留 |
+| 草稿、请求 ID、附件引用 | control hooks / sessionStorage | 按账号、工作空间和会话隔离。Main Node 执行会话弹窗使用独立草稿，兼容同一会话作为投递目标 |
 | 主题、布局、新建偏好 | 对应 hook / localStorage | 用户展示偏好，不是服务器业务事实 |
 | 当前列表/详情/查询/展开 | 对应 feature hooks / React | SSE 通知失效，HTTP 重新读取，取消过期请求 |
 | 概览面板与排序 | useRunningOverview / localStorage + React | 面板为本次访问状态，只有显式重排写持久偏好，键包含用户与工作空间/会话身份 |

@@ -14,12 +14,14 @@ export function WorkspaceActions({
   admin,
   hasWorkspaces,
   inOverview,
+  showCreate = true,
   onManageWorkspaces,
   onOpen,
 }: {
   admin: boolean;
   hasWorkspaces: boolean;
   inOverview?: boolean;
+  showCreate?: boolean;
   onManageWorkspaces?: () => void;
   onOpen: (action: WorkspaceAction) => void;
 }) {
@@ -81,7 +83,7 @@ export function WorkspaceActions({
       ) : (
         moreActions()
       )}
-      {admin && (
+      {admin && showCreate && (
         <button
           type="button"
           className="primary"
