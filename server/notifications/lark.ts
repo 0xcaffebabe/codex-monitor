@@ -28,7 +28,12 @@ export const larkReplyForm = {
 
 export type LarkCardReply = { status: string; text?: string; desktopChannelChecked?: boolean };
 export type LarkCompletionStyle = 'read-only' | 'interactive' | 'failed';
-export type LarkCardContent = { markdown: string; title?: string; desktopChannelChecked?: boolean };
+export type LarkCardContent = {
+  markdown: string;
+  title?: string;
+  desktopChannelChecked?: boolean;
+  successTemplate?: 'green' | 'purple';
+};
 const completionTitle = 'Codex 本轮已结束';
 const legacyCompletionHeading = `✅ ${completionTitle}\n`;
 
@@ -55,7 +60,7 @@ export function larkCardImageKeys(markdown: string) {
 }
 
 export function larkCardFromMarkdown(
-  { markdown, title, desktopChannelChecked = false }: LarkCardContent,
+  { markdown, title, desktopChannelChecked = false, successTemplate = 'green' }: LarkCardContent,
   completion?: LarkCompletionStyle,
   reply?: LarkCardReply,
 ) {
@@ -73,7 +78,7 @@ export function larkCardFromMarkdown(
     } }),
     ...(completion && { header: {
       title: { tag: 'plain_text', content: title || (failed ? 'Codex 本轮执行失败' : completionTitle) },
-      template: failed ? 'red' : 'green',
+      template: failed ? 'red' : successTemplate,
     } }),
     body: {
       elements: [

@@ -755,6 +755,11 @@ export class NotificationService {
     key: string,
     event: Exclude<NotificationEvent, { kind: 'session.input_resolved' }>,
   ) {
+    const projectPath = event.kind === 'session.completed' ? event.projectPath : undefined;
+    const mainNode = projectPath ? this.readMainNode?.().target : undefined;
+    const larkSuccessTemplate = mainNode?.workspaceId === workspace.id && mainNode.projectPath === projectPath
+      ? 'purple'
+      : undefined;
     this.store.enqueue({
       key,
       workspaceId: workspace.id,
@@ -764,7 +769,7 @@ export class NotificationService {
       title: event.title,
       message: notificationMessage(event, workspace, config.publicUrl),
       ...(isTurnEndEvent(event) ? {
-        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event),
+        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event), larkSuccessTemplate,
       } : {}),
     }, config.revision);
   }
@@ -1007,6 +1012,7 @@ export class NotificationService {
     const completion = completionActions ? 'interactive' : completed ? 'read-only' : failed ? 'failed' : undefined;
     const sendCard = () => sender.card(openId, uuid, {
       markdown: prepared.markdown, title: delivery.larkTitle ?? undefined,
+      successTemplate: delivery.larkSuccessTemplate ?? undefined,
       desktopChannelChecked: prepared.desktopChannelChecked,
     }, completion);
     const { messageId, chatId } = (completed || failed) && delivery.eventKey

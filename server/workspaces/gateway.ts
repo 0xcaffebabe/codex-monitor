@@ -335,6 +335,7 @@ export class WorkspaceGateway {
             capabilities: {
               hostResources: true,
               hostUptime: true,
+              completionProjectPath: true,
               longCompletionReplies: true,
               failureNotifications: true,
               clientUpdate: true,

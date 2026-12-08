@@ -35,6 +35,7 @@ export type PendingDelivery = NotificationDelivery & {
   larkSentTo: string;
   larkCard: string | null;
   larkTitle: string | null;
+  larkSuccessTemplate: NonNullable<LarkCardContent['successTemplate']> | null;
 };
 export type StoredLarkCard = { markdown: string; embedded: number[] };
 
@@ -58,7 +59,7 @@ export class NotificationStore {
         status TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
         error TEXT NOT NULL DEFAULT '', created_at INTEGER NOT NULL,
         sent_at INTEGER, next_attempt_at INTEGER NOT NULL DEFAULT 0,
-        revision INTEGER NOT NULL, lark_card TEXT, lark_title TEXT
+        revision INTEGER NOT NULL, lark_card TEXT, lark_title TEXT, lark_success_template TEXT
       );
       CREATE INDEX IF NOT EXISTS notification_queue ON notification_deliveries(status,next_attempt_at);
       CREATE TABLE IF NOT EXISTS notification_watches (
@@ -126,6 +127,8 @@ export class NotificationStore {
       db.exec('ALTER TABLE notification_deliveries ADD COLUMN lark_card TEXT');
     if (!deliveryColumns.some((column) => column.name === 'lark_title'))
       db.exec('ALTER TABLE notification_deliveries ADD COLUMN lark_title TEXT');
+    if (!deliveryColumns.some((column) => column.name === 'lark_success_template'))
+      db.exec('ALTER TABLE notification_deliveries ADD COLUMN lark_success_template TEXT');
     if (!deliveryColumns.some((column) => column.name === 'workspace_id')) {
       db.exec(`ALTER TABLE notification_deliveries ADD COLUMN workspace_id TEXT;
         UPDATE notification_deliveries SET workspace_id='local',event_key='local:' || event_key
@@ -275,14 +278,16 @@ export class NotificationStore {
       } | undefined;
   }
   larkCardContent(destination: string, messageId: string): LarkCardContent | undefined {
-    const row = this.db.prepare(`SELECT delivery.message, delivery.lark_card AS larkCard, delivery.lark_title AS larkTitle
+    const row = this.db.prepare(`SELECT delivery.message, delivery.lark_card AS larkCard, delivery.lark_title AS larkTitle,
+      delivery.lark_success_template AS larkSuccessTemplate
       FROM notification_lark_messages AS card
       JOIN notification_deliveries AS delivery ON delivery.id=card.delivery_id
       WHERE card.destination=? AND card.message_id=? AND card.completion_actions=1`)
-      .get(destination, messageId) as Pick<PendingDelivery, 'message' | 'larkCard' | 'larkTitle'> | undefined;
+      .get(destination, messageId) as Pick<PendingDelivery, 'message' | 'larkCard' | 'larkTitle' | 'larkSuccessTemplate'> | undefined;
     if (row) return {
       markdown: row.larkCard ? (JSON.parse(row.larkCard) as StoredLarkCard).markdown : larkCardMarkdown(row.message),
       title: row.larkTitle ?? undefined,
+      successTemplate: row.larkSuccessTemplate ?? undefined,
     };
   }
   claimLarkStart(destination: string, messageId: string, text: string, chatId: string, replyTo?: string) {
@@ -408,6 +413,7 @@ export class NotificationStore {
       title: string;
       message: string;
       larkTitle?: string;
+      larkSuccessTemplate?: LarkCardContent['successTemplate'];
       turnId?: string;
       occurredAt?: number;
     },
@@ -417,8 +423,8 @@ export class NotificationStore {
     const result = this.db
       .prepare(
         `INSERT OR IGNORE INTO notification_deliveries
-      (id,event_key,kind,session_id,title,message,status,created_at,revision,workspace_id,workspace_name,turn_id,occurred_at,lark_title)
-      VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?)`,
+      (id,event_key,kind,session_id,title,message,status,created_at,revision,workspace_id,workspace_name,turn_id,occurred_at,lark_title,lark_success_template)
+      VALUES(?,?,?,?,?,?,'pending',?,?,?,?,?,?,?,?)`,
       )
       .run(
         id,
@@ -434,13 +440,14 @@ export class NotificationStore {
         input.turnId ?? null,
         input.occurredAt ?? null,
         input.larkTitle ?? null,
+        input.larkSuccessTemplate ?? null,
       );
     return result.changes ? id : undefined;
   }
   private select = `SELECT id,kind,event_key AS eventKey,session_id AS sessionId,title,status,attempts,error,
     created_at AS createdAt,sent_at AS sentAt,message,revision,workspace_id AS workspaceId,
     workspace_name AS workspaceName,turn_id AS turnId,occurred_at AS occurredAt,lark_sent_to AS larkSentTo,
-    lark_card AS larkCard,lark_title AS larkTitle FROM notification_deliveries`;
+    lark_card AS larkCard,lark_title AS larkTitle,lark_success_template AS larkSuccessTemplate FROM notification_deliveries`;
   delivery(id: string) {
     return this.db.prepare(`${this.select} WHERE id=?`).get(id) as PendingDelivery | undefined;
   }

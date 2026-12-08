@@ -72,6 +72,7 @@ export class MonitorClient {
   private socket?: WebSocket;
   private ready = false;
   private updateReporting = false;
+  private completionProjectPath = false;
   private longCompletionReplies = false;
   private failureNotifications = false;
   private stopped = false;
@@ -175,6 +176,15 @@ export class MonitorClient {
         ...report,
         events: report.events.map(shorten),
         ...(report.completions && { completions: report.completions.map(shorten) }),
+      };
+    }
+    // Older Servers strictly validate completion reports, including replayed ones.
+    if (!this.completionProjectPath) {
+      report = {
+        ...report,
+        events: report.events.map((event) => event.kind === 'session.completed'
+          ? { ...event, projectPath: undefined }
+          : event),
       };
     }
     const socket = this.socket,
@@ -308,6 +318,7 @@ export class MonitorClient {
           if (this.ready || frame.workspaceId !== this.options.workspaceId)
             throw new Error('Invalid welcome');
           clearTimeout(handshake);
+          this.completionProjectPath = !!frame.capabilities?.completionProjectPath;
           this.longCompletionReplies = !!frame.capabilities?.longCompletionReplies;
           this.failureNotifications = !!frame.capabilities?.failureNotifications;
           this.ready = true;
