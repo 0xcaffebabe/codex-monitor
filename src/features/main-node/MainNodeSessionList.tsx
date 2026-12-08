@@ -4,7 +4,6 @@ import { relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { SessionSearch } from '../workspace/SessionSearch';
 import { ExecutionCount } from './ExecutionCount';
-import type { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import type { useMainNodeSessionList } from './useMainNodeSessionList';
 
 const filters = [
@@ -16,7 +15,6 @@ const filters = [
 export function MainNodeSessionList({
   searchRef,
   list,
-  executions,
   online,
   selected,
   link,
@@ -25,7 +23,6 @@ export function MainNodeSessionList({
 }: {
   searchRef: RefObject<HTMLInputElement | null>;
   list: ReturnType<typeof useMainNodeSessionList>;
-  executions: ReturnType<typeof useMainNodeExecutionCounts>;
   online: boolean;
   selected?: string;
   link: (id: string) => string;
@@ -149,6 +146,7 @@ export function MainNodeSessionList({
           const metaId = `main-node-session-${session.id}-meta`;
           const countId = `main-node-session-${session.id}-executions`;
           const updatedAt = session.updatedAt > 0 ? new Date(session.updatedAt) : undefined;
+          const pendingApproval = online && session.hasPendingApproval;
           return (
             <Fragment key={session.id}>
               {heading && (
@@ -170,16 +168,17 @@ export function MainNodeSessionList({
                     {title}
                   </strong>
                   <ExecutionCount
-                    count={executions.counts[session.id]}
-                    state={executions.state}
+                    count={session.executionCount}
+                    state={!online ? 'source-offline' : cached ? 'source-unavailable' : session.executionState}
                     descriptionId={countId}
                     icon
                   />
                 </span>
                 <span id={metaId} className="main-node-session-meta">
                   <Status
-                    status={online && session.hasPendingApproval ? 'pending-approval' : session.status}
+                    status={pendingApproval ? 'pending-approval' : session.status}
                   />
+                  {pendingApproval && session.executionActivity?.running && <Status status="running" />}
                   {session.archived && <span className="main-node-archived">已归档</span>}
                   {updatedAt && (
                     <time

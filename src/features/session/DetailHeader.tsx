@@ -16,6 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
+import { relative } from '../../shared/format';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { Session } from '../../types';
@@ -29,6 +30,7 @@ export function DetailHeader({
   onBack,
   backLabel = '返回会话列表',
   session,
+  displayActivity,
   onComputerUse,
   onTerminal,
   onProcessCleanup,
@@ -48,6 +50,7 @@ export function DetailHeader({
   creationTitle,
 }: Pick<DetailProps, 'page' | 'onBack'> & {
   session?: Session;
+  displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
   backLabel?: string;
   onComputerUse?: () => void;
   onTerminal?: () => void;
@@ -84,6 +87,10 @@ export function DetailHeader({
   const title = creationTitle || overview?.title || session?.title || '读取会话…';
   const resize = overview?.resize;
   const compactOwner = mobile || !!overview;
+  const lastActiveAt = displayActivity?.updatedAt ?? overview?.lastActiveAt;
+  const status = displayActivity?.status ?? session?.status;
+  const updatedAt = displayActivity && lastActiveAt && Number.isFinite(lastActiveAt) &&
+    lastActiveAt > 0 && lastActiveAt <= 8.64e15 ? new Date(lastActiveAt) : undefined;
 
   return (
     <header className="detail-header">
@@ -98,11 +105,16 @@ export function DetailHeader({
           </div>
           {!creationTitle && (session || overview) && (
             <div className="detail-heading-meta">
-              {offline ? <span>离线</span> : session && <Status status={session.status} />}
+              {offline ? <span>离线</span> : status && <Status status={status} />}
               {location && (
                 <span className="detail-summary-project" title={session?.cwd ?? location}>
                   {location}
                 </span>
+              )}
+              {updatedAt && (
+                <time dateTime={updatedAt.toISOString()} title={updatedAt.toLocaleString('zh-CN')}>
+                  {relative(updatedAt.getTime())}
+                </time>
               )}
               {desktopOwned && (
                 <span
@@ -231,7 +243,8 @@ export function DetailHeader({
           page={page}
           workspaceId={workspaceId}
           workspaceName={workspaceName}
-          lastActiveAt={overview?.lastActiveAt}
+          displayStatus={status}
+          lastActiveAt={displayActivity ? updatedAt?.getTime() : lastActiveAt}
           onClose={() => setShowInfo(false)}
         />
       )}

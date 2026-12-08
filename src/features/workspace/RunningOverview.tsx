@@ -31,6 +31,7 @@ import { useRunningOverview } from './useRunningOverview';
 
 type OverviewPaneOptions = {
   acceptsSession?: (session: Session) => boolean;
+  displayActivity?: (session: Session) => Pick<Session, 'status' | 'updatedAt'>;
   canSend?: boolean;
   draftKey?: string;
   messageUrl?: string;
@@ -558,10 +559,11 @@ function OverviewPane({
     useSessionDetail(sessionId, workspace.id, { poll: true, enabled: online && !hidden });
   const outOfScope = !!current && options?.acceptsSession?.(current.session) === false;
   const page = outOfScope ? undefined : current;
+  const displayActivity = page && options?.displayActivity?.(page.session);
   const title =
     page?.session.title || session.title || (page || session.status ? '未命名会话' : '新会话');
   const updatedAt = Math.max(session.updatedAt, page?.session.updatedAt ?? 0);
-  const lastActiveAt =
+  const lastActiveAt = displayActivity?.updatedAt ??
     page?.events.reduce((latest, event) => Math.max(latest, event.timestamp), updatedAt) ?? updatedAt;
   const refresh = () => {
     if (online && !hidden) void loadDetail(sessionId);
@@ -579,6 +581,7 @@ function OverviewPane({
       <Detail
         user={user}
         page={page}
+        displayActivity={displayActivity}
         workspaceId={workspace.id}
         workspaceName={workspaceName}
         activeSessions={activeSessions}

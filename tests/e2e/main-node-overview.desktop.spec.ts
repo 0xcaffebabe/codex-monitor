@@ -66,7 +66,7 @@ test('Main Node overview follows its project and confirmed execution pages', asy
   await detail.getByRole('button', more).click();
   await detail.getByRole('button', openOverview).click();
   await expect(page).toHaveURL(/\/main-node\?.*overview=1/);
-  await expect(mainPane.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(mainPane.locator('.detail-heading-meta').getByText('进行中', { exact: true })).toBeVisible();
   await expect(mainPane.getByText('已接入本机会话。', { exact: true })).toBeVisible();
   await expect(switcher.getByRole('button')).toHaveCount(2);
   await expect(switcher.getByRole('button', { name: new RegExp(laterTitle) })).toHaveCount(0);

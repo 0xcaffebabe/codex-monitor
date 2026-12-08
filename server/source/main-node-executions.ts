@@ -13,6 +13,7 @@ import type { InternalSession } from './session.js';
 const MAX_REQUESTS_PER_SESSION = 4096;
 const MAX_SESSIONS = 12;
 const MAX_COUNT_SNAPSHOTS = 1024;
+const MAX_CACHED_TARGETS_PER_SESSION = 128;
 const MAX_RECORD_BYTES = 1024 * 1024;
 const workspaceId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 const requestAddress = z.object({ workspaceId, requestId: z.uuid() });
@@ -63,6 +64,8 @@ type Snapshot = RolloutVersion & {
   attempts: Map<string, Attempt>;
   limited: boolean;
 };
+type ExecutionTargets = [workspaceId: string, sessionId: string][];
+type ExecutionSummary = { count: MainNodeExecutionCount; targets?: ExecutionTargets };
 
 function collect(snapshot: Snapshot, threadId: string, line: string) {
   if (!line.includes('"item_completed"') || !line.includes('"McpToolCall"')) return;
@@ -135,7 +138,7 @@ function groupDeliveries(attempts: Map<string, Attempt>) {
 /** Cache only validated delivery IDs and timestamps from one source rollout. */
 export class MainNodeExecutionReader {
   private cache = new Map<string, Snapshot>();
-  private counts = new Map<string, { version: RolloutVersion; count: MainNodeExecutionCount }>();
+  private summaries = new Map<string, { version: RolloutVersion; summary: ExecutionSummary }>();
   private readInOrder = createKeyedExecutor();
   constructor(private rollouts: Pick<RolloutStore, 'safeFile'>) {}
 
@@ -166,23 +169,25 @@ export class MainNodeExecutionReader {
     });
   }
 
-  count(session: InternalSession, signal: AbortSignal) {
+  summary(session: InternalSession, signal: AbortSignal, includeTargets: boolean) {
     return this.readInOrder(session.id, async () => {
       signal.throwIfAborted();
       const version = await this.version(session);
       if (!version) return null;
-      const cached = this.counts.get(session.id);
+      const cached = this.summaries.get(session.id);
       if (
         cached?.version.file === version.file &&
         cached.version.identity === version.identity &&
         cached.version.size === version.size &&
-        cached.version.mtime === version.mtime
+        cached.version.mtime === version.mtime &&
+        (!includeTargets || cached.summary.targets)
       ) {
-        this.counts.delete(session.id);
-        this.counts.set(session.id, cached);
-        return cached.count;
+        this.summaries.delete(session.id);
+        this.summaries.set(session.id, cached);
+        return cached.summary;
       }
-      return (await this.readSnapshot(session.id, version, signal)).count;
+      const { count, links } = await this.readSnapshot(session.id, version, signal);
+      return { count, targets: includeTargets ? executionTargets(links) : undefined };
     });
   }
 
@@ -232,10 +237,15 @@ export class MainNodeExecutionReader {
     this.cache.set(id, snapshot);
     const links = groupDeliveries(snapshot.attempts);
     const count = { count: links.length, limited: snapshot.limited || snapshot.offset < size };
-    this.counts.delete(id);
-    if (this.counts.size >= MAX_COUNT_SNAPSHOTS)
-      this.counts.delete(this.counts.keys().next().value!);
-    this.counts.set(id, { version, count });
+    const targets = links.length <= MAX_CACHED_TARGETS_PER_SESSION ? executionTargets(links) : undefined;
+    this.summaries.delete(id);
+    if (this.summaries.size >= MAX_COUNT_SNAPSHOTS)
+      this.summaries.delete(this.summaries.keys().next().value!);
+    this.summaries.set(id, { version, summary: { count, targets } });
     return { links, count };
   }
+}
+
+function executionTargets(links: MainNodeExecutionLink[]): ExecutionTargets {
+  return links.map(({ workspaceId, sessionId }) => [workspaceId, sessionId]);
 }

@@ -207,6 +207,11 @@ export class SessionIndex {
     await this.refresh();
     return this.sessions.find((s) => s.id === id);
   }
+  async getMany(ids: readonly string[]) {
+    await this.refresh();
+    const requested = new Set(ids);
+    return this.sessions.filter((s) => requested.has(s.id));
+  }
   async attentionSessions(since: number) {
     await this.refresh();
     const active = this.visible(false).filter((session) => !session.archived);

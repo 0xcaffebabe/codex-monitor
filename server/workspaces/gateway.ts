@@ -1133,7 +1133,7 @@ export class WorkspaceGateway {
       !workspacePath(req.method, route) ||
       isLarkApprovalsPath(pathname) ||
       mainNodeInternalRoute(pathname) ||
-      /^\/api\/sessions\/(?:main-node\/execution-counts|[A-Za-z0-9_-]+\/(?:main-node-(?:executions|execution-target)|turns\/[A-Za-z0-9_-]+))$/i.test(pathname)
+      /^\/api\/sessions\/(?:main-node\/execution-(?:counts|targets)|[A-Za-z0-9_-]+\/(?:main-node-(?:executions|execution-target)|turns\/[A-Za-z0-9_-]+))$/i.test(pathname)
     )
       return fail(res, 404, '工作空间接口不存在');
     if (!mayAccessRoute(req.identity!, req.method, route))

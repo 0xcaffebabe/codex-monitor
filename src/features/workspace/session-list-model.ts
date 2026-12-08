@@ -2,7 +2,7 @@ import { date } from '../../shared/format';
 import type { Session } from '../../types';
 
 export type SessionGroup = 'time' | 'project';
-export type WorkspaceSession = Session & { workspaceId: string; workspaceName: string };
+export type WorkspaceSession<T extends Session = Session> = T & { workspaceId: string; workspaceName: string };
 export type SessionRow<T extends Session = Session> = { session: T; heading?: string };
 
 export const workspaceSessionKey = (session: WorkspaceSession) =>
@@ -28,7 +28,7 @@ export function runningProjects(sessions: Session[], selectedProject = '') {
   );
 }
 
-export function mergeWorkspaceSessions(sessions: WorkspaceSession[], sort: 'recent' | 'running' = 'running') {
+export function mergeWorkspaceSessions<T extends WorkspaceSession>(sessions: T[], sort: 'recent' | 'running' = 'running') {
   return [
     ...new Map(sessions.map((session) => [workspaceSessionKey(session), session])).values(),
   ].sort(

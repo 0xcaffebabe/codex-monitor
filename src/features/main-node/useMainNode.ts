@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError } from '../../api';
 import type { MainNodeSettings, MainNodeTarget, Project } from '../../control-types';
 import type { Session } from '../../types';
@@ -8,7 +8,6 @@ import {
   subscribeNavigation,
   workspaceUrl,
 } from '../../workspace-scope';
-import { useSessionList } from '../workspace/useSessionList';
 
 export function useMainNode() {
   const [settings, setSettings] = useState<MainNodeSettings>();
@@ -79,22 +78,6 @@ export function useMainNodeSelection(target?: MainNodeTarget | null) {
     return mainNodePath + '?' + next;
   }
   return { search, selected, creating, invalid, overview: !!target && params.get('overview') === '1', link };
-}
-
-export function useMainNodeRunningSessions(
-  target: MainNodeSettings['target'] | undefined,
-  workspace: MainNodeSettings['workspace'],
-  enabled: boolean,
-) {
-  const workspaces = useMemo(() => workspace ? [workspace] : [], [workspace]);
-  return useSessionList({
-    query: '',
-    project: target?.projectPath ?? '',
-    tab: 'running',
-    subagents: false,
-    workspaces,
-    enabled: enabled && !!target,
-  });
 }
 
 export function useMainNodeProject(target: MainNodeTarget, online: boolean, admin: boolean) {

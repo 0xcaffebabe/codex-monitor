@@ -46,9 +46,33 @@ export type MainNodeExecutions =
   | MainNodeExecutionSourceUnavailable;
 
 export type MainNodeExecutionCount = { count: number; limited: boolean };
+export type MainNodeExecutionActivity = { running: boolean; updatedAt?: number };
 export type MainNodeExecutionCounts =
-  | { state: 'available'; counts: Record<string, MainNodeExecutionCount> }
+  | {
+      state: 'available';
+      counts: Record<string, MainNodeExecutionCount>;
+      activities?: Record<string, MainNodeExecutionActivity>;
+    }
   | MainNodeExecutionSourceUnavailable;
+
+export type MainNodeSession = import('./types').Session & {
+  executionState: MainNodeExecutionCounts['state'];
+  executionCount?: MainNodeExecutionCount;
+  executionActivity?: MainNodeExecutionActivity;
+};
+
+export function mainNodeSessionPresentation<T extends { status?: import('./types').SessionStatus; updatedAt: number }>(
+  session: T,
+  activity?: MainNodeExecutionActivity,
+) {
+  return activity
+    ? {
+        ...session,
+        status: activity.running ? 'running' as const : session.status,
+        updatedAt: activity.updatedAt ?? session.updatedAt,
+      }
+    : session;
+}
 
 export type McpSettings = { issuedAt: number | null };
 export type IssuedMcpToken = { issuedAt: number; token: string };

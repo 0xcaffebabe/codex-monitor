@@ -1,7 +1,8 @@
 import path from 'node:path';
+import { appendExecutions, executionEvent } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
-import { expect, test } from './monitor.js';
+import { expect, localTitle, test } from './monitor.js';
 
 test('Main Node shows pending approvals in the running filter at 320 pixels', async ({
   page, signedIn: _signedIn, local,
@@ -62,4 +63,46 @@ test('Main Node search, long titles and keyboard navigation fit a 320-pixel view
   await expect(search).toHaveValue('结果确认');
   await expect(row).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test('Main Node mobile running entry refreshes when an execution starts and finishes', async ({
+  page, signedIn: _signedIn, local, monitor,
+}) => {
+  const worker = await monitor.addWorkspace('远端执行节点', '远端执行会话');
+  const now = Date.now();
+  const parentTime = now - 20 * 60_000;
+  const runningTime = now - 3 * 60_000;
+  const finishedTime = now - 45_000;
+  for (const [workspace, time] of [[local, parentTime], [worker, 8.64e15 + 1]] as const) {
+    workspace.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(time, ids.modern);
+  }
+  const complete = (workspace: typeof local, time: number) => {
+    workspace.data.hist.prepare('UPDATE thread_turns SET status=?, completed_at=? WHERE thread_id=?')
+      .run('completed', Math.floor(time / 1000), ids.modern);
+  };
+  complete(local, parentTime);
+  const list = await openMainNodeList(page, local.id);
+  await expect(list.getByRole('link', { name: localTitle }).locator('time'))
+    .toHaveAttribute('datetime', new Date(parentTime).toISOString());
+  const running = page.getByRole('button', { name: '查看运行中的会话' });
+  await expect(running).toHaveAccessibleDescription('0 个运行中的会话');
+  await running.click();
+  const dialog = page.getByRole('dialog', { name: '运行中的会话', exact: true });
+  const parent = dialog.getByRole('button', { name: new RegExp(localTitle) });
+  await expect(parent).toHaveCount(0);
+
+  appendExecutions(local.data.home, ids.modern, executionEvent(worker.id));
+  await expect(parent).toContainText('20 分钟前');
+  worker.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(runningTime, ids.modern);
+  await expect(parent).toContainText('3 分钟前');
+  await parent.click();
+  const header = page.getByRole('region', { name: '会话详情', exact: true }).locator('.detail-heading-meta');
+  await expect(header.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(header.locator('time')).toHaveAttribute('datetime', new Date(runningTime).toISOString());
+  await expect(running).toHaveAccessibleDescription('1 个运行中的会话');
+  complete(worker, finishedTime);
+  worker.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(finishedTime, ids.modern);
+  await expect(header.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(header.locator('time')).toHaveAttribute('datetime', new Date(finishedTime).toISOString());
+  await expect(running).toHaveAccessibleDescription('0 个运行中的会话');
 });

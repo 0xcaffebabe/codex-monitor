@@ -2,6 +2,8 @@ import { ChevronLeft, ChevronRight, FolderOpen } from 'lucide-react';
 import { useState } from 'react';
 import {
   MAIN_NODE_EXECUTION_PAGE_SIZE,
+  mainNodeSessionPresentation,
+  type MainNodeExecutionActivity,
   type MainNodeSettings,
   type MainNodeTarget,
 } from '../../control-types';
@@ -13,6 +15,7 @@ import { RunningOverviewDialog } from '../workspace/RunningOverview';
 import { SessionPickerDialog } from '../workspace/SessionPickerDialog';
 import { overviewTasks, taskKey, type OverviewTask } from '../workspace/running-overview-model';
 import { isMainNodeSession } from './useMainNode';
+import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import { useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
 
 export type OverviewExecution = { selection: ExecutionSelection; session: Session };
@@ -23,6 +26,7 @@ type OverviewProps = {
   workspace: MainNodeSettings['workspace'];
   workspaces: ManagedWorkspace[];
   main?: Session;
+  activities: ReadonlyMap<string, MainNodeExecutionActivity | undefined>;
   execution?: OverviewExecution;
   canSend: boolean;
   taskWatches: ReturnType<typeof useTaskWatches>;
@@ -50,6 +54,7 @@ function MainNodeOverviewSessions({
   workspace,
   workspaces,
   main,
+  activities,
   execution,
   canSend,
   taskWatches,
@@ -60,6 +65,10 @@ function MainNodeOverviewSessions({
   const [pickerOpen, setPickerOpen] = useState(false);
   const mainTask = main && workspace ? { workspace, session: main } : undefined;
   const mainKey = mainTask && taskKey(mainTask);
+  const extra = useMainNodeExecutionCounts(
+    target.revision, !!workspace?.online, main && !activities.has(main.id) ? [main.id] : [],
+  );
+  const activity = main && (activities.has(main.id) ? activities.get(main.id) : extra.activities[main.id]);
   const { offset, snapshot, state, previousPage, nextPage } = useMainNodeExecutions(
     target.revision,
     main?.id ?? '',
@@ -130,9 +139,10 @@ function MainNodeOverviewSessions({
   const scopedTasks = [...tasks].map(([key, task]) => {
     const pending = attention.get(key);
     const summary = current.get(key);
+    const session = summary && summary.updatedAt >= task.session.updatedAt ? summary : task.session;
     return {
       ...task,
-      session: summary && summary.updatedAt >= task.session.updatedAt ? summary : task.session,
+      session: key === mainKey ? mainNodeSessionPresentation(session, activity) : session,
       approval: pending?.approval,
       questions: pending?.questions,
     };
@@ -167,6 +177,7 @@ function MainNodeOverviewSessions({
             acceptsSession: primary
               ? (session) => isMainNodeSession(session, target.projectPath)
               : undefined,
+            displayActivity: primary ? (session) => mainNodeSessionPresentation(session, activity) : undefined,
             canSend: primary ? canSend : undefined,
             messageUrl: primary
               ? `/api/main-node/${target.revision}/sessions/${task.session.id}/messages`

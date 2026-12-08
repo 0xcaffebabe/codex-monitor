@@ -41,7 +41,7 @@ flowchart TD
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
 | MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/central-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具组合工作空间 API 和中心操作 |
 | Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
-| Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要，为列表批量读取来源计数，浏览器按工作空间和会话隔离详情及处理 |
+| Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要，为列表批量读取计数与关联目标活动，浏览器按工作空间和会话隔离详情及处理 |
 | Main Node 子会话权限 | `native-mcp-origin.ts`、`source/turn-permissions.ts`、`mcp/main-node-origin.ts` | 来源 Client 确认运行时、轮次与调用凭据，Server 复核当前项目并经加密网关传递，目标 App Server 确认并保存实际权限 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
 | Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
@@ -67,6 +67,7 @@ flowchart TD
 | MCP 投递与轮次等待 | TurnWaits / Server monitor.sqlite，Client control_requests | 原生回执和精确轮次记录确认归属。上报提交后唤醒订阅，断线时保留已入库事实 |
 | Main Node 托管等待与续跑 | ManagedTurnWaits / Server monitor.sqlite，现有 Client 消息队列 | 登记和去重绑定发起会话。续跑复用同一请求 ID，并在发送前核对配置与凭据 |
 | Main Node 配置 | MainNodeStore / Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。网页任务台和 Lark 默认创建读取同一配置，提交前复核配置版本 |
+| Main Node 父会话活动 | Server 批量查询的展示数据 | 来源项目与关联目标遵循既有可见范围。列表筛选、排序与详情采用目标状态和时间。控制、审批与托管等待继续读原始轮次 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |

@@ -32,8 +32,8 @@ test('execution evidence matches the native result and deduplicates retries, rec
     rmSync(data.root, { recursive: true, force: true });
   });
   const project = (await source.get(ids.modern))!.cwd;
-  const counts = (ids: string[]) =>
-    source.mainNodeExecutionCounts(ids, project, new AbortController().signal);
+  const counts = async (ids: string[]) =>
+    (await source.mainNodeExecutionBatch(ids, project, new AbortController().signal)).counts;
   const create = executionEvent('target-a');
   const retry = executionEvent('target-a', {
     requestId: create.payload.item.arguments.requestId,
@@ -170,8 +170,12 @@ test('Main Node execution API enforces the configured source and obtains a scope
     worker = fixture();
   const sourceProject = path.join(main.root, 'main-node');
   const targetUpdatedAt = Date.now() - 120_000 + 0.25;
+  const parentUpdatedAt = Date.now() - 30_000;
   const targetSummary = { title: '更新任务台布局', project: 'codex-monitor', status: 'running' };
-  main.state.prepare('UPDATE threads SET cwd=? WHERE id=?').run(sourceProject, ids.modern);
+  main.state.prepare('UPDATE threads SET cwd=?,updated_at_ms=? WHERE id=?')
+    .run(sourceProject, parentUpdatedAt, ids.modern);
+  main.hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=?')
+    .run('completed', Math.floor(parentUpdatedAt / 1000), ids.modern);
   worker.state
     .prepare('UPDATE threads SET cwd=?,title=?,updated_at_ms=? WHERE id=?')
     .run(path.join(worker.root, 'codex-monitor'), targetSummary.title, targetUpdatedAt, ids.modern);
@@ -241,6 +245,8 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const prefix = `/api/main-node/${target!.revision}/sessions/`;
   const executions = prefix + ids.modern + '/executions';
   const counts = `/api/main-node/${target!.revision}/execution-counts?ids=${ids.modern},${ids.legacy}`;
+  const activity = `${counts}&includeActivity=1`;
+  const parents = prefix.slice(0, -1);
   const summaryPath = `/api/sessions/${ids.modern}/main-node-execution-target`;
   const activityPath = `${summaryPath}?includeUpdatedAt=1`;
   const expectedCounts = {
@@ -249,6 +255,9 @@ test('Main Node execution API enforces the configured source and obtains a scope
   };
   assert.equal((await get(executions, '')).status, 401);
   assert.equal((await get(counts, '')).status, 401);
+  assert.equal((await get(parents, '')).status, 401);
+  assert.equal((await get(parents + '?project=/outside')).status, 403);
+  assert.equal((await get(parents + '?subagents=true')).status, 400);
   assert.equal((await get(counts.replace(ids.modern, 'bad-id'))).status, 400);
   assert.equal((await get(counts.replace(target!.revision, randomUUID()))).status, 409);
   assert.equal((await get(prefix + ids.legacy + '/executions')).status, 403);
@@ -265,7 +274,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
       404,
     );
   }
-  for (const endpoint of ['main-node/execution-counts', 'MAIN-NODE/EXECUTION-COUNTS']) {
+  for (const endpoint of ['main-node/execution-counts', 'MAIN-NODE/EXECUTION-TARGETS']) {
     assert.equal(
       (await get(`/api/workspaces/${from.workspace.id}/sessions/${endpoint}?ids=${ids.modern}`))
         .status,
@@ -304,6 +313,30 @@ test('Main Node execution API enforces the configured source and obtains a scope
   });
 
   const forward = monitor.gateway.requestJson.bind(monitor.gateway);
+  const active = { running: true, updatedAt: targetUpdatedAt };
+  const activityReads: string[] = [];
+  const readSummary = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
+    activityReads.push(args[3]);
+    return forward(...args);
+  });
+  assert.deepEqual(await (await get(activity)).json(), {
+    ...expectedCounts, activities: { [ids.modern]: active },
+  });
+  assert.equal(activityReads.length, 2);
+  assert.match(activityReads[0], /execution-counts\?.*includeTargets=1/);
+  assert.match(activityReads[1], /\/execution-targets\?ids=/);
+  readSummary.mock.restore();
+
+  const scoped = await (await get(parents + '?status=running')).json();
+  assert.equal(scoped.total, 1);
+  assert.equal(scoped.sessions[0].status, 'completed');
+  assert.equal(scoped.sessions[0].updatedAt, parentUpdatedAt);
+  assert.deepEqual(scoped.sessions[0].executionActivity, active);
+  const rawParent = await (await get(`/api/workspaces/${from.workspace.id}/sessions/${ids.modern}`)).json();
+  assert.equal(rawParent.session.status, 'completed');
+  assert.equal(rawParent.session.updatedAt, parentUpdatedAt);
+  assert.equal(rawParent.session.executionActivity, undefined);
+
   const oldServerResponse = await forward(
     to.workspace.id,
     () => monitor.auth.authenticate(viewer.token),
@@ -313,6 +346,31 @@ test('Main Node execution API enforces the configured source and obtains a scope
     new AbortController().signal,
   );
   assert.deepEqual(oldServerResponse, { status: 200, body: { target: targetSummary } });
+
+  const oldTarget = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
+    if (args[0] === to.workspace.id && args[3].startsWith('/api/sessions/main-node/execution-targets?'))
+      return Promise.resolve({ status: 404, body: {} });
+    if (args[0] === to.workspace.id && args[3] === activityPath)
+      return Promise.resolve(oldServerResponse);
+    return forward(...args);
+  });
+  assert.deepEqual(await (await get(activity)).json(), {
+    ...expectedCounts, activities: { [ids.modern]: { running: true } },
+  });
+  oldTarget.mock.restore();
+
+  const oldSource = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[0] === from.workspace.id && args[3].includes('includeTargets=1')
+      ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  assert.deepEqual(await (await get(activity)).json(), {
+    ...expectedCounts, activities: { [ids.modern]: active },
+  });
+  const olderList = await (await get(parents)).json();
+  assert.equal(olderList.sessions[0].status, 'completed');
+  assert.equal(olderList.sessions[0].updatedAt, parentUpdatedAt);
+  assert.deepEqual(olderList.sessions[0].executionActivity, active);
+  oldSource.mock.restore();
 
   // Older Clients ignore the query, and an invalid optional time should also leave the summary usable.
   for (const body of [
@@ -362,6 +420,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const offline = (await (await get(executions)).json()) as MainNodeExecutions;
   assert.equal(offline.state === 'available' && offline.records[0]?.target.state, 'offline');
   assert.deepEqual(await (await get(counts)).json(), expectedCounts);
+  assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities: {} });
   await mainClient.close();
   mainClient = undefined;
   await until(

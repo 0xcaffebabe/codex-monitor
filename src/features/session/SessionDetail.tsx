@@ -19,7 +19,7 @@ import { useSessionActions } from './useSessionActions';
 import { DetailProps, useTimeline } from './useTimeline';
 import { ComputerUseTimeline } from './ComputerUseTimeline';
 import type { AttentionRequest, AttentionSession } from '../../attention-types';
-import type { User } from '../../types';
+import type { Session, User } from '../../types';
 import { TurnResult } from './TurnResult';
 import { useScreenWakeLock } from './useScreenWakeLock';
 const ProjectTerminal = lazy(() => import('../terminal/ProjectTerminal'));
@@ -68,6 +68,7 @@ export function Detail(
     draftKey?: string;
     backLabel?: string;
     showWorkspaceInHeader?: boolean;
+    displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
     headerActions?: ReactNode;
     onOpenOverview?: () => void;
     activeSessions?: AttentionSession[];
@@ -160,6 +161,7 @@ export function Detail(
         }}
         offline={offline}
         session={session}
+        displayActivity={props.displayActivity}
         desktopOwned={control.state?.owner === 'desktop'}
         mobileOutline={mobile && session ? (closeMenu) => (
           <MobileOutline

@@ -3,7 +3,7 @@ import { useId, useLayoutEffect, useRef } from 'react';
 import { ContextMeter } from '../../context-meter';
 import { number, reasoningEffortLabel, relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
-import type { SessionPage } from '../../types';
+import type { SessionPage, SessionStatus } from '../../types';
 import { SessionUsage } from '../usage/SessionUsage';
 import { SessionTurnTimer } from './SessionTurnTimer';
 
@@ -11,12 +11,14 @@ export function SessionInformation({
   page,
   workspaceId,
   workspaceName,
+  displayStatus,
   lastActiveAt,
   onClose,
 }: {
   page: SessionPage;
   workspaceId?: string;
   workspaceName?: string;
+  displayStatus?: SessionStatus;
   lastActiveAt?: number;
   onClose: () => void;
 }) {
@@ -65,7 +67,7 @@ export function SessionInformation({
         <div>
           <dt>状态</dt>
           <dd>
-            <Status status={session.status} />
+            <Status status={displayStatus ?? session.status} />
           </dd>
         </div>
         {lastActive && (

@@ -88,9 +88,9 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
   appendExecutions(
     target.data.home,
     ids.archived,
-    executionEvent(local.id, { source: ids.archived }),
+    executionEvent(local.id, { source: ids.archived, target: randomUUID() }),
   );
-  appendExecutions(target.data.home, pageId, executionEvent(target.id, { source: pageId }));
+  appendExecutions(target.data.home, pageId, executionEvent(target.id, { source: pageId, target: randomUUID() }));
   appendFileSync(executionLog(target.data.home, pageId), '{"type":"event_msg"');
   for (let index = 0; index < 121; index++) {
     const updatedAt = index < recentTitles.length ? now - index : now - Math.ceil(index / 12) * day;
@@ -146,7 +146,7 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
     release = resolve;
   });
   const isSearch = (url: URL) =>
-    url.pathname === `/api/workspaces/${target.id}/sessions` &&
+    /^\/api\/main-node\/[^/]+\/sessions$/.test(url.pathname) &&
     url.searchParams.get('q') === keyword.toLowerCase();
   await page.route(isSearch, async (route) => {
     await pending;
@@ -161,7 +161,7 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
     expect(requested.get('project')).toBe(project);
     expect(requested.get('subagents')).toBe('false');
     expect(requested.get('archived')).toBe('all');
-    expect(requested.get('offset')).toBe('0');
+    expect(requested.get('limit')).toBe('60');
     await expect(list.getByText('正在读取主会话…')).toBeVisible();
     await expect(count).toHaveText('—');
   } finally {
@@ -237,8 +237,17 @@ test('Main Node keeps the last read for its filters and resumes a new search on 
   signedIn: _signedIn,
   local,
 }) => {
-  const countApi = (url: URL) => /^\/api\/main-node\/[^/]+\/execution-counts$/.test(url.pathname);
-  await page.route(countApi, (route) => route.fulfill({ json: { state: 'source-upgrade' } }));
+  const listApi = (url: URL) => /^\/api\/main-node\/[^/]+\/sessions$/.test(url.pathname);
+  await page.route(listApi, async (route) => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({ response, json: {
+      ...data,
+      sessions: data.sessions.map((session: object) => ({
+        ...session, executionCount: undefined, executionActivity: undefined, executionState: 'source-upgrade',
+      })),
+    } });
+  });
   const list = await openMainNodeList(page, local.id);
   const search = list.getByRole('textbox', { name: '搜索主会话' });
   const count = list.locator('.count');
@@ -246,7 +255,7 @@ test('Main Node keeps the last read for its filters and resumes a new search on 
   const executions = active.locator('.main-node-execution-count');
   await expect(active).toHaveAccessibleDescription(/更新主节点 Client 后可读取执行记录条数/);
   await expect(executions).toHaveText('—');
-  await page.unroute(countApi);
+  await page.unroute(listApi);
   await search.fill(localTitle);
   await expect(count).toHaveText('1 条');
   await expect(active).toHaveAccessibleDescription(/0 条执行记录/);
@@ -268,7 +277,7 @@ test('Main Node keeps the last read for its filters and resumes a new search on 
   await expect(count).toHaveText('1 条');
 
   const isSearch = (url: URL) =>
-    url.pathname === '/api/workspaces/local/sessions' &&
+    listApi(url) &&
     url.searchParams.get('q') === '不存在的历史';
   await page.route(isSearch, (route) => route.fulfill({ status: 503, json: { error: 'fixture' } }));
   await search.fill('不存在的历史');
@@ -280,4 +289,98 @@ test('Main Node keeps the last read for its filters and resumes a new search on 
   await search.press('Escape');
   await expect(search).toHaveValue('');
   await expect(list.getByRole('link', { name: localTitle })).toBeVisible();
+});
+
+test('Main Node rolls up every execution page before filtering and sorting parents', async ({
+  page, signedIn: _signedIn, local, monitor,
+}) => {
+  const first = await monitor.addWorkspace('第一执行节点', '第一项执行');
+  const later = await monitor.addWorkspace('第二执行节点', '第二项执行');
+  const now = Date.now();
+  const minute = 60_000;
+  const completedTime = now - 2 * minute;
+  const progressTime = now - minute;
+  const otherTitle = '更晚完成的父轮次';
+  const complete = (workspace: typeof local, id: string, at: number) => {
+    workspace.data.hist.prepare('UPDATE thread_turns SET status=?, completed_at=? WHERE thread_id=?')
+      .run('completed', Math.floor(at / 1000), id);
+  };
+  const touch = (workspace: typeof local, id: string, at: number) => {
+    workspace.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(at, id);
+  };
+  complete(local, ids.modern, now - 20 * minute);
+  touch(local, ids.modern, now - 20 * minute);
+  touch(local, ids.archived, now - 40 * minute);
+  local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(otherTitle, ids.legacy);
+  local.data.state.prepare('UPDATE threads SET cwd=? WHERE id=?')
+    .run(path.join(local.data.root, 'other-project'), ids.outside);
+  for (const [workspace, id, at] of [
+    [local, ids.legacy, now - 4 * minute], [later, ids.legacy, completedTime],
+  ] as const) {
+    const stamp = Math.floor(at / 1000);
+    workspace.data.hist.prepare('INSERT INTO thread_turns VALUES (?, ?, 1, ?, ?, ?)')
+      .run(id, 'finished-turn', 'completed', stamp, stamp);
+    touch(workspace, id, at);
+  }
+  touch(first, ids.modern, now - 6 * minute);
+  touch(later, ids.modern, now - 3 * minute);
+  const addParent = local.data.state.prepare(`
+    INSERT INTO threads
+      (id, title, cwd, rollout_path, created_at, updated_at, updated_at_ms, archived, tokens_used, source, history_mode)
+    VALUES (?, ?, ?, '', ?, ?, ?, 0, 0, 'vscode', 'legacy')
+  `);
+  const historyTime = now - 10 * minute;
+  for (let index = 0; index < 100; index++) {
+    addParent.run(randomUUID(), `父会话历史 ${index}`, path.join(local.data.root, 'project'),
+      Math.floor(historyTime / 1000), Math.floor(historyTime / 1000), historyTime);
+  }
+  appendExecutions(
+    local.data.home,
+    ids.modern,
+    executionEvent(first.id, { at: now - 30_000 }),
+    ...Array.from({ length: 9 }, (_, index) => executionEvent(`missing-${index}`, { at: now - (index + 1) * minute })),
+    executionEvent(later.id, { at: now - 10 * minute }),
+    executionEvent(later.id, { target: ids.legacy, at: now - 11 * minute }),
+  );
+
+  const list = await openMainNodeList(page, local.id);
+  const parent = list.getByRole('link', { name: localTitle, exact: true });
+  const firstRow = list.getByRole('link').first();
+  const metadata = (container: typeof list) => container.locator('.detail-heading-meta');
+  const timestamp = (time: number) => new Date(time).toISOString();
+  await expect(firstRow).toHaveAccessibleName(localTitle);
+  await expect(parent).toHaveAccessibleDescription(/进行中.*12 条执行记录|12 条执行记录.*进行中/);
+  await expect(parent.locator('time')).toHaveAttribute('datetime', timestamp(completedTime));
+  await list.getByRole('button', { name: '进行中', exact: true }).click();
+  await expect(list.locator('.count')).toHaveText('1 条');
+  await parent.click();
+  const detail = page.getByRole('region', { name: '会话详情', exact: true });
+  await expect(metadata(detail).getByText('进行中', { exact: true })).toBeVisible();
+  await expect(metadata(detail).locator('time')).toHaveAttribute('datetime', timestamp(completedTime));
+  await expect(metadata(detail).getByRole('timer')).toHaveCount(0);
+  const records = page.getByRole('complementary', { name: '执行记录', exact: true });
+  await expect(records.getByRole('button', { name: '下一页', exact: true })).toBeEnabled();
+
+  await detail.getByRole('button', { name: '更多会话操作' }).click();
+  await detail.getByRole('button', { name: '打开任务全览' }).click();
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  const pane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
+  await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
+  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(completedTime));
+
+  complete(first, ids.modern, progressTime);
+  touch(first, ids.modern, progressTime);
+  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
+  complete(later, ids.modern, now - 3 * minute);
+  await expect(metadata(pane).getByText('已完成', { exact: true })).toBeVisible();
+  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await overview.getByRole('button', { name: '退出全览' }).click();
+  await expect(metadata(detail).getByText('已完成', { exact: true })).toBeVisible();
+  await expect(metadata(detail).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await expect(parent).toHaveCount(0);
+  await list.getByRole('button', { name: '全部', exact: true }).click();
+  await expect(firstRow).toHaveAccessibleName(localTitle);
+  await expect(list.getByRole('link', { name: otherTitle, exact: true })).toBeVisible();
+  await expect(parent.locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
 });

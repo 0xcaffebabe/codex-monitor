@@ -75,7 +75,7 @@ for (const viewport of [
     await expect(source).toHaveAccessibleDescription(/12 条执行记录/);
     await desk.screenshot(info, 'main-node-mobile');
     const listRequest = (url: URL) =>
-      url.pathname === `/api/workspaces/${local.id}/sessions` && url.searchParams.has('q');
+      /^\/api\/main-node\/[^/]+\/sessions$/.test(url.pathname) && url.searchParams.has('q');
     if (viewport.width === 390) {
       const sessionLink = (await source.getAttribute('href'))!;
       await page.route(listRequest, (route) => route.fulfill({ json: { sessions: [], total: 0 } }));

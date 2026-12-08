@@ -4,39 +4,43 @@ import type { Session } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { mergeWorkspaceSessions, type WorkspaceSession } from './session-list-model';
 
-type SessionListPage = { sessions: Session[]; total: number };
-type WorkspaceResult = (SessionListPage & { limit: number }) | 'failed';
+type SessionListPage<T extends Session> = { sessions: T[]; total: number };
+type WorkspaceResult<T extends Session> = (SessionListPage<T> & { limit: number }) | 'failed';
 type WorkspaceRequest = { limit: number; controller: AbortController; promise: Promise<void> };
-type ListState = {
+type OrderedSessionReader<T extends Session> = (
+  query: string, limit: number, signal: AbortSignal,
+) => Promise<SessionListPage<T>>;
+type ListState<T extends Session> = {
   query: string;
+  readOrderedSessions?: OrderedSessionReader<T>;
   pageSize: number;
   limit: number;
-  results: ReadonlyMap<string, WorkspaceResult>;
+  results: ReadonlyMap<string, WorkspaceResult<T>>;
 };
 
-async function fetchWorkspaceSessions(
+async function fetchWorkspaceSessions<T extends Session>(
   id: string,
   query: string,
   limit: number,
   signal: AbortSignal,
-): Promise<SessionListPage> {
+): Promise<SessionListPage<T>> {
   const page = (offset: number, size: number) => {
     const params = new URLSearchParams(query);
     params.set('offset', String(offset));
     params.set('limit', String(size));
-    return api<SessionListPage>(`/api/workspaces/${encodeURIComponent(id)}/sessions?${params}`, {
+    return api<SessionListPage<T>>(`/api/workspaces/${encodeURIComponent(id)}/sessions?${params}`, {
       signal,
     });
   };
   const first = await page(0, Math.min(100, limit));
-  const rest: Promise<SessionListPage>[] = [];
+  const rest: Promise<SessionListPage<T>>[] = [];
   for (let offset = 100; offset < Math.min(limit, first.total); offset += 100)
     rest.push(page(offset, Math.min(100, limit - offset)));
   const pages = [first, ...(await Promise.all(rest))];
   return { sessions: pages.flatMap((page) => page.sessions), total: first.total };
 }
 
-export function useSessionList({
+export function useSessionList<T extends Session = Session>({
   query,
   project,
   tab,
@@ -47,6 +51,7 @@ export function useSessionList({
   sort = 'running',
   pageSize = 60,
   enabled = true,
+  readOrderedSessions,
 }: {
   query: string;
   project: string;
@@ -58,8 +63,10 @@ export function useSessionList({
   sort?: 'recent' | 'running';
   pageSize?: number;
   enabled?: boolean;
+  /** A single workspace can supply the full prefix in its authoritative order. */
+  readOrderedSessions?: OrderedSessionReader<T>;
 }) {
-  const [state, setState] = useState<ListState>();
+  const [state, setState] = useState<ListState<T>>();
   const workspaceRef = useRef(workspaces);
   workspaceRef.current = workspaces;
   const workspaceKey = JSON.stringify(workspaces.map(({ id, online }) => [id, online]).sort());
@@ -85,9 +92,9 @@ export function useSessionList({
     setState(undefined);
     if (!enabled) return;
     const requests = new Map<string, WorkspaceRequest>();
-    const results = new Map<string, WorkspaceResult>();
+    const results = new Map<string, WorkspaceResult<T>>();
     let limit = pageSize;
-    const publish = () => setState({ query: search, pageSize, limit, results: new Map(results) });
+    const publish = () => setState({ query: search, readOrderedSessions, pageSize, limit, results: new Map(results) });
 
     const load = (id: string) => {
       const previous = requests.get(id);
@@ -96,12 +103,15 @@ export function useSessionList({
       const controller = new AbortController();
       const requestedLimit = limit;
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]);
-      const commit = (result: WorkspaceResult) => {
+      const commit = (result: WorkspaceResult<T>) => {
         if (controller.signal.aborted) return;
         results.set(id, result);
         publish();
       };
-      const promise = fetchWorkspaceSessions(id, search, requestedLimit, signal)
+      const read = readOrderedSessions
+        ? readOrderedSessions(search, requestedLimit, signal)
+        : fetchWorkspaceSessions<T>(id, search, requestedLimit, signal);
+      const promise = read
         .then(
           (page) => commit({ ...page, limit: requestedLimit }),
           () => commit('failed'),
@@ -140,16 +150,17 @@ export function useSessionList({
       refresh.current = () => Promise.resolve();
       for (const request of requests.values()) request.controller.abort();
     };
-  }, [search, pageSize, enabled]);
+  }, [search, pageSize, enabled, readOrderedSessions]);
 
   useEffect(() => {
     if (enabled) void loadList(false, true);
-  }, [search, pageSize, enabled, workspaceKey, loadList]);
+  }, [search, pageSize, enabled, workspaceKey, loadList, readOrderedSessions]);
 
   return useMemo(() => {
-    const current = state?.query === search && state.pageSize === pageSize ? state : undefined;
+    const current = state?.query === search && state.pageSize === pageSize &&
+      state.readOrderedSessions === readOrderedSessions ? state : undefined;
     const limit = current?.limit ?? pageSize;
-    const available: WorkspaceSession[] = [];
+    const available: WorkspaceSession<T>[] = [];
     const online = workspaces.filter((workspace) => workspace.online);
     const listWarningLabels = workspaces
       .filter((workspace) => !workspace.online)
@@ -174,7 +185,7 @@ export function useSessionList({
       }
     }
     // Each workspace's first N rows contain every candidate for the global first N rows.
-    const sessions = mergeWorkspaceSessions(available, sort).slice(0, limit);
+    const sessions = (readOrderedSessions ? available : mergeWorkspaceSessions(available, sort)).slice(0, limit);
     return {
       sessions,
       total,
@@ -190,5 +201,5 @@ export function useSessionList({
           (sessions.length < limit && waitingForMore)),
       loadList,
     };
-  }, [state, search, pageSize, workspaces, enabled, sort, loadList]);
+  }, [state, search, pageSize, workspaces, enabled, sort, loadList, readOrderedSessions]);
 }

@@ -1,7 +1,12 @@
 import { Plus } from 'lucide-react';
 import { useEffect, useId, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import type { AttentionSession } from '../../attention-types';
-import type { MainNodeSettings, MainNodeTarget } from '../../control-types';
+import {
+  mainNodeSessionPresentation,
+  type MainNodeExecutionActivity,
+  type MainNodeSettings,
+  type MainNodeTarget,
+} from '../../control-types';
 import { cx } from '../../shared/format';
 import { Brand } from '../../shared/ui/Brand';
 import { Popover } from '../../shared/ui/Popover';
@@ -27,12 +32,11 @@ import {
   useMainNode,
   isMainNodeSession,
   useMainNodeProject,
-  useMainNodeRunningSessions,
   useMainNodeSelection,
 } from './useMainNode';
 import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import type { ExecutionSelection } from './useMainNodeExecutions';
-import { useMainNodeSessionList } from './useMainNodeSessionList';
+import { useMainNodeRunningSessions, useMainNodeSessionList } from './useMainNodeSessionList';
 
 function follow(event: MouseEvent<HTMLAnchorElement>, url: string, onFollow?: () => void) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -240,15 +244,15 @@ function MainNodeWorkspace({
   const taskWatches = useTaskWatches(admin);
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
-  const list = useMainNodeSessionList(target.projectPath, workspace, creating && admin);
-  const counts = useMainNodeExecutionCounts(target.revision, online, [
-    ...(selected ? [selected] : []),
-    ...list.rows.map(({ session }) => session.id),
-  ]);
+  const list = useMainNodeSessionList(target, workspace, creating && admin);
   const detail = useSessionDetail(selected, target.workspaceId, { poll: true, enabled: online });
   const page = detail.page && isMainNodeSession(detail.page.session, target.projectPath)
     ? detail.page
     : undefined;
+  const listed = list.sessions.find(({ id }) => id === selected);
+  const counts = useMainNodeExecutionCounts(target.revision, online, selected && !listed ? [selected] : []);
+  const activities = new Map(list.sessions.map(({ id, executionActivity }) => [id, executionActivity]));
+  if (selected && !listed) activities.set(selected, counts.activities[selected]);
   const [selectedExecution, setSelectedExecution] = useState<{ mainId: string; execution: ExecutionSelection }>();
   const execution = selectedExecution && selectedExecution.mainId === selected ? selectedExecution.execution : undefined;
   const recordsInSheet = useMediaQuery('(max-width: 1100px)');
@@ -265,7 +269,7 @@ function MainNodeWorkspace({
     if (selectedExecution && selectedExecution.mainId !== selected) setSelectedExecution(undefined);
   }, [recordsFor, recordsInSheet, selected, selectedExecution]);
   const composeUrl = `/api/main-node/${target.revision}/sessions`;
-  const firstMain = list.rows.find(({ session }) => isMainNodeSession(session, target.projectPath))?.session;
+  const firstMain = list.sessions.find((session) => isMainNodeSession(session, target.projectPath));
   const executionWorkspace = workspaces.find(({ id }) => id === execution?.workspaceId);
 
   function showOverview(main?: Session, execution?: OverviewExecution) {
@@ -308,7 +312,6 @@ function MainNodeWorkspace({
         <MainNodeSessionList
           searchRef={searchRef}
           list={list}
-          executions={counts}
           online={online}
           selected={selected}
           link={link}
@@ -338,7 +341,11 @@ function MainNodeWorkspace({
             page={page}
             taskWatches={taskWatches}
             activeSessions={list.activeSessions}
-            executionCount={{ count: counts.counts[selected], state: counts.state }}
+            executionCount={listed ? {
+              count: listed.executionCount,
+              state: !online ? 'source-offline' : list.cached ? 'source-unavailable' : listed.executionState,
+            } : { count: counts.counts[selected], state: counts.state }}
+            executionActivity={activities.get(selected)}
             canSend={canSend}
             composeUrl={composeUrl}
             notify={notify}
@@ -368,6 +375,7 @@ function MainNodeWorkspace({
           workspace={workspace}
           workspaces={workspaces}
           main={selected ? page?.session : entry?.main ?? firstMain}
+          activities={activities}
           execution={entry?.execution}
           canSend={canSend}
           taskWatches={taskWatches}
@@ -438,6 +446,7 @@ function MainNodeDetail({
   taskWatches,
   activeSessions,
   executionCount,
+  executionActivity,
   canSend,
   composeUrl,
   notify,
@@ -456,6 +465,7 @@ function MainNodeDetail({
   taskWatches: ReturnType<typeof useTaskWatches>;
   activeSessions: AttentionSession[];
   executionCount: ExecutionCountProps;
+  executionActivity?: MainNodeExecutionActivity;
   canSend: boolean;
   composeUrl: string;
   notify: (message: string) => void;
@@ -476,6 +486,7 @@ function MainNodeDetail({
       <Detail
         user={user}
         page={page}
+        displayActivity={page && mainNodeSessionPresentation(page.session, executionActivity)}
         workspaceId={target.workspaceId}
         workspaceName={workspace?.name ?? target.workspaceId}
         connected={online}

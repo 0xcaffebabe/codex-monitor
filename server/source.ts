@@ -70,6 +70,9 @@ export class CodexSource {
   get(id: string) {
     return this.index.get(id);
   }
+  getMany(ids: readonly string[]) {
+    return this.index.getMany(ids);
+  }
   private async mainNodeExecutionSession(id: string, project: string) {
     const session = await this.get(id);
     if (!session || session.cwd !== project || session.subagent) return;
@@ -79,17 +82,19 @@ export class CodexSource {
     const session = await this.mainNodeExecutionSession(id, project);
     if (session) return this.executionReader.read(session, offset);
   }
-  async mainNodeExecutionCounts(ids: string[], project: string, signal: AbortSignal) {
+  async mainNodeExecutionBatch(ids: string[], project: string, signal: AbortSignal, includeTargets = false) {
     const counts: Record<string, MainNodeExecutionCount> = {};
-    for (const id of new Set(ids)) {
+    const targets: Record<string, [string, string][]> = {};
+    for (const session of await this.getMany(ids)) {
       signal.throwIfAborted();
-      const session = await this.mainNodeExecutionSession(id, project);
-      if (!session) continue;
-      const count = await this.executionReader.count(session, signal).catch(() => null);
+      if (session.cwd !== project || session.subagent) continue;
+      const summary = await this.executionReader.summary(session, signal, includeTargets).catch(() => null);
       signal.throwIfAborted();
-      if (count) counts[id] = count;
+      if (!summary) continue;
+      counts[session.id] = summary.count;
+      if (includeTargets && summary.targets) targets[session.id] = summary.targets;
     }
-    return counts;
+    return { counts, targets: includeTargets ? targets : undefined };
   }
   usageSessions() {
     return this.index.usageSessions();
