@@ -15,10 +15,10 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
 } from 'react';
-import type { User } from '../../types';
+import type { Session, User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
-import { closeOverview, openWorkspaceSession } from '../../workspace-scope';
 import type { AttentionSession, AttentionWorkspace } from '../../attention-types';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
@@ -29,21 +29,35 @@ import { WorkspaceActions, WorkspaceActionDialogs, type WorkspaceAction } from '
 import { overviewTasks, runningTasks, taskKey, type OverviewTask, type RunningTask } from './running-overview-model';
 import { useRunningOverview } from './useRunningOverview';
 
-export function RunningOverviewDialog({
-  user,
-  groups,
-  workspaceId,
-  onRefresh,
-  taskWatches,
-  onManageWorkspaces,
-}: {
+type OverviewPaneOptions = {
+  acceptsSession?: (session: Session) => boolean;
+  canSend?: boolean;
+  draftKey?: string;
+  messageUrl?: string;
+};
+
+type RunningOverviewProps = {
   user: User;
   groups: AttentionWorkspace[];
   workspaceId: string;
+  onClose: () => void;
+  onOpenSession: (workspaceId: string, sessionId: string) => void;
   onRefresh: () => void;
   taskWatches: ReturnType<typeof useTaskWatches>;
   onManageWorkspaces?: () => void;
-}) {
+  scope?: {
+    id: string;
+    tasks: OverviewTask[];
+    initialTask?: string;
+    expandInitialTask?: boolean;
+    actions: ReactNode;
+    footer?: ReactNode;
+    emptyMessage: string;
+    paneOptions: (task: RunningTask) => OverviewPaneOptions;
+  };
+};
+
+export function RunningOverviewDialog(props: RunningOverviewProps & { overlay?: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -59,30 +73,11 @@ export function RunningOverviewDialog({
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        closeOverview();
+        props.onClose();
       }}
     >
-      <RunningOverview
-        key={user.id}
-        user={user}
-        active={overviewTasks(groups)}
-        runningCount={runningTasks(groups).length}
-        groups={groups}
-        workspaceId={workspaceId}
-        unavailable={groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name)}
-        onRefresh={onRefresh}
-        taskWatches={taskWatches}
-        onManageWorkspaces={onManageWorkspaces}
-        onClose={closeOverview}
-        onOpenSession={(targetWorkspaceId, sessionId) => {
-          const params = new URLSearchParams(location.search);
-          if (workspaceId === targetWorkspaceId && params.get('session') === sessionId) {
-            closeOverview();
-          } else {
-            openWorkspaceSession(targetWorkspaceId, sessionId);
-          }
-        }}
-      />
+      <RunningOverview key={JSON.stringify([props.user.id, props.scope?.id])} {...props} />
+      {props.overlay}
     </dialog>
   );
 }
@@ -107,29 +102,20 @@ type PaneReorder = {
 
 function RunningOverview({
   user,
-  active,
-  runningCount,
   groups,
   workspaceId,
-  unavailable,
   onClose,
   onOpenSession,
   onRefresh,
   taskWatches,
   onManageWorkspaces,
-}: {
-  user: User;
-  active: OverviewTask[];
-  runningCount: number;
-  groups: AttentionWorkspace[];
-  workspaceId: string;
-  unavailable: string[];
-  onClose: () => void;
-  onOpenSession: (workspaceId: string, sessionId: string) => void;
-  onRefresh: () => void;
-  taskWatches: ReturnType<typeof useTaskWatches>;
-  onManageWorkspaces?: () => void;
-}) {
+  scope,
+}: RunningOverviewProps) {
+  const active = scope?.tasks ?? overviewTasks(groups);
+  const runningCount = scope
+    ? active.filter(({ session, approval, questions }) => session.status === 'running' && !approval && !questions?.length).length
+    : runningTasks(groups).length;
+  const unavailable = groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name);
   const {
     tasks,
     current,
@@ -139,10 +125,12 @@ function RunningOverview({
     moveTask: reorderTask,
     layout,
     changeLayout,
-  } = useRunningOverview(user.id, active);
+  } = useRunningOverview(user.id, active, scope?.id);
   const [page, setPage] = useState(0);
-  const [expanded, setExpanded] = useState<string>();
-  const [selected, setSelected] = useState<string>();
+  const [expanded, setExpanded] = useState(
+    layout === 'grid' && scope?.expandInitialTask ? scope.initialTask : undefined,
+  );
+  const [selected, setSelected] = useState(scope?.initialTask);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [overlay, setOverlay] = useState<WorkspaceAction>();
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -314,13 +302,13 @@ function RunningOverview({
             {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
             <span>{focusMode ? '分屏' : '主会话'}</span>
           </button>
-          <WorkspaceActions
+          {scope ? scope.actions : <WorkspaceActions
             admin={user.role === 'admin'}
             hasWorkspaces={groups.length > 0}
             inOverview
             onManageWorkspaces={onManageWorkspaces}
             onOpen={setOverlay}
-          />
+          />}
           <button autoFocus type="button" className="secondary" aria-label="退出全览" onClick={onClose}>
             <X size={16} aria-hidden="true" />
             <span>退出全览</span>
@@ -349,7 +337,7 @@ function RunningOverview({
                     <span className="running-overview-location">
                       {[observation?.workspace.name || task.workspace.name, task.session.project].filter(Boolean).join(' · ')}
                     </span>
-                    {!observation?.fresh ? <span>未同步</span> : liveTask?.approval || liveTask?.questions?.length ? (
+                    {!(scope ? task.workspace.online : observation?.fresh) ? <span>未同步</span> : liveTask?.approval || liveTask?.questions?.length ? (
                       <span className="running-overview-attention">
                         {liveTask.approval && liveTask.questions?.length ? '待审批 · 待答复' : liveTask.approval ? '待审批' : '待答复'}
                       </span>
@@ -411,7 +399,7 @@ function RunningOverview({
                   approval={!!liveTask?.approval}
                   questions={liveTask?.questions}
                   workspaceName={observation?.workspace.name || task.workspace.name}
-                  online={!!observation?.workspace.online}
+                  online={observation?.workspace.online ?? (scope ? task.workspace.online : false)}
                   dismissible={!!observation?.fresh && !current.has(key)}
                   hidden={!shown.has(key)}
                   focusMode={focusMode}
@@ -459,6 +447,7 @@ function RunningOverview({
                   onRefresh={onRefresh}
                   onExpand={() => setExpanded(expanded === key ? undefined : key)}
                   onOpen={() => onOpenSession(task.workspace.id, session.id)}
+                  options={scope?.paneOptions(task)}
                   onDismiss={() => {
                     dismissTask(key);
                     if (expanded === key) setExpanded(undefined);
@@ -468,7 +457,7 @@ function RunningOverview({
             })}
           </div>
         ) : (
-          <div className="running-overview-empty">已同步的工作空间中暂无运行中的会话。</div>
+          <div className="running-overview-empty">{scope?.emptyMessage ?? '已同步的工作空间中暂无运行中的会话。'}</div>
         )}
         {!focusMode && pageCount > 1 && !expandedTask && (
           <footer className="running-overview-pager">
@@ -496,6 +485,7 @@ function RunningOverview({
           </footer>
         )}
       </div>
+      {scope?.footer}
       <div className="running-overview-sort-status" role="status">
         {sortStatus}
       </div>
@@ -504,7 +494,7 @@ function RunningOverview({
           {notice}
         </div>
       )}
-      <WorkspaceActionDialogs
+      {!scope && <WorkspaceActionDialogs
         action={overlay}
         user={user}
         groups={groups}
@@ -514,7 +504,7 @@ function RunningOverview({
         onOpenSession={onOpenSession}
         onCreated={showCreatedSession}
         onContinue={(workspace, session) => showTask({ workspace, session })}
-      />
+      />}
     </div>
   );
 }
@@ -539,6 +529,7 @@ function OverviewPane({
   onExpand,
   onOpen,
   onDismiss,
+  options,
 }: {
   user: User;
   task: RunningTask;
@@ -559,19 +550,19 @@ function OverviewPane({
   onExpand: () => void;
   onOpen: () => void;
   onDismiss: () => void;
+  options?: OverviewPaneOptions;
 }) {
   const { id: sessionId } = session;
   const pane = useRef<HTMLElement>(null);
-  const { page, outlineData, outlineError, detailError, detailBusy, detailSyncing, loadDetail, loadOutlineEntry } =
+  const { page: current, outlineData, outlineError, detailError, detailBusy, detailSyncing, loadDetail, loadOutlineEntry } =
     useSessionDetail(sessionId, workspace.id, { poll: true, enabled: online && !hidden });
+  const outOfScope = !!current && options?.acceptsSession?.(current.session) === false;
+  const page = outOfScope ? undefined : current;
   const title =
     page?.session.title || session.title || (page || session.status ? '未命名会话' : '新会话');
   const updatedAt = Math.max(session.updatedAt, page?.session.updatedAt ?? 0);
   const lastActiveAt =
     page?.events.reduce((latest, event) => Math.max(latest, event.timestamp), updatedAt) ?? updatedAt;
-  const watched = taskWatches.watches.some(
-    (item) => item.workspaceId === workspace.id && item.sessionId === sessionId,
-  );
   const refresh = () => {
     if (online && !hidden) void loadDetail(sessionId);
   };
@@ -591,14 +582,17 @@ function OverviewPane({
         workspaceId={workspace.id}
         workspaceName={workspaceName}
         activeSessions={activeSessions}
-        outlineData={outlineData}
+        outlineData={outOfScope ? undefined : outlineData}
         outlineError={outlineError}
         onOutlineEntry={loadOutlineEntry}
         loading={online && detailBusy}
         syncing={detailSyncing}
         connected={online}
         reconnect={online ? page?.reconnect : undefined}
-        error={detailError}
+        error={outOfScope ? '此会话不属于当前项目。' : detailError}
+        canSend={options ? !!page && options.canSend !== false : undefined}
+        draftKey={options?.draftKey}
+        messageUrl={options?.messageUrl}
         onRetry={refresh}
         onOlder={() => loadDetail(sessionId, true, page?.before ?? undefined)}
         onMessageSent={() => {
@@ -606,10 +600,7 @@ function OverviewPane({
           onRefresh();
         }}
         notify={notify}
-        taskWatch={taskWatches.available && (!page?.session.archived || watched) ? {
-          watched,
-          toggle: () => taskWatches.toggle(workspace.id, sessionId, !watched),
-        } : undefined}
+        taskWatch={taskWatches.forSession(workspace.id, sessionId, page?.session.archived)}
         overview={{
           title,
           lastActiveAt,
@@ -618,7 +609,7 @@ function OverviewPane({
           approval,
           anchor: pane,
           resize: focusMode ? undefined : { expanded, toggle: onExpand },
-          onOpen,
+          onOpen: outOfScope ? undefined : onOpen,
           onDismiss: dismissible && (session.status || (page && page.session.status !== 'running'))
             ? onDismiss
             : undefined,

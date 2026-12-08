@@ -1,0 +1,177 @@
+import { execFileSync } from 'node:child_process';
+import { writeFile } from 'node:fs/promises';
+import path from 'node:path';
+import type { Locator } from '@playwright/test';
+import { appendExecutions, executionEvent } from '../execution-fixture.js';
+import { ids } from '../fixture.js';
+import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
+import { expect, test } from './monitor.js';
+
+const more = { name: '更多会话操作', exact: true };
+const outlineButton = { name: '展开对话目录', exact: true };
+
+async function checkHeader(
+  detail: Locator,
+  width: number,
+  title: string,
+  back: string,
+  location: string,
+) {
+  const row = detail.locator('.detail-heading-row');
+  const heading = row.getByRole('heading', { name: title, exact: true });
+  await expect(heading).toHaveAttribute('title', title);
+  await expect(heading).toBeInViewport({ ratio: 1 });
+  expect(await heading.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+  const titleBox = (await heading.boundingBox())!;
+  for (const name of [back, outlineButton.name, more.name]) {
+    const button = row.getByRole('button', { name, exact: true });
+    await expect(button).toBeInViewport({ ratio: 1 });
+    const box = (await button.boundingBox())!;
+    expect(box.width).toBeGreaterThanOrEqual(44);
+    expect(box.height).toBeGreaterThanOrEqual(44);
+    expect(box.y).toBeLessThan(titleBox.y + titleBox.height);
+    expect(box.y + box.height).toBeGreaterThan(titleBox.y);
+  }
+  await expect(row.getByText('进行中', { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(row.getByText(location, { exact: true })).toBeInViewport({ ratio: 1 });
+  await expect(row.getByRole('timer')).toBeInViewport({ ratio: 1 });
+  const dimensions = await row.evaluate((element) => {
+    const meta = element.querySelector('.detail-heading-meta')!;
+    return [
+      element.scrollWidth - element.clientWidth,
+      meta.scrollWidth - meta.clientWidth,
+      document.documentElement.scrollWidth,
+    ];
+  });
+  expect(dimensions).toEqual([0, 0, width]);
+}
+
+async function jumpToFirstPrompt(detail: Locator, outline: Locator, prompt: string) {
+  await detail.getByRole('button', outlineButton).tap();
+  await expect(outline.getByText(prompt, { exact: true })).toBeVisible();
+  await outline.getByRole('button', { name: '定位第 1 次提问' }).tap();
+  await expect(outline).toBeHidden();
+  await expect(detail.getByText(prompt, { exact: true })).toBeVisible();
+  await expect(detail.getByRole('button', outlineButton)).toBeFocused();
+}
+
+for (const width of [320, 390]) {
+  test(`Main Node mobile session headers operate on the active session at ${width}px`, async ({
+    page,
+    signedIn: _signedIn,
+    local,
+    monitor,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 320 ? 720 : 844 });
+    const mainTitle = '主会话的长标题：跟踪任务台与会话详情的响应式布局，保持顶栏控制可触达';
+    const targetTitle = '执行会话的长标题：检查跨空间会话的目录、项目工具和团队关注是否正确';
+    const targetName = '远程执行工作空间';
+    const target = await monitor.addWorkspace(targetName, targetTitle);
+    const targetProject = path.join(target.data.root, 'project');
+    const targetQuestion = '请检查远端项目中的测试文件。';
+    const targetChange = 'This isolated change belongs in the execution workspace.';
+    execFileSync('git', ['init', '-q'], { cwd: targetProject });
+    await writeFile(path.join(targetProject, 'target.txt'), targetChange + '\n');
+    target.data.hist
+      .prepare('UPDATE thread_items SET item_json=? WHERE thread_id=? AND item_id=?')
+      .run(
+        JSON.stringify({
+          type: 'userMessage',
+          id: 'user-1',
+          content: [{ type: 'text', text: targetQuestion }],
+        }),
+        ids.modern,
+        'user-1',
+      );
+    local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(mainTitle, ids.modern);
+    appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
+
+    const list = await openMainNodeList(page, local.id);
+    await list.getByRole('link', { name: mainTitle, exact: true }).tap();
+    const mainUrl = page.url();
+    const main = page.getByRole('region', { name: '会话详情', exact: true });
+    const mainOutline = page.getByRole('complementary', { name: '对话目录' });
+    await checkHeader(main, width, mainTitle, '返回会话列表', 'project');
+    await captureMainNodeList(page, info, `main-node-main-header-${width}px`);
+    await jumpToFirstPrompt(main, mainOutline, '请开发一个实时会话监控应用。');
+    const mainDraft = main.getByRole('textbox', { name: '发送给 Codex 的消息' });
+    await mainDraft.fill('主会话的手机草稿');
+    const sessionInfo = page.getByRole('dialog', { name: '会话信息', exact: true });
+    await main.getByRole('button', more).tap();
+    await main.getByRole('button', { name: '会话信息', exact: true }).tap();
+    await expect(sessionInfo.getByText('本机工作空间', { exact: true })).toBeVisible();
+    await expect(sessionInfo.getByText(mainTitle, { exact: true })).toBeVisible();
+    await sessionInfo.getByRole('button', { name: '关闭会话信息' }).tap();
+
+    const children = main.getByRole('button', { name: '子会话', exact: true });
+    await children.tap();
+    const records = page.getByRole('dialog', { name: '执行记录', exact: true });
+    const targetEntry = records.getByRole('button', { name: targetTitle, exact: true });
+    await targetEntry.tap();
+    const execution = page.getByRole('dialog', { name: '执行会话详情', exact: true });
+    await checkHeader(execution, width, targetTitle, '关闭执行会话详情', `${targetName} · project`);
+    await captureMainNodeList(page, info, `main-node-execution-header-${width}px`);
+    await jumpToFirstPrompt(
+      execution,
+      execution.getByRole('complementary', { name: '对话目录' }),
+      targetQuestion,
+    );
+
+    await execution.getByRole('button', more).tap();
+    await execution.getByRole('button', { name: '会话信息', exact: true }).tap();
+    await expect(sessionInfo.getByText(targetName, { exact: true })).toBeVisible();
+    await expect(sessionInfo.getByText(targetProject, { exact: true })).toBeVisible();
+    await sessionInfo.getByRole('button', { name: '关闭会话信息' }).tap();
+    await execution.getByRole('button', more).tap();
+    await execution.getByRole('button', { name: '查看工作区变更', exact: true }).tap();
+    const diff = page.getByRole('dialog', { name: '工作区变更', exact: true });
+    await expect(
+      diff.getByRole('table', { name: '逐行代码差异' }).getByText(targetChange),
+    ).toBeVisible();
+    await diff.getByRole('button', { name: '关闭代码变更' }).tap();
+
+    await execution.getByRole('button', more).tap();
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === 'PUT' &&
+        new URL(response.url()).pathname === '/api/notifications/watches',
+    );
+    const watch = execution.getByRole('button', { name: '关注通知（团队）', exact: true });
+    await watch.tap();
+    const result = await saved;
+    expect(result.ok()).toBe(true);
+    expect(result.request().postDataJSON()).toEqual({
+      workspaceId: target.id,
+      sessionId: ids.modern,
+      watched: true,
+    });
+    await expect(watch).toHaveAttribute('aria-pressed', 'true');
+    await execution.getByRole('button', { name: '关闭更多会话操作' }).tap();
+
+    await execution.getByRole('button', more).tap();
+    await execution.getByRole('button', { name: '打开任务全览', exact: true }).tap();
+    const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    await expect(overview.getByRole('heading', { name: targetTitle, exact: true })).toBeVisible();
+    const switcher = overview.getByRole('navigation', { name: '全览会话' });
+    await switcher.getByRole('button', { name: new RegExp(mainTitle) }).tap();
+    await expect(overview.getByRole('heading', { name: mainTitle, exact: true })).toBeVisible();
+    const exit = overview.getByRole('button', { name: '退出全览' });
+    await expect(exit).toBeInViewport({ ratio: 1 });
+    await exit.tap();
+    await expect(execution.getByRole('heading', { name: targetTitle, exact: true })).toBeVisible();
+    await execution.getByRole('button', { name: '关闭执行会话详情' }).tap();
+    await expect(targetEntry).toBeFocused();
+    await records.getByRole('button', { name: '关闭执行记录' }).tap();
+    await expect(children).toBeFocused();
+    await expect(mainDraft).toHaveValue('主会话的手机草稿');
+    await expect(page).toHaveURL(mainUrl);
+    await expect(page.getByRole('navigation', { name: '任务导航' })).toBeInViewport({ ratio: 1 });
+    await main.getByRole('button', more).tap();
+    await expect(
+      main.getByRole('button', { name: '关注通知（团队）', exact: true }),
+    ).toHaveAttribute('aria-pressed', 'false');
+    await main.getByRole('button', { name: '关闭更多会话操作' }).tap();
+    await main.getByRole('button', { name: '返回会话列表' }).tap();
+    await expect(list.getByRole('link', { name: mainTitle, exact: true })).toBeVisible();
+  });
+}

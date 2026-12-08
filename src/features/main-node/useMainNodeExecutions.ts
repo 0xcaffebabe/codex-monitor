@@ -8,6 +8,13 @@ import {
 } from '../../control-types';
 
 type RecordWithHistory = MainNodeExecution & { lastKnown?: MainNodeExecutionTarget };
+export type ExecutionSelection = {
+  workspaceId: string;
+  sessionId: string;
+  workspaceName: string;
+  offset: number;
+};
+
 type Snapshot = {
   offset: number;
   state: MainNodeExecutions['state'] | 'server-upgrade' | 'error';
@@ -17,8 +24,13 @@ type Snapshot = {
   error?: string;
 };
 
-export function useMainNodeExecutions(revision: string, sessionId: string, online: boolean) {
-  const [offset, setOffset] = useState(0);
+export function useMainNodeExecutions(
+  revision: string,
+  sessionId: string,
+  online: boolean,
+  initialOffset = 0,
+) {
+  const [offset, setOffset] = useState(initialOffset);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   useEffect(() => {
     if (!online) return;

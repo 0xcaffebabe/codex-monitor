@@ -94,13 +94,14 @@ test('architecture catches global-object HTTP and storage access without confusi
 
 test('architecture keeps workspace and Main Node routes out of shared session navigation', () => {
   const errors = inspect({
-    'src/main.tsx': 'import "./features/workspace/TaskDock.js"; import "./features/workspace/SessionPanes.js";',
+    'src/main.tsx': 'import "./features/workspace/TaskDock.js"; import "./features/workspace/SessionPanes.js"; import "./features/workspace/RunningOverview.js";',
     'src/features/workspace/TaskDock.tsx': 'import "../../workspace-scope.js";',
     'src/features/workspace/SessionPanes.tsx': 'import "../main-node/useMainNode.js";',
+    'src/features/workspace/RunningOverview.tsx': 'import "../../workspace-scope.js";',
     'src/features/main-node/useMainNode.ts': 'export const link = "/main-node";',
     'src/workspace-scope.ts': 'export const link = "/";',
   });
-  assert.equal(errors.length, 2);
+  assert.equal(errors.length, 3);
   assert.ok(errors.every((error) => error.endsWith('shared session navigation must receive routes from its caller')));
 });
 

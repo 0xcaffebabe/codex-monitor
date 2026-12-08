@@ -66,7 +66,10 @@ export function Detail(
     canSend?: boolean;
     messageUrl?: string;
     draftKey?: string;
+    backLabel?: string;
+    showWorkspaceInHeader?: boolean;
     headerActions?: ReactNode;
+    onOpenOverview?: () => void;
     activeSessions?: AttentionSession[];
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
     overview?: {
@@ -79,7 +82,7 @@ export function Detail(
       resize?: { expanded: boolean; toggle: () => void };
       leading?: ReactNode;
       attention?: ReactNode;
-      onOpen: () => void;
+      onOpen?: () => void;
       onDismiss?: () => void;
     };
   },
@@ -142,9 +145,12 @@ export function Detail(
         key={session?.id ?? 'empty'}
         page={page}
         onBack={onBack}
+        backLabel={props.backLabel}
         mobile={mobile}
         actions={props.headerActions}
         workspaceName={props.workspaceName}
+        showWorkspace={props.showWorkspaceInHeader}
+        onOpenOverview={props.onOpenOverview}
         workspaceId={workspaceId}
         overview={overview && {
           ...overview,

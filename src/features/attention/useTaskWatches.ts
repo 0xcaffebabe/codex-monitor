@@ -44,5 +44,11 @@ export function useTaskWatches(enabled: boolean) {
     });
     setWatches(result.watches);
   }, []);
-  return { available: available && enabled, watches, toggle };
+  function forSession(workspaceId: string, sessionId: string, archived?: boolean) {
+    if (!enabled || !available) return;
+    const watched = watches.some((item) => item.workspaceId === workspaceId && item.sessionId === sessionId);
+    if (archived && !watched) return;
+    return { watched, toggle: () => toggle(workspaceId, sessionId, !watched) };
+  }
+  return { watches, forSession };
 }

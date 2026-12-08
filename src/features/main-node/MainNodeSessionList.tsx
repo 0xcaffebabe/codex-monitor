@@ -1,4 +1,4 @@
-import { ChevronDown, LoaderCircle, Radio, Search, TriangleAlert } from 'lucide-react';
+import { ChevronDown, LayoutGrid, LoaderCircle, Radio, Search, TriangleAlert } from 'lucide-react';
 import { Fragment, useEffect, type MouseEvent, type RefObject } from 'react';
 import { relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
@@ -21,6 +21,7 @@ export function MainNodeSessionList({
   selected,
   link,
   onFollow,
+  onOpenOverview,
 }: {
   searchRef: RefObject<HTMLInputElement | null>;
   list: ReturnType<typeof useMainNodeSessionList>;
@@ -29,6 +30,7 @@ export function MainNodeSessionList({
   selected?: string;
   link: (id: string) => string;
   onFollow: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
+  onOpenOverview: () => void;
 }) {
   const {
     rows,
@@ -85,6 +87,10 @@ export function MainNodeSessionList({
           <span className="count" aria-live="polite" aria-atomic="true">
             {totalLabel}
           </span>
+          <button type="button" className="running-overview-trigger" title="任务全览" aria-haspopup="dialog" onClick={onOpenOverview}>
+            <LayoutGrid size={15} aria-hidden="true" />
+            全览
+          </button>
         </div>
         <SessionSearch
           inputRef={searchRef}

@@ -53,6 +53,24 @@ export function navigateMainNode(url: string, replace = false) {
   window.dispatchEvent(new Event(navigationEvent));
 }
 
+export function openMainNodeOverview() {
+  const params = new URLSearchParams(location.search);
+  if (params.get('overview') === '1') return;
+  params.set('overview', '1');
+  history.pushState({ openedFromMainNode: true }, '', mainNodePath + '?' + params);
+  window.dispatchEvent(new Event(navigationEvent));
+}
+
+export function closeMainNodeOverview() {
+  if (history.state?.openedFromMainNode === true) {
+    history.back();
+    return;
+  }
+  const params = new URLSearchParams(location.search);
+  params.delete('overview');
+  navigateMainNode(mainNodePath + (params.size ? '?' + params : ''), true);
+}
+
 export function openOverview() {
   if (isOverviewRoute()) return;
   history.pushState({ openedFromWorkspace: true }, '', overviewPath + location.search);

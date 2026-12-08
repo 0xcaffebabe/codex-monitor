@@ -11,7 +11,7 @@ type ReferenceAction = 'reference' | 'takeover';
 
 type SessionPickerProps = {
   onClose: () => void;
-  portalContainer?: HTMLElement;
+  portalContainer?: HTMLElement | null;
 } & (
   | {
       mode: 'reference';
@@ -24,22 +24,35 @@ type SessionPickerProps = {
       workspaces: ManagedWorkspace[];
       onSelect: (session: WorkspaceSession) => void;
     }
+  | {
+      mode: 'project';
+      workspaces: ManagedWorkspace[];
+      project: string;
+      onSelect: (session: WorkspaceSession) => void;
+    }
 );
 
 export function SessionPickerDialog(props: SessionPickerProps) {
   const { onClose, portalContainer = document.body } = props;
-  const history = props.mode === 'history';
-  const model = useSessionPicker(!history, history ? props.workspaces : undefined);
-  const title = history ? '继续历史会话' : '引用会话';
-  const Icon = history ? History : MessageSquareQuote;
+  const referenceMode = props.mode === 'reference';
+  const projectMode = props.mode === 'project';
+  const model = useSessionPicker(
+    props.mode !== 'history',
+    referenceMode ? undefined : props.workspaces,
+    projectMode ? props.project : undefined,
+  );
+  const title = projectMode ? '选择主会话' : referenceMode ? '引用会话' : '继续历史会话';
+  const resultsLabel = projectMode ? '主会话' : referenceMode ? '可引用的会话' : '可继续的会话';
+  const actionLabel = projectMode ? '查看主会话' : referenceMode ? '引用会话' : '继续会话';
+  const Icon = projectMode ? Folder : referenceMode ? MessageSquareQuote : History;
   const dialog = useRef<HTMLDivElement>(null);
   const search = useRef<HTMLInputElement>(null);
   const mounted = useRef(false);
   const titleId = useId();
   const [pending, setPending] = useState<{ key: string; action: ReferenceAction }>();
   const [error, setError] = useState('');
-  const progress = history ? '' : props.progress;
-  const disabled = !history && props.disabled;
+  const progress = referenceMode ? props.progress : '';
+  const disabled = referenceMode && props.disabled;
   const busy = !!pending || !!progress;
   useEffect(() => {
     mounted.current = true;
@@ -60,7 +73,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
     if (failure) setError(failure);
     else onClose();
   }
-  return createPortal(
+  const content = (
     <div
       className="modal-backdrop"
       onClick={(event) => {
@@ -101,7 +114,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
             <X size={18} />
           </button>
         </header>
-        {!history && (
+        {referenceMode && (
           <p className="control-hint">选择会话，将完整记录作为 Markdown 附件添加到当前消息。</p>
         )}
         <div className="session-reference-filters">
@@ -109,7 +122,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
             <Search size={16} />
             <input
               ref={search}
-              aria-label={history ? '搜索历史会话' : '搜索要引用的会话'}
+              aria-label={projectMode ? '搜索主会话' : referenceMode ? '搜索要引用的会话' : '搜索历史会话'}
               placeholder="搜索标题、项目、首条消息或会话 ID…"
               maxLength={200}
               value={model.query}
@@ -117,8 +130,8 @@ export function SessionPickerDialog(props: SessionPickerProps) {
               onChange={(event) => model.setQuery(event.target.value)}
             />
           </div>
-          <select
-            aria-label={history ? '历史会话工作空间' : '引用会话工作空间'}
+          {!projectMode && <select
+            aria-label={referenceMode ? '引用会话工作空间' : '历史会话工作空间'}
             value={model.workspaceId}
             disabled={busy}
             onChange={(event) => model.setWorkspaceId(event.target.value)}
@@ -130,7 +143,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
                 {!workspace.online ? '（离线）' : ''}
               </option>
             ))}
-          </select>
+          </select>}
         </div>
         {(error || model.error) && (
           <p className="control-error" role="alert">
@@ -155,10 +168,10 @@ export function SessionPickerDialog(props: SessionPickerProps) {
                   <LoaderCircle className="spin" size={16} />
                   正在读取会话…
                 </>
-              ) : history ? '没有找到可继续的会话' : '没有找到可引用的会话'}
+              ) : `没有找到${resultsLabel}`}
             </p>
           ) : (
-            <ul aria-label={history ? '可继续的会话' : '可引用的会话'}>
+            <ul aria-label={resultsLabel}>
               {model.sessions.map((session) => {
                 const key = workspaceSessionKey(session);
                 const pendingAction = pending?.key === key ? pending.action : undefined;
@@ -168,10 +181,10 @@ export function SessionPickerDialog(props: SessionPickerProps) {
                     <button
                       type="button"
                       className="session-reference-row"
-                      aria-label={`${history ? '继续会话' : '引用会话'} ${session.title}（${session.workspaceName}）`}
+                      aria-label={`${actionLabel} ${session.title}（${session.workspaceName}）`}
                       disabled={rowDisabled}
                       onClick={() => {
-                        if (props.mode === 'history') props.onSelect(session);
+                        if (props.mode !== 'reference') props.onSelect(session);
                         else void reference(session, 'reference');
                       }}
                     >
@@ -198,7 +211,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
                     </button>
                     <div className="session-reference-state">
                       <div className="session-reference-actions">
-                        {!history && (
+                        {referenceMode && (
                           <button
                             type="button"
                             className="secondary session-reference-takeover"
@@ -224,7 +237,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
         </div>
         <footer>
           <span className="muted" role="status">
-            {progress || `${model.total} 个会话${history ? '' : ' · 包含已归档会话'}`}
+            {progress || `${model.total} 个会话${props.mode === 'history' ? '' : ' · 包含已归档会话'}`}
           </span>
           {model.sessions.length < model.total && (
             <button
@@ -238,7 +251,7 @@ export function SessionPickerDialog(props: SessionPickerProps) {
           )}
         </footer>
       </div>
-    </div>,
-    portalContainer,
+    </div>
   );
+  return portalContainer ? createPortal(content, portalContainer) : content;
 }

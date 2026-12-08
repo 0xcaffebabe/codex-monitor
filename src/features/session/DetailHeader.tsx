@@ -7,6 +7,7 @@ import {
   FileDiff,
   GitBranch,
   Info,
+  LayoutGrid,
   Maximize2,
   Minimize2,
   Monitor,
@@ -26,6 +27,7 @@ import type { DetailProps } from './useTimeline';
 export function DetailHeader({
   page,
   onBack,
+  backLabel = '返回会话列表',
   session,
   onComputerUse,
   onTerminal,
@@ -36,14 +38,17 @@ export function DetailHeader({
   mobile,
   mobileOutline,
   workspaceName,
+  showWorkspace,
   workspaceId,
   overview,
   actions,
+  onOpenOverview,
   offline,
   desktopOwned,
   creationTitle,
 }: Pick<DetailProps, 'page' | 'onBack'> & {
   session?: Session;
+  backLabel?: string;
   onComputerUse?: () => void;
   onTerminal?: () => void;
   onProcessCleanup?: () => void;
@@ -53,15 +58,17 @@ export function DetailHeader({
   mobile: boolean;
   mobileOutline?: (closeMenu?: () => void) => ReactNode;
   workspaceName?: string;
+  showWorkspace?: boolean;
   workspaceId?: string;
   actions?: ReactNode;
+  onOpenOverview?: () => void;
   overview?: {
     title: string;
     lastActiveAt: number;
     leading?: ReactNode;
     attention?: ReactNode;
     composer?: ReactNode;
-    onOpen: () => void;
+    onOpen?: () => void;
     onDismiss?: () => void;
     resize?: { expanded: boolean; toggle: () => void };
   };
@@ -70,7 +77,7 @@ export function DetailHeader({
   creationTitle?: string;
 }) {
   const [showInfo, setShowInfo] = useState(false);
-  const location = mobile && !overview
+  const location = mobile && !overview && !showWorkspace
     ? session?.project || workspaceName
     : [workspaceName, session?.project].filter(Boolean).join(' · ');
   const desktopOwnerLabel = 'Codex 桌面端持有';
@@ -82,8 +89,8 @@ export function DetailHeader({
     <header className="detail-header">
       <div className="detail-heading-row">
         {overview?.leading}
-        {onBack && <button className="icon-button back-button" title="返回会话列表" onClick={onBack}>
-          <ArrowLeft size={19} />
+        {onBack && <button type="button" className="icon-button back-button" title={backLabel} onClick={onBack}>
+          <ArrowLeft size={19} aria-hidden="true" />
         </button>}
         <div className="detail-heading">
           <div className="detail-title-row">
@@ -143,10 +150,16 @@ export function DetailHeader({
                       <Info size={16} />
                       会话信息
                     </button>
-                    {overview && (
+                    {overview?.onOpen && (
                       <button onClick={run(overview.onOpen)}>
                         <ArrowUpRight size={16} />
                         打开会话详情
+                      </button>
+                    )}
+                    {onOpenOverview && (
+                      <button aria-haspopup="dialog" onClick={run(onOpenOverview)}>
+                        <LayoutGrid size={16} aria-hidden="true" />
+                        打开任务全览
                       </button>
                     )}
                     {overview && mobileOutline?.(close)}

@@ -11,6 +11,7 @@ const inside = (file: string, directory: string) => file.startsWith(`${directory
 // This shared product vocabulary is also used by Lark. It must remain platform independent.
 const sharedProductModule = 'src/shared/git-commit-shortcuts.ts';
 const sessionNavigationViews = new Set([
+  'src/features/workspace/RunningOverview.tsx',
   'src/features/workspace/SessionPanes.tsx',
   'src/features/workspace/TaskDock.tsx',
 ]);

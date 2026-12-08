@@ -5,6 +5,9 @@
 .main-node-list-heading {
   margin: 0 16px 10px;
 }
+.main-node-list-heading .running-overview-trigger {
+  margin-inline-start: auto;
+}
 .main-node-sessions .search-box {
   margin: 0 16px 4px;
   max-width: 500px;
@@ -126,6 +129,9 @@
   }
 }
 @media (max-width: 760px) {
+  .main-node-list-heading .running-overview-trigger {
+    min-height: 44px;
+  }
   .main-node-list-filters {
     height: 44px;
   }

@@ -511,6 +511,18 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await page.keyboard.press('Escape');
   await expect(information).toBeHidden();
   await expect(execution).toBeVisible();
+  await execution.getByRole('button', { name: '更多会话操作' }).click();
+  await execution.getByRole('button', { name: '打开任务全览' }).click();
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  const pane = overview.getByRole('region', { name: `执行节点 · ${executionTitle}` });
+  await expect(pane.getByRole('heading', { name: executionTitle })).toBeVisible();
+  await expect(pane.getByRole('button', { name: /^(发送消息|追加消息)$/ })).toHaveCount(0);
+  await pane.getByRole('button', { name: '更多会话操作' }).click();
+  await expect(pane.getByRole('button', { name: '会话信息' })).toBeVisible();
+  await expect(pane.getByRole('button', { name: '关注通知（团队）' })).toHaveCount(0);
+  await expect(pane.getByRole('group', { name: '项目工具' })).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await overview.getByRole('button', { name: '退出全览' }).click();
   await execution.getByRole('button', { name: '关闭执行会话详情' }).click();
 
   local.control.projects = async () => [];

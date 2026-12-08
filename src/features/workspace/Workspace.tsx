@@ -85,7 +85,6 @@ export function Workspace(
   const mobile = useMediaQuery('(max-width: 760px)');
   const activeObservation = props.attention.groups.find(({ workspace, fresh }) => fresh && workspace.id === props.workspaceId)?.snapshot;
   const activeSessions = activeObservation && [...activeObservation.running, ...activeObservation.waiting];
-  const watched = props.taskWatches.watches.some((item) => item.workspaceId === props.workspaceId && item.sessionId === selected);
   const layout = useDesktopLayout(creating ? 'new' : selected, model.searchRef);
   const toastMessage = toast && (
     <div className="toast" role="status">
@@ -280,10 +279,7 @@ export function Workspace(
                   } : undefined}
                   workspaceName={props.workspaceName}
                   activeSessions={activeSessions}
-                  taskWatch={selected && props.taskWatches.available && (!page?.session.archived || watched) ? {
-                    watched,
-                    toggle: () => props.taskWatches.toggle(props.workspaceId, selected, !watched),
-                  } : undefined}
+                  taskWatch={selected ? props.taskWatches.forSession(props.workspaceId, selected, page?.session.archived) : undefined}
                 />
               )}
             </SessionPanes>

@@ -11,7 +11,7 @@ import { useAttention } from '../attention/useAttention';
 import { useTaskWatches } from '../attention/useTaskWatches';
 import { CompletionNotifications } from '../notifications/CompletionNotifications';
 import { RunningOverviewDialog } from '../workspace/RunningOverview';
-import { isOverviewRoute, subscribeNavigation } from '../../workspace-scope';
+import { closeOverview, isOverviewRoute, openWorkspaceSession, subscribeNavigation } from '../../workspace-scope';
 
 export function WorkspaceHost(props: WorkspaceProps) {
   const model = useWorkspaces(props.user.id);
@@ -110,6 +110,13 @@ export function WorkspaceHost(props: WorkspaceProps) {
           workspaceId={model.activeId}
           onRefresh={attention.refresh}
           taskWatches={taskWatches}
+          onClose={closeOverview}
+          onOpenSession={(workspaceId, sessionId) => {
+            const params = new URLSearchParams(location.search);
+            if (model.activeId === workspaceId && params.get('session') === sessionId)
+              closeOverview();
+            else openWorkspaceSession(workspaceId, sessionId);
+          }}
           onManageWorkspaces={props.user.role === 'admin' ? () => model.setManaging(true) : undefined}
         />
       )}

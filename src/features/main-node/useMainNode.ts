@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError } from '../../api';
 import type { MainNodeSettings, MainNodeTarget, Project } from '../../control-types';
+import type { Session } from '../../types';
 import {
   mainNodePath,
   navigateMainNode,
@@ -55,6 +56,10 @@ export function useMainNode() {
 const readSearch = () => location.search;
 const sessionIdPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 
+export function isMainNodeSession(session: Session, projectPath: string) {
+  return session.cwd === projectPath && !session.parentId;
+}
+
 export function useMainNodeSelection(target?: MainNodeTarget | null) {
   const search = useSyncExternalStore(subscribeNavigation, readSearch);
   const params = new URLSearchParams(search);
@@ -73,7 +78,7 @@ export function useMainNodeSelection(target?: MainNodeTarget | null) {
     else next.set('view', 'new');
     return mainNodePath + '?' + next;
   }
-  return { search, selected, creating, invalid, link };
+  return { search, selected, creating, invalid, overview: !!target && params.get('overview') === '1', link };
 }
 
 export function useMainNodeRunningSessions(
