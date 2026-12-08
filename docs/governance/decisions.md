@@ -195,3 +195,9 @@ MCP 验证凭据后接收限定大小的 Base64 请求，中心 Server 只负责
 `/main-node` 通过工作空间和实际项目路径复用会话列表。同一会话 ID 在不同工作空间中分别定位。配置或项目变化时，任务台清除原选中会话。提交入口检查配置版本、当前项目和已有会话的目录，通过网关复用 Client 控制 API。此前已受理的请求沿原节点的队列和回执处理。
 
 任务台断线时保留当前页已加载的记录和浏览器草稿。每行状态取自会话数据。跨节点轮次归属需要 MCP 关联契约，见任务池 A53。
+
+## ADR-028 Monitor 承载会话的 MCP 工具调用审批
+
+发起调用的 Codex 通过原 App Server 连接发出 `mcpServer/elicitation/request`。Client 识别标记为 `mcp_tool_call`、无需输入字段且关联到轮次的表单，交由原网页审批列表。网页按发起方工作空间和会话授权，答复只作用于原请求。主动确认可允许本次或拒绝，轮次取消或超时按取消处理。
+
+审批显示服务、工具和参数。Monitor 附件上传的审批只投影文件信息与大小，原字节由 Codex 保留并在获准后发送。机器测试覆盖大附件、拒绝、取消、非审批表单、跨工作空间与实时角色校验。[Codex App Server 审批协议](https://learn.chatgpt.com/docs/app-server#mcp-server-elicitation-requests)

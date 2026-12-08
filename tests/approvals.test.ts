@@ -22,6 +22,85 @@ const params = (threadId = ids.modern) => ({
   reason: '需要权限才能完成任务',
 });
 
+const mcpMethod = 'mcpServer/elicitation/request';
+
+function mcpParams(toolName: string, toolParams: object) {
+  return {
+    threadId: ids.modern,
+    turnId: 'turn',
+    serverName: 'codex_monitor',
+    environmentId: null,
+    mode: 'form',
+    message: `Allow the codex_monitor MCP server to run tool "${toolName}"?`,
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: {
+      codex_approval_kind: 'mcp_tool_call',
+      tool_name: toolName,
+      tool_params: toolParams,
+      tool_params_display: Object.entries(toolParams).map(([name, value]) => ({
+        name,
+        value,
+        display_name: name,
+      })),
+    },
+  };
+}
+
+test('MCP upload approval shows the destination and file size and waits for one-time approval', async (t) => {
+  const approvals = new NativeApprovals();
+  t.after(() => approvals.close());
+  const file = { workspaceId: 'target', name: 'reference.png', type: 'image/png' };
+  const raw = mcpParams('codex_monitor_upload_attachment', {
+    ...file,
+    contentBase64: Buffer.alloc(78_000).toString('base64'),
+  });
+  let replies = 0;
+  const result = approvals.request(mcpMethod, raw, new AbortController().signal).then((reply) => {
+    replies++;
+    return reply;
+  });
+  await Promise.resolve();
+  assert.equal(replies, 0);
+  const [pending] = approvals.list(ids.modern);
+  assert.equal(pending.kind, 'mcp-tool-call');
+  assert.equal(pending.itemId, undefined);
+  assert.deepEqual(pending.details, [
+    { label: 'MCP 服务', value: 'codex_monitor' },
+    { label: '工具', value: 'codex_monitor_upload_attachment' },
+    { label: '附件大小', value: '78000 字节' },
+    { label: '工具参数', value: JSON.stringify(file, null, 2) },
+  ]);
+  const receipt = approvals.answer(ids.modern, pending.id, 'accept');
+  assert.deepEqual(approvals.answer(ids.modern, pending.id, 'accept'), receipt);
+  assert.deepEqual(await result, { action: 'accept', content: {}, _meta: null });
+  assert.equal(replies, 1);
+});
+
+test('MCP approval accepts the Codex approval form and cancels it with the originating turn', async (t) => {
+  const approvals = new NativeApprovals();
+  t.after(() => approvals.close());
+  const raw = mcpParams('codex_monitor_create_session', { workspaceId: 'target', prompt: 'task' });
+  const signal = new AbortController().signal;
+  for (const unsupported of [
+    { ...raw, _meta: null },
+    { ...raw, mode: 'url' },
+    { ...raw, requestedSchema: { type: 'object', properties: { text: { type: 'string' } } } },
+    { ...raw, turnId: null },
+  ]) {
+    assert.throws(() => approvals.request(mcpMethod, unsupported, signal), /暂不支持/);
+  }
+  assert.deepEqual(approvals.list(), []);
+  const result = approvals.request(mcpMethod, raw, signal);
+  const [pending] = approvals.list(ids.modern);
+  approvals.cancelTurn(ids.modern, raw.turnId);
+  assert.deepEqual(await result, { action: 'cancel', content: null, _meta: null });
+  assert.equal(approvals.get(ids.modern, pending.id).state, 'cancelled');
+  assert.throws(
+    () => approvals.answer(ids.modern, pending.id, 'accept'),
+    (error: any) => error.status === 410,
+  );
+});
+
 test('permissions wait for a human, grant only the requested profile for this turn, and replay one decision', async () => {
   const approvals = new NativeApprovals();
   const controller = new AbortController();
@@ -355,11 +434,8 @@ test('encrypted workspace routing isolates approvals and rechecks central accoun
     services: { control: Object.assign(new FixtureDesktop(b), { approvals: approvalsB }) },
   });
   const pending = approvalsA.request(
-    'item/permissions/requestApproval',
-    {
-      ...params(),
-      permissions: { fileSystem: { write: ['/project/a'] }, network: { enabled: true } },
-    },
+    mcpMethod,
+    mcpParams('codex_monitor_create_session', { workspaceId: wb.workspace.id, prompt: 'task' }),
     new AbortController().signal,
   );
   const send = (workspace: string, suffix: string, body?: object) =>
@@ -372,6 +448,7 @@ test('encrypted workspace routing isolates approvals and rechecks central accoun
     const deadline = Date.now() + 10000;
     while ((!clientA.connected || !clientB.connected) && Date.now() < deadline) await delay(20);
     const [entry] = (await (await send(wa.workspace.id, '')).json()).requests;
+    assert.equal(entry.kind, 'mcp-tool-call');
     assert.equal((await (await send(wb.workspace.id, '')).json()).requests.length, 0);
     assert.equal((await send(wb.workspace.id, '/' + entry.id, { decision: 'accept' })).status, 404);
     service.auth.db.prepare("UPDATE users SET role='viewer' WHERE id=?").run(owner.id);
@@ -382,7 +459,7 @@ test('encrypted workspace routing isolates approvals and rechecks central accoun
       (await send(wa.workspace.id, '/' + entry.id, { decision: 'decline' })).status,
       200,
     );
-    assert.deepEqual(await pending, { permissions: {}, scope: 'turn' });
+    assert.deepEqual(await pending, { action: 'decline', content: null, _meta: null });
   } finally {
     approvalsA.close();
     approvalsB.close();

@@ -4,6 +4,12 @@
 
 带附件的调用需要更新 Server 和目标 Client。`codex_monitor_get_workspaces_status` 返回 `attachmentRequests` 能力标记。旧版 Client 继续提供它原有的会话读写和回执接口。需要新版 Client 的操作会返回 `CLIENT_UPGRADE_REQUIRED`。
 
+## Codex 的调用审批
+
+发起请求的 Codex 按当前会话策略决定是否要求确认。上传附件和创建会话会修改目标工作空间的状态。需要确认时，在发起调用的会话中审批。Monitor 承载的会话使用网页「权限审批」面板，桌面持有的会话使用 Codex 桌面界面。
+
+Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调用在审批阶段终止，Monitor Server 收不到这次写入，创建会话的 `requestId` 查不到投递回执。[Codex App Server 审批协议](https://learn.chatgpt.com/docs/app-server#mcp-server-elicitation-requests)
+
 ## 上传、创建和追加
 
 1. 在调用方机器上读取文件，编码为标准 Base64。用 `codex_monitor_upload_attachment` 发送 `workspaceId`、`name`、`contentBase64` 和调用方生成的 UUID `requestId`，可选 `type`。单文件最多 20 MiB，反向代理须接受 Base64 编码后的 JSON 请求体，例如 28 MiB。

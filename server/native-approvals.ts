@@ -39,9 +39,22 @@ const base = z.object({
   reason: optionalText,
   cwd: optionalText,
 });
+const mcpToolApprovalParams = base.pick({ threadId: true, turnId: true }).extend({
+  mode: z.literal('form'),
+  serverName: text.min(1),
+  message: text,
+  requestedSchema: z.strictObject({ type: z.literal('object'), properties: z.strictObject({}) }),
+  _meta: z.object({
+    codex_approval_kind: z.literal('mcp_tool_call'),
+    tool_name: text.min(1),
+    tool_params: z.record(z.string(), z.unknown()).nullish(),
+  }),
+});
+const maxApprovalText = 64_000;
+type ApprovalView = Omit<ApprovalRequest, 'id' | 'createdAt' | 'expiresAt' | 'state' | 'decision'>;
 type Entry = {
   view: ApprovalRequest;
-  reply: (allow: boolean) => unknown;
+  reply: (decision?: ApprovalDecision) => unknown;
   resolve: (result: unknown) => void;
   cleanup: () => void;
 };
@@ -80,6 +93,39 @@ function fileDetails(changes: unknown): ApprovalRequest['details'] {
   return details;
 }
 
+function mcpToolApproval(raw: unknown): ApprovalView {
+  const parsed = mcpToolApprovalParams.safeParse(raw);
+  if (!parsed.success) throw new ControlError('此交互请求暂不支持，请在原生客户端处理。');
+  const { threadId, turnId, serverName, message, _meta: metadata } = parsed.data;
+  const details = [
+    { label: 'MCP 服务', value: serverName },
+    { label: '工具', value: metadata.tool_name },
+  ];
+  let args = metadata.tool_params;
+  if (
+    metadata.tool_name === 'codex_monitor_upload_attachment' &&
+    typeof args?.contentBase64 === 'string'
+  ) {
+    const { contentBase64, ...file } = args;
+    args = file;
+    details.push({ label: '附件大小', value: `${Buffer.byteLength(contentBase64, 'base64')} 字节` });
+  }
+  const argumentsText = args ? JSON.stringify(args, null, 2) : '';
+  if (argumentsText.length > maxApprovalText)
+    throw new ControlError('审批内容过长，请在原生客户端确认。');
+  if (argumentsText) details.push({ label: '工具参数', value: argumentsText });
+  return {
+    threadId,
+    turnId,
+    kind: 'mcp-tool-call',
+    title: '执行 MCP 工具',
+    reason: message,
+    details,
+    scope: '仅允许本次操作',
+    canAccept: true,
+  };
+}
+
 /** Human decisions remain tied to the original CLI callback, never replayed on another runtime. */
 export class NativeApprovals implements ApprovalControl {
   private entries = new Map<string, Entry>();
@@ -87,7 +133,18 @@ export class NativeApprovals implements ApprovalControl {
 
   request(method: string, raw: unknown, signal: AbortSignal, changes?: unknown): Promise<unknown> {
     if (signal.aborted) throw new ControlError('审批请求已失效。', false, 410);
-    if (JSON.stringify(raw).length > 64000)
+    if (method === 'mcpServer/elicitation/request') {
+      return this.enqueue(
+        mcpToolApproval(raw),
+        (decision) => ({
+          action: decision ?? 'cancel',
+          content: decision === 'accept' ? {} : null,
+          _meta: null,
+        }),
+        signal,
+      );
+    }
+    if (JSON.stringify(raw).length > maxApprovalText)
       throw new ControlError('审批内容过长，请在原生客户端确认。');
     const params = base.parse(raw);
     const details: ApprovalRequest['details'] = [];
@@ -154,7 +211,7 @@ export class NativeApprovals implements ApprovalControl {
             ? 'cancel'
             : undefined;
       if (!reject) throw new ControlError('此审批需要原生客户端支持的答复。');
-      reply = (allow) => ({ decision: allow ? 'accept' : reject });
+      reply = (decision) => ({ decision: decision === 'accept' ? 'accept' : reject });
     } else if (method === 'item/fileChange/requestApproval') {
       const file = base.extend({ grantRoot: optionalText }).parse(raw);
       kind = 'file-change';
@@ -164,16 +221,34 @@ export class NativeApprovals implements ApprovalControl {
       const files = fileDetails(changes);
       details.push(...files);
       canAccept = files.some((detail) => detail.label === '文件');
-      reply = (allow) => ({ decision: allow ? 'accept' : 'decline' });
+      reply = (decision) => ({ decision: decision === 'accept' ? 'accept' : 'decline' });
     } else if (method === 'item/permissions/requestApproval') {
       const profile = base.extend({ permissions: permissionProfile }).parse(raw).permissions;
       kind = 'permissions';
       title = '申请额外权限';
       scope = '仅本轮有效';
       permissions(profile);
-      reply = (allow) => ({ permissions: allow ? profile : {}, scope: 'turn' });
+      reply = (decision) => ({ permissions: decision === 'accept' ? profile : {}, scope: 'turn' });
     } else throw new ControlError('此交互请求暂不支持，请在原生客户端处理。');
-    if (details.reduce((size, detail) => size + detail.value.length, 0) > 1024000)
+    return this.enqueue(
+      {
+        threadId: params.threadId,
+        turnId: params.turnId,
+        itemId: params.itemId,
+        kind,
+        title,
+        reason: params.reason ?? undefined,
+        details,
+        scope,
+        canAccept,
+      },
+      reply,
+      signal,
+    );
+  }
+
+  private enqueue(view: ApprovalView, reply: Entry['reply'], signal: AbortSignal): Promise<unknown> {
+    if (view.details.reduce((size, detail) => size + detail.value.length, 0) > 1024000)
       throw new ControlError('审批内容过长，请在原生客户端确认。');
     if ([...this.entries.values()].filter((entry) => entry.view.state === 'pending').length >= 64)
       throw new ControlError('待审批请求过多，请先处理已有请求。');
@@ -189,16 +264,8 @@ export class NativeApprovals implements ApprovalControl {
       timer.unref();
       const entry: Entry = {
         view: {
+          ...view,
           id,
-          threadId: params.threadId,
-          turnId: params.turnId,
-          itemId: params.itemId,
-          kind,
-          title,
-          reason: params.reason ?? undefined,
-          details,
-          scope,
-          canAccept,
           createdAt,
           expiresAt: createdAt + this.timeoutMs,
           state: 'pending',
@@ -278,6 +345,6 @@ export class NativeApprovals implements ApprovalControl {
     entry.cleanup();
     entry.view.state = state;
     entry.view.decision = decision;
-    entry.resolve(entry.reply(decision === 'accept'));
+    entry.resolve(entry.reply(decision));
   }
 }

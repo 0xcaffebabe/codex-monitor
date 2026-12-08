@@ -248,6 +248,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - Apple Silicon macOS、Node 26 上以 `TMPDIR=/private/tmp npm run check` 验证通过。架构检查覆盖 282 个模块，单元及接口测试 329 项通过、3 项跳过，桌面与移动端 Chromium 测试 62 项通过、1 项跳过。Windows、Linux、iOS 真机和实际 rt-pc 节点未验证。
 - 与 MCP 附件提交 `5b84d21` 合并后，在独立工作树重跑同一检查并通过。架构检查覆盖 286 个模块，单元及接口测试 332 项通过、3 项跳过，Chromium 测试 62 项通过、1 项跳过。
 
+## G51 发起方会话的 MCP 工具调用审批
+
+- 隔离的 Codex CLI 0.174.0 复现上传和建会话均由发起方返回 `user rejected MCP tool call`。Client 拒绝了这两项 App Server 审批请求，Monitor Server 仅收到读取和回执查询，创建回执为 `NOT_FOUND`。
+- Client 将 Codex 的工具调用审批接入发起会话的现有审批列表。隔离联调按次允许后，上传、建会话及投递回执成功。支持范围与回调绑定见 ADR-028。
+- Apple Silicon macOS 上 `TMPDIR=/private/tmp npm run check` 通过，334 项单元及接口测试和 62 项 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。Windows、Linux 及实际 rt-pc 节点待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

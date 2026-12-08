@@ -11,8 +11,8 @@ export type ApprovalRequest = {
   id: string;
   threadId: string;
   turnId: string;
-  itemId: string;
-  kind: 'command' | 'file-change' | 'permissions';
+  itemId?: string;
+  kind: 'command' | 'file-change' | 'permissions' | 'mcp-tool-call';
   title: string;
   reason?: string;
   details: { label: string; value: string }[];
