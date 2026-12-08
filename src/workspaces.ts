@@ -40,6 +40,7 @@ export type ManagedWorkspace = {
   platform: string;
   buildCommitAt?: number | null;
   workspaceProcessCleanup?: boolean;
+  approvalStatus?: boolean;
   clientUpdateSupported?: boolean;
   clientUpdate?: ClientUpdateStatus;
   resources?: WorkspaceResources | null;

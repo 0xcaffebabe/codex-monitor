@@ -7,6 +7,7 @@ export type SessionRow<T extends Session = Session> = { session: T; heading?: st
 
 export const workspaceSessionKey = (session: WorkspaceSession) =>
   `${session.workspaceId}:${session.id}`;
+const activeInList = (session: Session) => session.status === 'running' || !!session.hasPendingApproval;
 
 export function runningProjects(sessions: Session[], selectedProject = '') {
   const projects = new Map<string, { path: string; name: string; count: number }>();
@@ -32,7 +33,7 @@ export function mergeWorkspaceSessions(sessions: WorkspaceSession[], sort: 'rece
     ...new Map(sessions.map((session) => [workspaceSessionKey(session), session])).values(),
   ].sort(
     (a, b) =>
-      (sort === 'running' ? Number(b.status === 'running') - Number(a.status === 'running') : 0) ||
+      (sort === 'running' ? Number(activeInList(b)) - Number(activeInList(a)) : 0) ||
       b.updatedAt - a.updatedAt ||
       a.workspaceId.localeCompare(b.workspaceId),
   );
@@ -53,7 +54,7 @@ export function sessionRows<T extends Session>(
   const label = (session: Session) =>
     group === 'project'
       ? session.project
-      : session.status === 'running'
+      : activeInList(session)
         ? '正在进行'
         : new Date(session.updatedAt).toDateString() === today
           ? '今天'

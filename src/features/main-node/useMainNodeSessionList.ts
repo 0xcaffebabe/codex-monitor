@@ -21,6 +21,7 @@ function useScopedSessions(
     tab: filter,
     archived: filter === 'all' ? 'all' : undefined,
     subagents: false,
+    pendingApprovals: workspace?.approvalStatus,
     workspaces,
     enabled,
   });

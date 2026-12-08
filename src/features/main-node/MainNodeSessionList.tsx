@@ -170,7 +170,9 @@ export function MainNodeSessionList({
                   />
                 </span>
                 <span id={metaId} className="main-node-session-meta">
-                  <Status status={session.status} />
+                  <Status
+                    status={online && session.hasPendingApproval ? 'pending-approval' : session.status}
+                  />
                   {session.archived && <span className="main-node-archived">已归档</span>}
                   {updatedAt && (
                     <time

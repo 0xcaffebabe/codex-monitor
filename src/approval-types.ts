@@ -20,11 +20,15 @@ export type ApprovalRequest = {
   canAccept: boolean;
   createdAt: number;
   expiresAt: number;
+  revision?: number;
   state: 'pending' | 'answered' | 'expired' | 'cancelled';
   decision?: ApprovalDecision;
 };
+export type ApprovalReceipt = Pick<ApprovalRequest, 'id' | 'threadId' | 'turnId' | 'state' | 'decision'>;
 export interface ApprovalControl {
   list(threadId?: string): ApprovalRequest[];
+  pendingThreadIds(): ReadonlySet<string>;
+  settled(): ApprovalReceipt[];
   get(threadId: string, id: string): ApprovalRequest;
   answer(threadId: string, id: string, decision: ApprovalDecision): ApprovalRequest;
 }
