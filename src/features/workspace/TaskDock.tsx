@@ -1,8 +1,7 @@
 import { ChevronRight, LayoutGrid, Layers3, ListTodo, Radio, X } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import { cx, relative } from '../../shared/format';
-import { navigateWorkspace, openOverview } from '../../workspace-scope';
-import { workspaceSessionKey } from './session-list-model';
+import { workspaceSessionKey, type WorkspaceSession } from './session-list-model';
 import type { useSessionList } from './useSessionList';
 
 export function TaskDock({
@@ -14,6 +13,9 @@ export function TaskDock({
   home,
   onSessions,
   sessions,
+  onSelectSession,
+  onOpenOverview,
+  scopeLabel = '全部工作空间',
 }: {
   mobile: boolean;
   runningList: Pick<
@@ -22,10 +24,13 @@ export function TaskDock({
   >;
   workspaceId: string;
   selected?: string;
-  onHome: () => void;
-  home: boolean;
+  onHome?: () => void;
+  home?: boolean;
   onSessions: () => void;
   sessions: boolean;
+  onSelectSession: (session: WorkspaceSession) => void;
+  onOpenOverview?: () => void;
+  scopeLabel?: string;
 }) {
   const [opened, setOpened] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -64,15 +69,17 @@ export function TaskDock({
       >
         {mobile && (
           <>
-            <button
-              type="button"
-              aria-label="返回任务动态"
-              aria-current={home ? 'page' : undefined}
-              onClick={onHome}
-            >
-              <ListTodo size={18} aria-hidden="true" />
-              任务动态
-            </button>
+            {onHome && (
+              <button
+                type="button"
+                aria-label="返回任务动态"
+                aria-current={home ? 'page' : undefined}
+                onClick={onHome}
+              >
+                <ListTodo size={18} aria-hidden="true" />
+                任务动态
+              </button>
+            )}
             <button type="button" aria-current={sessions ? 'page' : undefined} onClick={onSessions}>
               <Layers3 size={18} aria-hidden="true" />
               会话
@@ -117,14 +124,14 @@ export function TaskDock({
           <div className="running-sessions-inner">
             <header>
               <h2 id="running-sessions-heading">运行中的会话</h2>
-              <span>全部工作空间</span>
-              {!mobile && (
+              <span title={scopeLabel}>{scopeLabel}</span>
+              {!mobile && onOpenOverview && (
                 <button
                   type="button"
                   className="running-overview-trigger"
                   onClick={() => {
                     close();
-                    openOverview();
+                    onOpenOverview();
                   }}
                 >
                   <LayoutGrid size={15} aria-hidden="true" />
@@ -149,12 +156,7 @@ export function TaskDock({
                     aria-current={current ? 'page' : undefined}
                     onClick={() => {
                       close();
-                      if (!current)
-                        navigateWorkspace(
-                          session.workspaceId,
-                          session.id,
-                          new URLSearchParams({ view: 'all' }),
-                        );
+                      if (!current) onSelectSession(session);
                     }}
                   >
                     <div>

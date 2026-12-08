@@ -77,9 +77,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   const activity = card.locator('.main-node-record-status time');
   const delivery = card.locator('.main-node-record-delivery time');
   const deliveryDateTime = new Date(firstDispatch + 1000).toISOString();
-  const detail = page
-    .getByRole('region', { name: '主会话详情', exact: true })
-    .getByRole('region', { name: '会话详情', exact: true });
+  const detail = page.getByRole('region', { name: '会话详情', exact: true });
   await expect(detail.getByText('已接入本机会话。', { exact: true })).toBeVisible();
   await expect(entry).toBeVisible();
   await expect(card.getByText('mac-mini / codex-monitor')).toBeVisible();
@@ -117,6 +115,8 @@ test('Main Node opens and handles executions in place on the recorded workspace 
     /3 条执行记录/,
   );
   const readerBox = (await detail.boundingBox())!;
+  const listBox = (await list.boundingBox())!;
+  expect(listBox.x + listBox.width).toBeLessThanOrEqual(readerBox.x + 1);
   expect((await records.boundingBox())!.x).toBeGreaterThanOrEqual(
     readerBox.x + readerBox.width - 1,
   );

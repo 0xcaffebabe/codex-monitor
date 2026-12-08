@@ -4,9 +4,9 @@ import { useMediaQuery } from '../../shared/useMediaQuery';
 type Preferences = { navigationCollapsed?: boolean; sessionsVisible?: boolean };
 const storageKey = 'codex-monitor.desktop-layout.v1';
 
-function readPreferences(): Preferences {
+function readPreferences(key: string): Preferences {
   try {
-    const saved = JSON.parse(localStorage.getItem(storageKey) || '{}');
+    const saved = JSON.parse(localStorage.getItem(key) || '{}');
     return {
       navigationCollapsed:
         typeof saved?.navigationCollapsed === 'boolean' ? saved.navigationCollapsed : undefined,
@@ -21,21 +21,22 @@ function readPreferences(): Preferences {
 export function useDesktopLayout(
   selected: string | undefined,
   searchRef: RefObject<HTMLInputElement | null>,
+  key = storageKey,
 ) {
   const desktop = useMediaQuery('(min-width: 761px)');
   const wide = useMediaQuery('(min-width: 1280px)');
-  const [preferences, setPreferences] = useState(readPreferences);
+  const [preferences, setPreferences] = useState(() => readPreferences(key));
   const [drawerOpen, setDrawerOpen] = useState(false);
   const navigationCollapsed = desktop && (preferences.navigationCollapsed ?? (!!selected || !wide));
   const sessionsVisible = !desktop || (wide ? (preferences.sessionsVisible ?? true) : drawerOpen);
 
   useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(preferences));
+      localStorage.setItem(key, JSON.stringify(preferences));
     } catch {
       // Layout controls still work when browser storage is unavailable.
     }
-  }, [preferences]);
+  }, [key, preferences]);
   useEffect(() => setDrawerOpen(false), [selected, wide, desktop]);
   useEffect(() => {
     let frame = 0;

@@ -38,12 +38,13 @@ export function DetailHeader({
   workspaceName,
   workspaceId,
   overview,
+  actions,
   offline,
   desktopOwned,
-  creating = false,
+  creationTitle,
 }: Pick<DetailProps, 'page' | 'onBack'> & {
   session?: Session;
-  onComputerUse: () => void;
+  onComputerUse?: () => void;
   onTerminal?: () => void;
   onProcessCleanup?: () => void;
   onGitDiff?: () => void;
@@ -53,6 +54,7 @@ export function DetailHeader({
   mobileOutline?: (closeMenu?: () => void) => ReactNode;
   workspaceName?: string;
   workspaceId?: string;
+  actions?: ReactNode;
   overview?: {
     title: string;
     lastActiveAt: number;
@@ -65,14 +67,14 @@ export function DetailHeader({
   };
   offline?: boolean;
   desktopOwned?: boolean;
-  creating?: boolean;
+  creationTitle?: string;
 }) {
   const [showInfo, setShowInfo] = useState(false);
   const location = mobile && !overview
     ? session?.project || workspaceName
     : [workspaceName, session?.project].filter(Boolean).join(' · ');
   const desktopOwnerLabel = 'Codex 桌面端持有';
-  const title = creating ? '新建会话' : overview?.title || session?.title || '读取会话…';
+  const title = creationTitle || overview?.title || session?.title || '读取会话…';
   const resize = overview?.resize;
   const compactOwner = mobile || !!overview;
 
@@ -87,7 +89,7 @@ export function DetailHeader({
           <div className="detail-title-row">
             {overview ? <h3 title={title}>{title}</h3> : <h1 title={title}>{title}</h1>}
           </div>
-          {!creating && (session || overview) && (
+          {!creationTitle && (session || overview) && (
             <div className="detail-heading-meta">
               {offline ? <span>离线</span> : session && <Status status={session.status} />}
               {location && (
@@ -113,7 +115,7 @@ export function DetailHeader({
             </div>
           )}
         </div>
-        {!creating && (
+        {!creationTitle && (
           <div className="detail-actions" aria-label="会话操作" role="group">
             {!overview && mobileOutline?.()}
             {overview?.attention}
@@ -158,7 +160,7 @@ export function DetailHeader({
                         关注通知（团队）
                       </button>
                     )}
-                    {!offline && page?.hasComputerUse && (
+                    {!offline && page?.hasComputerUse && onComputerUse && (
                       <button onClick={run(onComputerUse)}>
                         <Monitor size={16} />
                         操作回放
@@ -210,6 +212,7 @@ export function DetailHeader({
           </div>
         )}
       </div>
+      {actions && <div className="detail-header-extra">{actions}</div>}
       {showInfo && page && (
         <SessionInformation
           page={page}

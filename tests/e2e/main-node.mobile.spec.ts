@@ -87,21 +87,22 @@ for (const viewport of [
     await expect(list).toBeHidden();
     await expect(desk.heading).toBeHidden();
     await expect(page.getByRole('group', { name: 'Main Node 工作空间和项目' })).toBeHidden();
-    const detail = page.getByRole('region', { name: '主会话详情', exact: true });
+    const detail = page.getByRole('region', { name: '会话详情', exact: true });
     await expect(detail.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
     const input = detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
     await expect(input).toBeInViewport();
     await input.fill('窄屏主会话草稿');
-    const toolbar = detail.getByRole('button', { name: '执行记录', exact: true });
-    const back = detail.getByRole('link', { name: '返回主会话列表' });
+    const toolbar = detail.getByRole('button', { name: '子会话', exact: true });
+    const back = detail.getByRole('button', { name: '返回会话列表' });
     await expect(toolbar).toHaveAccessibleDescription('12 条执行记录');
     if (viewport.width === 390) await page.unroute(listRequest);
     for (const control of [toolbar, back]) {
       await expect(control).toBeInViewport({ ratio: 1 });
       expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
-    expect((await back.boundingBox())!.y).toBe((await toolbar.boundingBox())!.y);
-    const timeline = page.locator('.main-node-reader-content > .detail-panel .timeline-scroll');
+    const timer = (await detail.getByRole('timer').boundingBox())!;
+    expect((await toolbar.boundingBox())!.y).toBeGreaterThanOrEqual(timer.y + timer.height);
+    const timeline = detail.locator('.timeline-scroll');
     const before = (await timeline.boundingBox())!;
     expect(before.y).toBeLessThan(130);
     expect(before.height).toBeGreaterThan(300);
@@ -110,7 +111,7 @@ for (const viewport of [
     const records = page.getByRole('dialog', { name: '执行记录', exact: true });
     await expect(records).toBeHidden();
     await toolbar.tap();
-    const expandedEntry = page.locator('.main-node-reader-toolbar > button');
+    const expandedEntry = page.locator('.main-node-children-trigger');
     await expect(expandedEntry).toHaveAttribute('aria-expanded', 'true');
     await expect(records).toHaveAccessibleDescription('12 条执行记录');
     await expect(records.getByRole('listitem')).toHaveCount(10);
