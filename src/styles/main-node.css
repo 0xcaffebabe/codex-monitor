@@ -248,6 +248,13 @@
   color: var(--muted);
   font-size: var(--font-meta);
 }
+.main-node-record .main-node-record-preview {
+  margin-block-start: 2px;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 .main-node-record-status {
   display: grid;
   gap: 4px;
