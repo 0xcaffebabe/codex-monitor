@@ -196,7 +196,7 @@ export interface User {
   role: 'admin' | 'viewer';
 }
 export type LarkStartTarget = { alias: string; workspaceId: string; projectId: string; projectName?: string };
-export type LarkStartSettings = { defaultAlias: string; targets: LarkStartTarget[] };
+export type LarkStartSettings = { targets: LarkStartTarget[] };
 
 export interface NotificationSettings {
   completionMode: 'watched' | 'all';

@@ -1,5 +1,4 @@
-import { ExternalLink, Monitor } from 'lucide-react';
-import { mainNodePath } from '../../workspace-scope';
+import { Monitor } from 'lucide-react';
 import { useMainNodeSettings, type MainNodeSettingsProps } from './useMainNodeSettings';
 
 export function MainNodeSettings(props: MainNodeSettingsProps) {
@@ -81,9 +80,6 @@ export function MainNodeSettings(props: MainNodeSettingsProps) {
               清除配置
             </button>
           )}
-          <a href={mainNodePath}>
-            <ExternalLink size={14} aria-hidden="true" /> 打开 Main Node 任务台
-          </a>
         </div>
         {error ? (
           <p className="help error" role="alert">

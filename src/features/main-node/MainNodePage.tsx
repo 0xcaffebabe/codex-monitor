@@ -27,6 +27,11 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const admin = user.role === 'admin';
+  const toast = notice && (
+    <div className="toast" role="status" onClick={() => setNotice('')}>
+      {notice}
+    </div>
+  );
   return (
     <>
       <main className="main-node">
@@ -83,19 +88,17 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
           )}
         </div>
       </main>
-      {notice && (
-        <div className="toast" role="status" onClick={() => setNotice('')}>
-          {notice}
-        </div>
-      )}
-      {settingsOpen && (
+      {settingsOpen ? (
         <Settings
           user={user}
           workspaceAvailable={false}
+          toast={toast}
           notify={setNotice}
           onMainNodeChange={applySettings}
           onClose={() => setSettingsOpen(false)}
         />
+      ) : (
+        toast
       )}
     </>
   );

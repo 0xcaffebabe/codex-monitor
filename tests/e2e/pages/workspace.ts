@@ -4,6 +4,8 @@ export class WorkspacePage {
   readonly activityHeading;
   readonly sessionListHeading;
   readonly workspaceSelector;
+  readonly topbar;
+  readonly mainNodeShortcut;
   readonly offlineNotice;
   readonly navigation;
   readonly projects;
@@ -14,6 +16,11 @@ export class WorkspacePage {
     this.activityHeading = page.getByRole('heading', { name: '任务动态', exact: true });
     this.sessionListHeading = page.getByRole('heading', { name: '全部会话', exact: true });
     this.workspaceSelector = page.getByLabel('切换工作空间');
+    this.topbar = page.locator('header.topbar');
+    this.mainNodeShortcut = this.topbar.getByRole('link', {
+      name: '打开 Main Node 任务台',
+      exact: true,
+    });
     this.offlineNotice = page.getByText(/此工作空间已离线/);
     this.navigation = page.getByRole('complementary', { name: '工作空间导航' });
     this.projects = this.navigation.getByRole('navigation', { name: '项目列表' });

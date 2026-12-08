@@ -3,6 +3,42 @@ import { appendExecutions, executionEvent } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
+test('the homepage topbar keeps Main Node and the neighboring controls reachable at 320 pixels', async ({
+  page,
+  signedIn,
+  local,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  await page.goto('/');
+  const { activityHeading, topbar, mainNodeShortcut, workspaceSelector } = signedIn.workspace;
+  const menu = topbar.getByRole('button', { name: '打开菜单', exact: true });
+  const refresh = topbar.getByRole('button', { name: '刷新数据', exact: true });
+  await expect(activityHeading).toBeVisible();
+  await expect(mainNodeShortcut).toHaveText('Main Node');
+  for (const control of [menu, workspaceSelector, mainNodeShortcut, refresh]) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+  }
+  expect((await mainNodeShortcut.boundingBox())?.height).toBeGreaterThanOrEqual(44);
+  const file = info.outputPath('main-node-topbar-mobile.png');
+  await page.screenshot({ path: file, animations: 'disabled', scale: 'css' });
+  await info.attach('main-node-topbar-mobile', { path: file, contentType: 'image/png' });
+
+  await mainNodeShortcut.tap();
+  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+  await page.getByRole('link', { name: '返回监控首页' }).tap();
+  await expect(activityHeading).toBeVisible();
+
+  await page.goto(`/?workspace=${local.id}&session=${ids.modern}`);
+  const create = topbar.getByRole('button', { name: '快速新建会话', exact: true });
+  const manage = topbar.getByRole('button', { name: '管理工作空间', exact: true });
+  for (const control of [menu, create, workspaceSelector, manage, mainNodeShortcut, refresh]) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+  }
+  await mainNodeShortcut.tap();
+  await expect(page).toHaveURL(/\/main-node$/);
+});
+
 test('Main Node supports reading and returning to the task list at 320 pixels', async ({
   page,
   signedIn: _signedIn,
@@ -18,8 +54,9 @@ test('Main Node supports reading and returning to the task list at 320 pixels', 
   await settings.getByLabel('Main Node 工作空间').selectOption(local.id);
   await settings.getByLabel('Main Node 项目').selectOption(projectId);
   await settings.getByRole('button', { name: '保存 Main Node' }).tap();
-  await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
+  await expect(page.getByRole('status').filter({ hasText: '已保存 Main Node 配置' })).toBeVisible();
   await page.getByTitle('关闭设置').tap();
+  await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
   await page.reload();
   await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
   const file = info.outputPath('main-node-mobile.png');

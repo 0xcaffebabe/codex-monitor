@@ -12,6 +12,7 @@ import { AuthStore } from '../server/auth.js';
 import { configFromEnv } from '../server/config.js';
 import { installAccountApi } from '../server/http/account-api.js';
 import { installMainNodeRoutes } from '../server/http/main-node-routes.js';
+import { MainNodeStore } from '../server/main-node.js';
 import type { WorkspaceGateway } from '../server/workspaces/gateway.js';
 import type { MainNodeSettings } from '../src/control-types.js';
 import { projectId } from './control-fixture.js';
@@ -77,7 +78,7 @@ test('Main Node settings and submissions enforce administrator, current target a
   };
   const app = express();
   installAccountApi(app, auth, config);
-  installMainNodeRoutes(app, auth, gateway);
+  installMainNodeRoutes(app, auth, gateway, new MainNodeStore(auth.db, gateway.list));
   const server = createServer(app);
   server.listen(0, config.host);
   await once(server, 'listening');

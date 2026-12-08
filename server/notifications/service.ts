@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { CompletionNotification, LarkNowRead, LarkNowResult, LarkStartTarget } from '../../src/types.js';
+import type { CompletionNotification, LarkNowRead, LarkNowResult } from '../../src/types.js';
+import type { MainNodeSettings, MainNodeTarget } from '../../src/control-types.js';
 import { LarkDeliveryError, larkCardImageKeys, larkCardMarkdown, larkReplyForm, type LarkTransport } from './lark.js';
 import {
   NotificationStore,
@@ -43,7 +44,7 @@ import {
   type NotificationAttachmentRef,
   type NotificationAttachmentResult,
 } from './attachments.js';
-import { LarkHelp } from './lark-help.js';
+import { LarkHelp, type LarkHelpStartTarget } from './lark-help.js';
 import { LarkNow } from './lark-now.js';
 import { LarkReadTracker } from './lark-read-tracker.js';
 import type { HelpSnapshot } from './help-snapshot.js';
@@ -59,7 +60,9 @@ function cardReplyNotice(result: LarkReplyReceipt, error?: string) {
   return `发送到 Codex 会话失败。\n${reason}`;
 }
 type ReportedCompletion = Extract<NotificationEvent, { kind: 'session.completed' }>;
-type StartTarget = { workspaceId: string; project: LarkStartProject; label: string; prompt: string };
+type StartProject = { workspaceId: string; project: LarkStartProject; label: string; mainNode?: MainNodeTarget };
+type StartTarget = StartProject & { prompt: string };
+type StartReceipt = { text: string; workspaceId?: string; sessionId?: string };
 type LarkSender = Awaited<ReturnType<LarkApp['sender']>>;
 type PreparedLarkDelivery = {
   markdown: string;
@@ -183,6 +186,8 @@ export class NotificationService {
   }
   submitReply?: (input: LarkReplySubmission, signal: AbortSignal) => Promise<LarkReplyResult>;
   startSession?: (input: LarkStartSubmission, signal: AbortSignal) => Promise<LarkStartResult>;
+  readMainNode?: () => MainNodeSettings;
+  checkMainNodeProject?: (target: MainNodeTarget, userId: string, signal: AbortSignal) => Promise<boolean | undefined>;
   workspaceName?: (id: string) => string | undefined;
   workspacesNamed?: (name: string) => readonly { id: string }[];
   helpWorkspaces?: () => { id: string; name: string; online: boolean; readable: boolean }[];
@@ -233,8 +238,11 @@ export class NotificationService {
       const response = await this.help.handle(config, callback, {
         workspaces: this.helpWorkspaces,
         read: this.readHelpSnapshot,
-        start: (target, workspace, prompt) =>
-          this.startFromHelp(config, callback, target, workspace.name, prompt, signal),
+        mainNodeError: () => {
+          const target = this.mainNodeStartTarget();
+          return 'text' in target ? target.text : undefined;
+        },
+        start: (target, prompt) => this.startFromHelp(config, callback, target, prompt, signal),
         send: (target, prompt) => this.submitCardReply(config, callback.eventId, target, prompt, signal, callback.messageId),
       }, signal).catch((): LarkActionResponse => ({ toast: { type: 'error', content: '菜单暂不可用，请重新发送 help。' } }));
       if (response) return response;
@@ -289,8 +297,8 @@ export class NotificationService {
         : error || replyReceipts[result].text,
     } };
   }
-  private startFromHelp(config: NotificationConfig, event: { eventId: string; messageId: string; chatId: string }, selected: LarkStartTarget,
-    workspace: string, prompt: string, signal: AbortSignal): LarkActionResponse {
+  private startFromHelp(config: NotificationConfig, event: { eventId: string; messageId: string; chatId: string }, selected: LarkHelpStartTarget,
+    prompt: string, signal: AbortSignal): LarkActionResponse {
     if (!this.startSession || signal.aborted)
       return { toast: { type: 'error', content: '暂时无法新建会话。' } };
     const destination = config.larkDestination;
@@ -298,8 +306,14 @@ export class NotificationService {
     const key = destination + ':' + receiptId;
     if (this.starts.size >= 16)
       return { toast: { type: 'error', content: '当前正在处理的请求过多，请稍后再试。' } };
+    const target = selected === 'main-node' ? this.mainNodeStartTarget() : {
+      workspaceId: selected.workspaceId, project: { projectId: selected.projectId },
+      label: selected.projectName ?? selected.alias,
+    };
+    if ('text' in target) return { toast: { type: 'error', content: target.text } };
+    const workspace = this.workspaceName?.(target.workspaceId);
+    if (!workspace) return { toast: { type: 'error', content: '目标工作空间已移除，请在 Monitor 更新会话目标。' } };
     if (this.store.claimLarkStart(destination, receiptId, START_UNKNOWN, event.chatId, event.messageId)) {
-      const target = { workspaceId: selected.workspaceId, project: { projectId: selected.projectId }, label: selected.projectName ?? selected.alias, prompt };
       const job = this.submitLarkStart(config, receiptId, target, workspace, prompt, [], signal).then((result) => {
         if (!signal.aborted) this.store.finishLarkStart(destination, receiptId, result.text,
           result.sessionId ? { workspaceId: target.workspaceId, sessionId: result.sessionId } : undefined);
@@ -443,8 +457,16 @@ export class NotificationService {
       this.store.finishLarkStart(destination, reply.messageId, result.text);
     }
   }
+  private mainNodeStartTarget(): (StartProject & { mainNode: MainNodeTarget }) | { text: string } {
+    const settings = this.readMainNode?.();
+    if (!settings?.target) return { text: '尚未配置 Main Node，请在 Monitor 的 Main Node 设置中选择工作空间和项目。' };
+    const { target, workspace } = settings;
+    if (!workspace) return { text: 'Main Node 工作空间已移除，请在 Monitor 更新 Main Node 设置。' };
+    if (!workspace.online) return { text: 'Main Node 工作空间已离线，Client 重新连接后请重新提交任务。' };
+    return { workspaceId: target.workspaceId, project: { projectId: target.projectId }, label: target.projectName, mainNode: target };
+  }
   private resolveStartTarget(
-    { larkStart: { defaultAlias, targets } }: NotificationConfig,
+    { larkStart: { targets } }: NotificationConfig,
     input: string,
     hasAttachments: boolean,
   ): StartTarget | { text: string } {
@@ -465,23 +487,27 @@ export class NotificationService {
     }
     const shortcut = /^([a-z0-9][a-z0-9_-]{0,15})([:：](?!\/)|(?=\s|$))/i.exec(input);
     const selected = targets.find(({ alias }) => alias === shortcut?.[1].toLowerCase());
-    const explicitShortcut = !!shortcut?.[2];
-    const target = selected ?? (explicitShortcut ? undefined : targets.find(({ alias }) => alias === defaultAlias));
-    const prompt = selected && shortcut ? input.slice(shortcut[0].length).trimStart() : input;
-    if ((!input && !hasAttachments) || !target) {
+    if (selected && shortcut) return {
+      workspaceId: selected.workspaceId,
+      project: { projectId: selected.projectId },
+      label: selected.projectName ?? selected.alias,
+      prompt: input.slice(shortcut[0].length).trimStart(),
+    };
+    const defaultTarget = this.mainNodeStartTarget();
+    if ((!input && !hasAttachments) || shortcut?.[2]) {
       const choices = targets.map(({ alias, workspaceId, projectName }) => {
         const workspace = this.workspaceName?.(workspaceId) ?? '工作空间已移除';
-        return `- \`${alias}\` ${markdownLabel(workspace)}${projectName ? ` / ${markdownLabel(projectName)}` : ''}${alias === defaultAlias ? '（默认）' : ''}`;
+        return `- \`${alias}\` ${markdownLabel(workspace)}${projectName ? ` / ${markdownLabel(projectName)}` : ''}`;
       });
       return { text: [
-        explicitShortcut ? '找不到这个简称。' : targets.length ? '**可用会话目标**' : '当前未设置默认会话目标。',
+        ...(shortcut?.[2] ? ['找不到这个简称。'] : []),
+        'text' in defaultTarget ? defaultTarget.text : '直接发送任务可使用 Main Node。',
         ...choices,
-        ...(target ? ['直接发送任务可使用默认目标。'] : []),
         ...(targets.length ? ['可发送 “简称 任务内容” 指定目标。'] : []),
         '可发送 “工作空间/项目 任务内容”。',
       ].join('\n') };
     }
-    return { workspaceId: target.workspaceId, project: { projectId: target.projectId }, label: target.projectName ?? target.alias, prompt };
+    return 'text' in defaultTarget ? defaultTarget : { ...defaultTarget, prompt: input };
   }
   private async dispatchStart(
     config: NotificationConfig,
@@ -489,7 +515,7 @@ export class NotificationService {
     sender: Awaited<ReturnType<LarkApp['sender']>>,
     mentionKeys: string[],
     signal: AbortSignal,
-  ): Promise<{ text: string; workspaceId?: string; sessionId?: string }> {
+  ): Promise<StartReceipt> {
     const { prompt: input, resources: ownResources, invalidResource } = larkStartContent(reply.message, mentionKeys);
     const target = this.resolveStartTarget(config, input,
       !!(ownResources.length || reply.parents.length || invalidResource));
@@ -538,14 +564,25 @@ export class NotificationService {
   private async submitLarkStart(
     config: NotificationConfig,
     messageId: string,
-    target: StartTarget,
+    target: StartProject,
     workspace: string,
     prompt: string,
     attachments: LarkStartSubmission['attachments'],
     signal: AbortSignal,
-  ) {
-    const { workspaceId, project } = target;
+  ): Promise<StartReceipt> {
+    const { workspaceId, project, mainNode } = target;
     signal.throwIfAborted();
+    if (mainNode) {
+      const available = await this.checkMainNodeProject?.(mainNode, config.replyAdminId, signal).catch(() => undefined);
+      signal.throwIfAborted();
+      const current = this.mainNodeStartTarget();
+      if ('text' in current) return current;
+      if (current.mainNode.revision !== mainNode.revision)
+        return { text: 'Main Node 配置已变更，请重新提交任务。' };
+      if (available === false)
+        return { text: 'Main Node 项目已失效或目录已变更，请在 Monitor 更新 Main Node 设置。' };
+      if (!available) return { text: 'Main Node 项目暂不可用，请检查工作空间连接后重试。' };
+    }
     const begunAt = Math.floor(Date.now() / 1000) * 1000;
     const starting = this.startingWorkspaces.get(workspaceId) ?? { active: 0, completions: new Map() };
     starting.active++;

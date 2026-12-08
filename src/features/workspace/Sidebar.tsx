@@ -189,7 +189,7 @@ export function Sidebar({
           className="nav-item"
           title="设置与访问管理"
           aria-label="设置与访问管理"
-          onClick={() => setSettings(true)}
+          onClick={() => setSettings('default')}
         >
           <Settings2 size={17} />
           <span className="nav-item-label">设置与访问管理</span>

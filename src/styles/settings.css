@@ -1,15 +1,4 @@
 /* Settings */
-.modal-backdrop {
-  position: fixed;
-  inset: 0;
-  background: #172a2760;
-  backdrop-filter: blur(3px);
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 30px;
-}
 .settings-modal {
   width: 650px;
   max-width: 100%;
@@ -21,6 +10,28 @@
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+.access-settings {
+  --settings-inset: 30px;
+  --settings-gutter: 25px;
+  position: fixed;
+  inset: 0;
+  width: min(840px, calc(100% - 2 * var(--settings-inset)));
+  max-width: none;
+  height: min(560px, calc(100dvh - 2 * var(--settings-inset)));
+  padding: 0;
+  color: var(--ink);
+}
+.access-settings:not([open]) {
+  display: none;
+}
+.access-settings::backdrop {
+  background: #172a2760;
+  backdrop-filter: blur(3px);
+}
+.access-settings > header,
+.access-settings > footer {
+  flex-shrink: 0;
 }
 .settings-modal > header {
   padding: 23px;
@@ -46,12 +57,50 @@
   height: 43px;
   width: 43px;
 }
+.settings-tabs {
+  display: flex;
+  flex-shrink: 0;
+  gap: 4px;
+  padding-inline: var(--settings-gutter);
+  border-bottom: 1px solid var(--line);
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scroll-padding-inline: var(--settings-gutter);
+  scrollbar-width: thin;
+}
+.settings-tab {
+  flex-shrink: 0;
+  min-height: 40px;
+  padding-inline: 12px;
+  border-bottom: 2px solid transparent;
+  border-radius: 6px 6px 0 0;
+  outline-offset: -4px;
+  white-space: nowrap;
+  color: var(--muted);
+}
+.settings-tab[aria-selected='true'] {
+  border-bottom-color: var(--accent);
+  background: var(--accent-bg);
+  color: var(--ink);
+  font-weight: 600;
+}
+.access-settings > .settings-body {
+  flex: 1;
+  min-height: 0;
+}
 .settings-body {
   overflow-y: auto;
   padding: 0 25px 20px;
 }
-.settings-body > section {
+.settings-body > section,
+.settings-panel {
   padding: 24px 0;
+}
+.settings-panel:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.settings-body > section {
   border-bottom: 1px solid var(--line);
 }
 .settings-body > section:last-child {
@@ -180,6 +229,14 @@
   font-size: var(--font-meta);
   min-height: 32px;
   padding: 7px 20px;
+}
+.access-settings > .toast {
+  position: static;
+  transform: none;
+  flex-shrink: 0;
+  align-self: flex-end;
+  max-width: calc(100% - 2 * var(--settings-gutter));
+  margin: 0 var(--settings-gutter) 10px;
 }
 .notification-fields,
 .sub2api-fields {

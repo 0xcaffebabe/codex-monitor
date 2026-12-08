@@ -96,7 +96,7 @@ export class NotificationStore {
       ['chat_id', ''],
       ['reply_open_ids', '[]'],
       ['reply_admin_id', ''],
-      ['lark_start', '{"defaultAlias":"","targets":[]}'],
+      ['lark_start', '{"targets":[]}'],
       ['lark_destination', ''],
     ]) {
       if (!columns.some((column) => column.name === name))
@@ -175,6 +175,7 @@ export class NotificationStore {
   }
   config(): NotificationConfig {
     const row = this.db.prepare('SELECT * FROM notification_settings WHERE id=1').get()!;
+    const { targets } = JSON.parse(String(row.lark_start)) as LarkStartSettings;
     return {
       completionMode: row.completion_mode === 'all' ? 'all' : 'watched',
       enabled: !!row.enabled,
@@ -183,7 +184,7 @@ export class NotificationStore {
       appSecret: String(row.app_secret),
       replyOpenIds: JSON.parse(String(row.reply_open_ids)) as string[],
       replyAdminId: String(row.reply_admin_id),
-      larkStart: JSON.parse(String(row.lark_start)) as LarkStartSettings,
+      larkStart: { targets },
       larkDestination: String(row.lark_destination),
       publicUrl: String(row.public_url),
       enabledAt: Number(row.enabled_at),
@@ -231,7 +232,7 @@ export class NotificationStore {
           JSON.stringify(input.replyOpenIds ?? old.replyOpenIds),
           input.replyOpenIds?.length === 0 ? '' : adminId ?? old.replyAdminId,
           destinationChanged ? randomUUID() : old.larkDestination,
-          JSON.stringify(input.larkStart ?? (destinationChanged ? { defaultAlias: '', targets: [] } : old.larkStart)),
+          JSON.stringify(input.larkStart ?? (destinationChanged ? { targets: [] } : old.larkStart)),
         );
       // Changing credentials or disabling must never send an old queued message to a new recipient.
       if (reset || !input.enabled)

@@ -56,7 +56,6 @@ export function useLarkStartTargets({ value, onChange }: LarkStartTargetsOptions
   function add() {
     if (!canAdd || !project) return;
     onChange({
-      defaultAlias: value.defaultAlias || alias,
       targets: [
         ...value.targets,
         { alias, workspaceId, projectId, projectName: project.name.slice(0, 500) },
@@ -65,11 +64,7 @@ export function useLarkStartTargets({ value, onChange }: LarkStartTargetsOptions
     setAlias('');
   }
   function remove(alias: string) {
-    const targets = value.targets.filter((target) => target.alias !== alias);
-    onChange({
-      defaultAlias: value.defaultAlias === alias ? (targets[0]?.alias ?? '') : value.defaultAlias,
-      targets,
-    });
+    onChange({ targets: value.targets.filter((target) => target.alias !== alias) });
   }
   return {
     workspaces,

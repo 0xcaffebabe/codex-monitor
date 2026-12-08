@@ -156,14 +156,10 @@
 .main-node-reader .message-composer {
   padding-inline: 16px;
 }
-.main-node-pane-header a,
-.main-node-settings-actions a {
+.main-node-pane-header a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--link);
-}
-.main-node-pane-header a {
   color: var(--ink);
   text-decoration: none;
 }
@@ -171,13 +167,17 @@
   display: none;
 }
 .main-node-settings-actions {
+  display: flex;
   align-items: center;
   flex-wrap: wrap;
+  flex-basis: 100%;
+  gap: 8px;
 }
 .main-node-settings-form select {
   max-width: 100%;
 }
 .main-node-settings-form p {
+  flex-basis: 100%;
   margin: 0;
 }
 .main-node-reader-content {

@@ -112,19 +112,50 @@ test('Main Node shows native MCP executions beside the source and opens the exac
   await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
 });
 
-test('the default homepage and Main Node entry work before a project is configured', async ({
+test('the homepage topbar opens Main Node before a project is configured', async ({
   page,
   signedIn,
-}) => {
+  monitor,
+}, info) => {
   await page.goto('/');
-  await expect(signedIn.workspace.activityHeading).toBeVisible();
-  await page.getByRole('button', { name: '设置与访问管理' }).click();
-  await config(page).getByRole('link', { name: '打开 Main Node 任务台' }).click();
+  const { activityHeading, topbar, mainNodeShortcut, workspaceSelector } = signedIn.workspace;
+  const refresh = topbar.getByRole('button', { name: '刷新数据', exact: true });
+  await expect(activityHeading).toBeVisible();
+  await expect(workspaceSelector).toBeInViewport({ ratio: 1 });
+  await expect(refresh).toBeInViewport({ ratio: 1 });
+  await expect(mainNodeShortcut).toBeInViewport({ ratio: 1 });
+  await screenshot(page, info, 'main-node-topbar-desktop');
+  await mainNodeShortcut.press('Enter');
   await expect(page).toHaveURL(/\/main-node$/);
   await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+  await expect(page.getByRole('button', { name: '配置工作空间和项目' })).toBeVisible();
   await expect(page.getByRole('link', { name: '新建主会话' })).toHaveCount(0);
   await page.getByRole('link', { name: '返回监控首页' }).click();
-  await expect(signedIn.workspace.activityHeading).toBeVisible();
+  await expect(activityHeading).toBeVisible();
+
+  await page.goto('/?workspace=missing');
+  await expect(page.getByRole('heading', { name: '工作空间不可用' })).toBeVisible();
+  await mainNodeShortcut.click();
+  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+
+  const remote = await monitor.addWorkspace('用于验证窄屏顶栏的远程工作空间', targetTitle);
+  await page.setViewportSize({ width: 761, height: 800 });
+  await page.goto(`/?workspace=${remote.id}&session=${ids.modern}`);
+  await expect(signedIn.session.heading(targetTitle)).toBeVisible();
+  const navigation = topbar.getByRole('button', { name: '切换导航' });
+  await expect(navigation).toHaveAttribute('aria-expanded', 'false');
+  await navigation.click();
+  await expect(navigation).toHaveAttribute('aria-expanded', 'true');
+  const manage = topbar.getByRole('button', { name: '管理工作空间' });
+  for (const control of [workspaceSelector, manage, mainNodeShortcut, refresh]) {
+    await expect(control).toBeInViewport({ ratio: 1 });
+  }
+  const manageBox = (await manage.boundingBox())!;
+  const shortcutBox = (await mainNodeShortcut.boundingBox())!;
+  expect(manageBox.x + manageBox.width).toBeLessThanOrEqual(shortcutBox.x);
+  await mainNodeShortcut.click();
+  await expect(page).toHaveURL(/\/main-node$/);
 });
 
 test('Main Node persists a fixed project and creates and continues only on that workspace', async ({
@@ -151,7 +182,9 @@ test('Main Node persists a fixed project and creates and continues only on that 
 
   await page.getByRole('button', { name: '设置与访问管理' }).click();
   await saveTarget(page, target.id);
-  await config(page).getByRole('link', { name: '打开 Main Node 任务台' }).click();
+  await expect(config(page).getByRole('link', { name: '打开 Main Node 任务台' })).toHaveCount(0);
+  await page.getByTitle('关闭设置').click();
+  await signedIn.workspace.mainNodeShortcut.click();
   await expect(page.getByRole('heading', { name: mainHeading })).toBeVisible();
   const list = page.getByRole('region', { name: '主会话列表' });
   await expect(list.getByRole('link', { name: targetTitle })).toBeVisible();
@@ -245,6 +278,12 @@ test('Main Node persists a fixed project and creates and continues only on that 
   await page.getByRole('button', { name: '系统设置' }).click();
   await expect(config(page).getByLabel('Main Node 工作空间')).toHaveValue(target.id);
   await expect(config(page).getByLabel('Main Node 项目')).toHaveValue(projectId);
+  await config(page).getByRole('button', { name: '清除配置' }).click();
+  await expect(page.getByRole('status').filter({ hasText: '已清除 Main Node 配置' })).toBeVisible();
+  await page.getByTitle('关闭设置').click();
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+  await page.reload();
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
 });
 
 test('Main Node retains loaded history and drafts on disconnect and discards the selection on target changes', async ({
@@ -304,20 +343,42 @@ test('viewers can read the configured project and see when it becomes unavailabl
   page,
   signedIn,
   local,
+  monitor,
 }) => {
   await page.getByRole('button', { name: '设置与访问管理' }).click();
-  await saveTarget(page, local.id);
-  const users = page.locator('.settings-body > section').filter({
-    has: page.getByRole('heading', { name: '访问账户' }),
-  });
+  const settings = page.getByRole('dialog', { name: '设置与访问管理' });
+  await settings.getByRole('tab', { name: '访问账户', exact: true }).click();
+  const users = settings.getByRole('tabpanel', { name: '访问账户', exact: true });
   const viewer = { username: 'viewer', password: 'fixture-password-for-viewer' };
   await users.getByLabel('用户名').fill(viewer.username);
   await users.getByLabel('密码').fill(viewer.password);
   await users.getByRole('button', { name: '创建账户' }).click();
   await expect(users.getByText(viewer.username, { exact: true })).toBeVisible();
-  await config(page).getByRole('link', { name: '打开 Main Node 任务台' }).click();
-  await page.getByRole('button', { name: '退出登录' }).click();
+  await settings.getByRole('tab', { name: 'Main Node', exact: true }).click();
+  await expect(config(page)).toBeVisible();
+  await page.getByTitle('关闭设置').click();
+  await signedIn.account.logOut();
   await signedIn.account.logIn(viewer);
+  await page.getByRole('button', { name: '设置与访问管理' }).click();
+  await expect(config(page)).toHaveCount(0);
+  await page.getByTitle('关闭设置').click();
+  await signedIn.workspace.mainNodeShortcut.click();
+  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+  await expect(page.getByText('请联系管理员配置工作空间和项目。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '配置工作空间和项目' })).toHaveCount(0);
+
+  const logout = page.getByRole('button', { name: '退出登录', exact: true });
+  await logout.click();
+  await signedIn.account.logIn(monitor.credentials);
+  await page.getByRole('button', { name: '配置工作空间和项目' }).click();
+  await saveTarget(page, local.id);
+  await page.getByTitle('关闭设置').click();
+  await logout.click();
+  await signedIn.account.logIn(viewer);
+  const returnHome = page.getByRole('link', { name: '返回监控首页' });
+  await returnHome.click();
+  await signedIn.workspace.mainNodeShortcut.click();
   await page.getByRole('link', { name: localTitle }).click();
   await expect(
     page.getByRole('region', { name: '会话详情' }).getByRole('heading', { name: localTitle }),
@@ -334,4 +395,17 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await expect(
     page.getByRole('region', { name: '会话详情' }).getByRole('heading', { name: localTitle }),
   ).toBeVisible();
+  await returnHome.click();
+  await expect(signedIn.workspace.activityHeading).toBeVisible();
+
+  for (const route of [
+    { workspace: local.id, tabs: ['本机数据源', '已授权设备', '修改密码'] },
+    { workspace: 'missing', tabs: ['已授权设备', '修改密码'] },
+  ]) {
+    await page.goto(`/?workspace=${route.workspace}&view=all`);
+    await page.getByRole('button', { name: '设置与访问管理', exact: true }).click();
+    await expect(settings.getByRole('tab')).toHaveText(route.tabs);
+    await expect(settings.getByRole('tabpanel')).toHaveAccessibleName(route.tabs[0]);
+    await settings.getByRole('button', { name: '完成', exact: true }).click();
+  }
 });
