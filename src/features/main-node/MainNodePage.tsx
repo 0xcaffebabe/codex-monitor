@@ -2,22 +2,17 @@ import { ArrowLeft, Plus, Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
 import type { AttentionSession } from '../../attention-types';
 import type { MainNodeSettings, MainNodeTarget } from '../../control-types';
-import { date, time } from '../../shared/format';
 import { Brand } from '../../shared/ui/Brand';
-import { Status } from '../../shared/ui/Status';
 import type { User } from '../../types';
 import { mainNodePath, navigateMainNode } from '../../workspace-scope';
 import { NewSessionComposer } from '../control/NewSessionComposer';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
-import {
-  useMainNode,
-  useMainNodeProject,
-  useMainNodeSelection,
-  useMainNodeSessions,
-} from './useMainNode';
+import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcuts } from './MainNodeShortcuts';
+import { useMainNode, useMainNodeProject, useMainNodeSelection } from './useMainNode';
+import { useMainNodeSessionList } from './useMainNodeSessionList';
 
 function follow(event: MouseEvent<HTMLAnchorElement>, url: string) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -123,13 +118,13 @@ function MainNodeWorkspace({
   const admin = user.role === 'admin';
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
-  const list = useMainNodeSessions(target.projectPath, workspace);
+  const list = useMainNodeSessionList(target.projectPath, workspace, creating && admin);
   const composeUrl = `/api/main-node/${target.revision}/sessions`;
   const showPane = !!selected || (creating && admin);
   const createLink = link(undefined, true);
   return (
     <>
-      <div className="main-node-target">
+      <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
         <div className="main-node-target-name">
           <strong>
             {workspace?.name ?? target.workspaceId} / {target.projectName}
@@ -167,83 +162,24 @@ function MainNodeWorkspace({
         </p>
       )}
       <div className="main-node-content" data-detail={showPane}>
-        <section className="main-node-table-panel" aria-label="主会话列表">
-          <table className="main-node-table">
-            <thead>
-              <tr>
-                <th scope="col">主会话</th>
-                <th scope="col">最近状态</th>
-                <th scope="col">更新时间</th>
-              </tr>
-            </thead>
-            <tbody>
-              {list.sessions.map((thread) => {
-                const href = link(thread.id);
-                return (
-                  <tr key={thread.id} data-selected={thread.id === selected}>
-                    <td>
-                      <a
-                        href={href}
-                        aria-current={thread.id === selected ? 'page' : undefined}
-                        onClick={(event) => follow(event, href)}
-                      >
-                        {thread.title || '未命名会话'}
-                      </a>
-                      {thread.archived && <small>已归档</small>}
-                    </td>
-                    <td>
-                      <Status status={thread.status} />
-                    </td>
-                    <td>
-                      {thread.updatedAt > 0 && (
-                        <time dateTime={new Date(thread.updatedAt).toISOString()}>
-                          {date(thread.updatedAt)} {time(thread.updatedAt)}
-                        </time>
-                      )}
-                    </td>
-                  </tr>
-                );
-              })}
-            </tbody>
-          </table>
-          {list.error && online && (
-            <p className="main-node-table-note" role="status">
-              {list.error}
-            </p>
-          )}
-          {!list.sessions.length && !list.error && (
-            <p className="main-node-table-note" role="status">
-              {!online
-                ? '等待节点连接以读取会话。'
-                : list.listBusy
-                  ? '正在读取会话…'
-                  : '此项目暂无主会话。'}
-            </p>
-          )}
-          {online && list.total > list.sessions.length && (
-            <button
-              className="secondary main-node-more"
-              type="button"
-              disabled={list.listBusy}
-              onClick={() => void list.loadList(true)}
-            >
-              加载更多
-            </button>
-          )}
-        </section>
+        <MainNodeSessionList
+          list={list}
+          online={online}
+          selected={selected}
+          link={link}
+          onFollow={follow}
+        />
         {creating && admin && (
           <MainNodeDraft
             key={search}
             target={target}
             workspace={workspace}
-            activeSessions={list.sessions.filter(
-              ({ status }) => status === 'running' || status === 'waiting',
-            )}
+            activeSessions={list.activeSessions}
             user={user}
             canSend={canSend}
             composeUrl={composeUrl}
             link={link}
-            onCreated={() => void list.loadList(false, true)}
+            onCreated={list.reloadAfterCreation}
           />
         )}
         {selected && (

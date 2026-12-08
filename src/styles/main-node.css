@@ -65,15 +65,20 @@
   padding: 12px 14px;
 }
 .main-node-target-name {
-  flex: 1 1 230px;
+  flex: 1 1 125px;
   min-width: 0;
+}
+.main-node-target-name strong {
+  overflow-wrap: anywhere;
 }
 .main-node-target-name code {
   display: block;
   margin-top: 3px;
   font-size: var(--font-meta);
   color: var(--muted);
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .main-node-connection {
   color: var(--muted);
@@ -121,61 +126,9 @@
   min-height: 0;
   overflow: hidden;
 }
-.main-node-table-panel {
-  flex: 1;
-  min-width: 0;
-  overflow: auto;
-}
-.main-node-content[data-detail='true'] .main-node-table-panel {
-  flex: 0 1 clamp(340px, 32%, 460px);
-}
-.main-node-table {
-  width: 100%;
-  border-collapse: collapse;
-  text-align: left;
-}
-.main-node-table th,
-.main-node-table td {
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--line);
-}
-.main-node-table th {
-  position: sticky;
-  top: 0;
-  background: var(--surface2);
-  font-size: var(--font-meta);
-  color: var(--muted);
-}
-.main-node-table th:first-child {
-  width: 100%;
-}
-.main-node-table th:not(:first-child),
-.main-node-table td:not(:first-child) {
-  white-space: nowrap;
-}
-.main-node-table tr:hover td,
-.main-node-table tr[data-selected='true'] td {
-  background: var(--accent-bg);
-}
-.main-node-table a {
-  display: block;
-  color: inherit;
-  font-weight: 550;
-  line-height: 1.5;
-  overflow-wrap: anywhere;
-  text-decoration: none;
-}
-.main-node-table a:hover {
-  text-decoration: underline;
-}
-.main-node-table td small,
-.main-node-table time,
 .main-node-table-note {
   color: var(--muted);
   font-size: var(--font-meta);
-}
-.main-node-table-note,
-.main-node-more {
   margin: 14px;
 }
 .main-node-reader,
@@ -250,13 +203,6 @@
   }
   .main-node-body {
     padding: 12px 10px;
-  }
-  .main-node-table th,
-  .main-node-table td {
-    padding: 9px 7px;
-  }
-  .main-node-content[data-detail='true'] .main-node-table-panel {
-    display: none;
   }
   .main-node-body:has(> .main-node-content[data-detail='true']) .main-node-actions {
     display: none;

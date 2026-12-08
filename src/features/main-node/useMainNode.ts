@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from 'react';
 import { api, ApiError } from '../../api';
 import type { MainNodeSettings, MainNodeTarget, Project } from '../../control-types';
 import {
@@ -7,7 +7,6 @@ import {
   subscribeNavigation,
   workspaceUrl,
 } from '../../workspace-scope';
-import { useSessionList } from '../workspace/useSessionList';
 
 export function useMainNode() {
   const [settings, setSettings] = useState<MainNodeSettings>();
@@ -136,27 +135,4 @@ export function useMainNodeProject(target: MainNodeTarget, online: boolean, admi
     };
   }, [online, admin, workspaceId, projectId, projectPath]);
   return validation;
-}
-
-export function useMainNodeSessions(projectPath: string, workspace: MainNodeSettings['workspace']) {
-  const workspaces = useMemo(() => (workspace ? [workspace] : []), [workspace]);
-  const list = useSessionList({
-    query: '',
-    project: projectPath,
-    tab: 'all',
-    archived: 'all',
-    subagents: false,
-    workspaces,
-    sort: 'recent',
-  });
-  const fresh =
-    !!workspace?.online && !list.listBusy && !list.error && !list.pendingWorkspaceNames.length;
-  const lastRead = useRef({ sessions: list.sessions, total: 0 });
-  useEffect(() => {
-    if (fresh) lastRead.current = { sessions: list.sessions, total: list.total };
-  }, [fresh, list.sessions, list.total]);
-  return {
-    ...list,
-    ...(!fresh && lastRead.current.sessions.length ? lastRead.current : {}),
-  };
 }
