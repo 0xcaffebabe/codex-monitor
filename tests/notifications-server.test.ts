@@ -18,7 +18,11 @@ import { NotificationStore } from '../server/notifications/store.js';
 import type { larkCardFromMarkdown, LarkTransport } from '../server/notifications/lark.js';
 import type { LarkReplyListener } from '../server/notifications/lark-replies.js';
 import { CHUNK_BYTES, frameSchema, workspacePath } from '../server/transport/protocol.js';
-import { commitAndPushCodeShortcut, commitCodeShortcut } from '../src/shared/git-commit-shortcuts.js';
+import {
+  commitAndPushCodeShortcut,
+  commitCodeShortcut,
+  mergePushCleanupShortcut,
+} from '../src/shared/git-commit-shortcuts.js';
 
 const webhook =
   'https://open.larksuite.com/open-apis/bot/v2/hook/aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
@@ -525,6 +529,12 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
     assert.equal(desks[0].sends, 2);
     assert.ok(b.hist.prepare("SELECT 1 FROM thread_items WHERE thread_id=? AND item_json LIKE ?")
       .get(target.sessionId, '%来自私聊菜单的后续消息%'));
+    assert.equal(press(session, mergePushCleanupShortcut.label).value, undefined);
+    const unsupportedShortcut = await click({
+      value: { help: 'git', target: idleSession.value, shortcut: mergePushCleanupShortcut.id },
+    });
+    assert.equal(unsupportedShortcut?.toast?.type, 'error');
+    assert.equal(desks[1].sends, 5);
     const git = await click(press(session, '提交代码'));
     assert.ok(git?.toast?.type === 'success' || git?.toast?.type === 'info');
     await until(() => desks[1].sends === 6);
@@ -1070,13 +1080,13 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(card.header.title.content, 'project · 开发 codex-monitor 实时监控 · 已结束');
     assert.equal(card.config.summary.content, card.header.title.content);
     assert.equal(card.config.update_multi, true);
-    const shortcuts = [commitCodeShortcut, commitAndPushCodeShortcut];
+    const commitShortcuts = [commitCodeShortcut, commitAndPushCodeShortcut];
     assert.deepEqual(card.body.elements.map(({ tag }: { tag: string }) => tag), ['markdown', 'form', 'column_set']);
     const [, form, shortcutRow] = card.body.elements;
     assert.deepEqual(shortcutRow, {
       tag: 'column_set',
       flex_mode: 'flow',
-      columns: shortcuts.map(({ id, label }) => ({
+      columns: [...commitShortcuts, mergePushCleanupShortcut].map(({ id, label }) => ({
         tag: 'column',
         elements: [{
           tag: 'button', text: { tag: 'plain_text', content: label },
@@ -1175,7 +1185,7 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(desks[1].lastSend.channel, 'desktop');
     const inputs = b.hist.prepare("SELECT item_json,turn_id FROM thread_items WHERE thread_id=? AND json_extract(item_json, '$.type')='userMessage'")
       .all(ids.modern).map(({ item_json, turn_id }) => ({ text: JSON.parse(String(item_json)).content[0].text, turn_id }));
-    for (const { prompt } of shortcuts) assert.equal(inputs.filter(({ text }) => text === prompt).length, 1);
+    for (const { prompt } of commitShortcuts) assert.equal(inputs.filter(({ text }) => text === prompt).length, 1);
     assert.equal(inputs.filter(({ text }) => text === formText).length, 1);
     assert.notEqual(inputs.find(({ text }) => text === commitAndPushCodeShortcut.prompt)?.turn_id, 'running-during-click');
     assert.notEqual(inputs.find(({ text }) => text === formText)?.turn_id, 'running-during-form');
@@ -1247,6 +1257,26 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(desks[1].lastSend.channel, undefined);
     assert.equal(JSON.parse(updatedCards.get('om_card_2')!).body.elements[2].elements[1].checked, true);
 
+    const cleanup = shortcutRow.columns[2].elements[0].behaviors[0].value.shortcut;
+    const activeCleanupTurn = 'running-during-merge-push-cleanup';
+    b.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+      .run(ids.modern, activeCleanupTurn, 1006, 'inProgress', Math.floor(Date.now() / 1000), null);
+    assert.match((await click('unauthorized-cleanup', cleanup, { openId: 'ou_other' }))?.toast.content, /未获授权/);
+    assert.equal((await click('merge-push-cleanup', cleanup, {
+      formText: '不覆盖快捷提示词', desktopChannel: true,
+    }))?.toast.content, '已加入 Monitor 消息队列。');
+    assert.deepEqual(desks.map(({ sends }) => sends), [1, 10]);
+    b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
+      .run(Math.floor(Date.now() / 1000), activeCleanupTurn);
+    await waitForCardReply('om_card_2', mergePushCleanupShortcut.label);
+    assert.deepEqual(desks.map(({ sends }) => sends), [1, 11]);
+    assert.equal(desks[1].lastSend.channel, undefined);
+    const cleanupInput = b.hist.prepare(
+      "SELECT turn_id FROM thread_items WHERE thread_id=? AND json_extract(item_json, '$.type')='userMessage' AND json_extract(item_json, '$.content[0].text')=?",
+    ).all(ids.modern, mergePushCleanupShortcut.prompt);
+    assert.equal(cleanupInput.length, 1);
+    assert.notEqual(cleanupInput[0].turn_id, activeCleanupTurn);
+
     const reason = '会话正在其他客户端中使用，请在原客户端处理后重试。';
     const delayedReason = '桌面端拒绝转发，无法继续该会话。';
     const errorText = (reason: string) => '发送到 Codex 会话失败。\n' + reason;
@@ -1265,14 +1295,14 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
     assert.equal(failureReplyAttempts, 2);
 
     b.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
-      .run(ids.modern, 'running-during-failed-form', 1006, 'inProgress', Math.floor(Date.now() / 1000), null);
+      .run(ids.modern, 'running-during-failed-form', 1007, 'inProgress', Math.floor(Date.now() / 1000), null);
     assert.equal((await click('queued-failed-form', undefined, { formText: '排队后失败' }))?.toast.content, '已加入 Monitor 消息队列。');
     assert.equal(failureReplies.size, 1);
     b.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
       .run(Math.floor(Date.now() / 1000), 'running-during-failed-form');
     await until(() => pollForFailures(2));
     assert.deepEqual([...failureReplies.values()], [errorText(reason), errorText(delayedReason)]);
-    assert.equal(cardPatchAttempts, 6);
+    assert.equal(cardPatchAttempts, 7);
 
     await clients.pop()!.close();
     await until(() => !server.service.gateway.list().find((item) => item.id === workspaces[1].workspace.id)?.online);

@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { WSClient } from '@larksuiteoapi/node-sdk';
 import { z } from 'zod';
-import { gitCommitShortcuts } from '../../src/shared/git-commit-shortcuts.js';
+import { completionGitShortcuts } from '../../src/shared/git-commit-shortcuts.js';
 import type { SessionMessageSettings } from '../../src/types.js';
 import { notificationConfigured, type NotificationConfig } from './store.js';
 import { larkDocuments, type LarkDocument } from './lark-documents.js';
@@ -105,7 +105,7 @@ export function larkCompletionAction(event: NonNullable<ReturnType<typeof larkCa
     };
   }
   const value = cardShortcutValue.safeParse(action.value);
-  const shortcut = gitCommitShortcuts.find(({ id }) => id === value.data?.shortcut);
+  const shortcut = completionGitShortcuts.find(({ id }) => id === value.data?.shortcut);
   if (!shortcut) return;
   return { ...target, prompt: shortcut.prompt, replyText: shortcut.label };
 }

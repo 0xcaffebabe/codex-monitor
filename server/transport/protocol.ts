@@ -23,6 +23,7 @@ export const identitySchema = z.object({
   }),
   sessionId: z.uuid(),
   expiresAt: z.number().finite(),
+  purpose: z.literal('lark-approval').optional(),
 });
 const id = z.uuid();
 const headers = z.record(z.string().max(80), z.string().max(2048));
@@ -157,6 +158,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       notificationNamedStarts: z.boolean().optional(),
       larkHelp: z.boolean().optional(),
       larkNow: z.boolean().optional(),
+      approvalStatus: z.boolean().optional(),
       workspaceProcessCleanup: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),

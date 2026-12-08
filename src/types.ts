@@ -42,6 +42,7 @@ export interface Session {
   statusSource: string;
   parentId?: string;
   latestTurn?: string;
+  hasPendingApproval?: true;
 }
 export interface SessionImageRef {
   id: string;

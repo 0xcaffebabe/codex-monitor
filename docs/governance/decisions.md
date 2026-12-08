@@ -242,9 +242,19 @@ Server 的 `MainNodeStore` 提供同一份配置给任务台及 Lark。私聊未
 
 `generated_images` 的私有目录例外仍绑定到原输出目录。附件数量、大小、加密中转和 Lark 卡片投递沿用既有契约。已支持附件的中心 Server 可接收更新后的来源 Client 返回的文件。隔离测试从完成轮次验证工作区内、同级 worktree、外部文件和生成图投递，并检查私有路径及输出目录的符号链接。
 
+## ADR-032 Lark 审批和 Main Node 使用发起方的待审事实
+
+原生 App Server 的审批条目由发起会话所属 Client 持有。Server 仅在现有 Lark 私聊授权有效时读取已连接 Client 的审批摘要，经现有加密网关签发短期、仅限内部审批接口的授权。摘要只带会话和操作元数据、范围以及有界的参数统计。完整命令、理由、文件差异、权限路径和任务正文在 Monitor 原会话查看。
+
+Server 按应用接收配置、绑定管理员、接收人和原工作空间／会话／轮次／审批键保存卡片投递身份。卡片沿用私聊发送的 UUID 去重，回传值只带卡片键、版本和答复。检查实际消息、私聊、操作者、当前接收配置和管理员角色后，Client 复核原审批、会话可写性及允许按钮对应的版本，使用网页共用的答复及审计逻辑。文件差异后到时在原卡刷新可用按钮。回调返回 toast，Server 根据原审批的回执或当前状态更新原卡。远程结果超时时以原会话为准。网关路径隔离、授权复核、重放和并发受接口测试约束。[卡片回传交互](https://open.feishu.cn/document/feishu-cards/card-callback-communication) · [应用消息 API](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/im-v1)
+
+Main Node 向支持审批状态的 Client 请求会话行标志。Client 在配置项目、关键词和归档范围内，把待审会话纳入进行中筛选，再分页。管理员在进入会话前即可看到标记，列表按原有间隔更新。旧版 Client 继续使用原会话列表请求。桌面和 320 像素 Chromium 覆盖待审状态、最后一条答复和仍在执行的会话。
+
 ## ADR-033 Main Node 子会话继承发起轮次的权限
 
 Main Node 沿用当前配置的工作空间和项目目录识别主会话。Web 和 Lark 新建都经过 Monitor 持有的 App Server。Client 为已配置的 `codex-monitor` Streamable HTTP 连接通过运行时覆盖添加随机来源凭据，保留原有连接地址和 MCP 管理员 token。凭据绑定单个运行时。来源 Client 通过加密连接核对线程、轮次、App Server 的 MCP 调用项、目标工作空间与请求 ID，再读取该轮的 `turn_context`。旧调用附带的线程 ID 只用于识别需要升级的主会话。
+
+请求声明来自另一工作空间时，Server 先通过加密连接请该 Client 核对活动调用。确认后沿用普通 MCP 创建和目标权限选项，Main Node 离线时也可提交。凭据核对失败或缺少可核对的绑定时继续检查 Main Node 来源，保留伪造来源拒绝和旧版升级反馈。
 
 Server 通过内部 Client 路由传输已验证的沙箱、网络、审批策略和审批人。目标 Client 沿用项目、附件、用户授权及创建回执。工作区写权限使用目标目录和原临时目录标志。来源的具名自定义策略、额外文件系统规则、外部沙箱及托管网络规则需要能由目标等价表达。当前实现对不可移植配置返回明确错误。目标 App Server 在首轮前确认应用后的权限，普通 Monitor 续接从本地权限记录恢复并重新校验。
 

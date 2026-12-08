@@ -316,6 +316,43 @@ test('desktop-owned sessions send prompts through the desktop and still run slas
   expect(local.control.sends).toBe(2);
 });
 
+test('the merge push cleanup shortcut supports search, direct send, and editing', async ({
+  signedIn: { browserPage, session },
+  local,
+}) => {
+  const prompt = '如果不是在主分支上开发的，要合并回主分支并清理 worktree，否则直接提交并推送';
+  const latestInput = local.data.hist.prepare(`
+    SELECT json_extract(item_json, '$.content[0].text') AS text FROM thread_items
+    WHERE thread_id=? AND json_extract(item_json, '$.type')='userMessage'
+    ORDER BY rollout_ordinal DESC LIMIT 1
+  `);
+  await session.open(local.id, ids.modern);
+  const openShortcuts = session.detail.getByRole('button', { name: '快捷操作', exact: true });
+  await openShortcuts.click();
+  const group = session.detail.getByRole('region', { name: '代码协作', exact: true });
+  const adjacent = group.getByRole('button', { name: /^(提交并推送代码|合并推送清理)$/ });
+  await expect(adjacent.nth(0)).toHaveAccessibleName('提交并推送代码');
+  await expect(adjacent.nth(1)).toHaveAccessibleName('合并推送清理');
+
+  await session.detail.getByRole('textbox', { name: '搜索快捷操作' }).fill('WORKTREE');
+  await expect(group.getByRole('button', { name: '提交并推送代码', exact: true })).toHaveCount(0);
+  await group.getByRole('button', { name: '合并推送清理', exact: true }).click();
+  await expect.poll(() => latestInput.get(ids.modern)?.text).toBe(prompt);
+  await expect(session.draft).toHaveValue('');
+  await browserPage.getByRole('button', { name: `关闭通知：${localTitle}` }).click();
+
+  await openShortcuts.click();
+  await group.getByRole('button', { name: '填入合并推送清理提示词', exact: true }).click();
+  await expect(session.draft).toHaveValue(prompt);
+  await expect(session.draft).toBeFocused();
+  expect(local.control.sends).toBe(1);
+
+  const edited = prompt + '\n请先检查当前分支';
+  await session.sendMessage(edited);
+  await expect.poll(() => latestInput.get(ids.modern)?.text).toBe(edited);
+  await expect(session.draft).toHaveValue('');
+});
+
 test('reads archived history and renders untrusted conversation Markdown without remote images', async ({
   signedIn: { browserPage, workspace, session },
   local,

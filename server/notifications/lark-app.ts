@@ -186,9 +186,18 @@ export class LarkApp {
     };
     const sendAttachment = (openId: string, uuid: string, { type, key }: LarkUploadedAttachment) =>
       send(openId, uuid, type, type === 'image' ? { image_key: key } : { file_key: key });
+    const sendCard = async (openId: string, uuid: string, card: object) => {
+      const result = await send(openId, uuid, 'interactive', card);
+      const messageId = result?.data?.message_id;
+      return {
+        messageId: typeof messageId === 'string' && /^om_[\w-]{1,125}$/.test(messageId) ? messageId : undefined,
+        chatId: larkChatId.safeParse(result?.data?.chat_id).data,
+      };
+    };
     return {
       uploadAttachment,
       sendAttachment,
+      sendCard,
       botOpenId: async () => {
         if (token.botOpenId) return token.botOpenId;
         const result = await this.request(origin, 'bot/v3/info', undefined, signal, '查询机器人身份', value);
@@ -220,14 +229,8 @@ export class LarkApp {
           { content: JSON.stringify(card) }, signal, '更新会话卡片', value, 'PATCH'),
       message: async (id: string) =>
         (await this.request(origin, `im/v1/messages/${encodeURIComponent(id)}`, undefined, signal, '读取引用消息', value))?.data,
-      card: async (openId: string, uuid: string, content: LarkCardContent, completion?: LarkCompletionStyle) => {
-        const result = await send(openId, uuid, 'interactive', larkCardFromMarkdown(content, completion));
-        const messageId = result?.data?.message_id;
-        return {
-          messageId: typeof messageId === 'string' && /^om_[\w-]{1,125}$/.test(messageId) ? messageId : undefined,
-          chatId: larkChatId.safeParse(result?.data?.chat_id).data,
-        };
-      },
+      card: (openId: string, uuid: string, content: LarkCardContent, completion?: LarkCompletionStyle) =>
+        sendCard(openId, uuid, larkCardFromMarkdown(content, completion)),
       completeCardReply: async (messageId: string, chatId: string, reply: LarkCardReply, content?: LarkCardContent, updateToken?: string) => {
         const endpoint = `im/v1/messages/${encodeURIComponent(messageId)}`;
         let card;

@@ -1,5 +1,6 @@
 import type { Express } from 'express';
 import type { SessionReconnect } from '../../src/types.js';
+import type { ApprovalControl } from '../../src/approval-types.js';
 import { z } from 'zod';
 import { MediaError } from '../media.js';
 import { ImagePreviews, imagePreviewQuery } from '../image-previews.js';
@@ -25,6 +26,7 @@ export function installSessionRoutes(
   getReconnect?: (id: string) => SessionReconnect | undefined,
   hasProcessCleanup = false,
   getProjectPath?: (id: string) => Promise<string | undefined>,
+  approvals?: Pick<ApprovalControl, 'pendingThreadIds'>,
 ) {
   app.get('/api/overview', async (_req, res) => res.json(await source.overview()));
   app.get('/api/sessions', async (req, res) => {
@@ -46,6 +48,7 @@ export function installSessionRoutes(
           .optional(),
         archived: z.enum(['true', 'false', 'all']).optional(),
         subagents: z.enum(['true', 'false']).optional(),
+        pendingApprovals: z.literal('true').optional(),
         sort: z.enum(['recent', 'running']).optional(),
         offset: z.coerce.number().int().min(0).max(100000).optional(),
         limit: z.coerce.number().int().min(1).max(100).optional(),
@@ -53,7 +56,10 @@ export function installSessionRoutes(
       .strict()
       .safeParse(req.query);
     if (!parsed.success) return fail(res, 400, '筛选参数无效');
-    res.json(await source.list(parsed.data));
+    const { pendingApprovals, ...query } = parsed.data;
+    res.json(await source.list(query,
+      pendingApprovals && req.identity?.user.role === 'admin' ? approvals?.pendingThreadIds() : undefined,
+    ));
   });
   app.get('/api/sessions/:id', async (req, res) => {
     const id = String(req.params.id);

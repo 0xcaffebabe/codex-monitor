@@ -97,6 +97,7 @@ export function installWorkspaceRuntime(
     realtime.getReconnect,
     supportsProcessCleanup,
     control.projectPath,
+    desktop.approvals,
   );
   installWorkspaceExecutionRoutes(app, source);
   installTurnResultRoute(app, source);

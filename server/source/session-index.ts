@@ -167,9 +167,11 @@ export class SessionIndex {
     sort?: 'recent' | 'running';
     offset?: number;
     limit?: number;
-  }) {
+  }, pendingApprovals?: ReadonlySet<string>) {
     await this.refresh();
     let list = this.visible(query.subagents === 'true');
+    const needsApproval = (s: InternalSession) => !s.archived && !s.subagent && !!pendingApprovals?.has(s.id);
+    const active = (s: InternalSession) => s.status === 'running' || needsApproval(s);
     list = list.filter(
       (s) => query.archived === 'all' || s.archived === (query.archived === 'true'),
     );
@@ -181,18 +183,21 @@ export class SessionIndex {
     }
     if (query.project) list = list.filter((s) => s.cwd === query.project);
     if (query.status && query.status !== 'all')
-      list = list.filter((s) => s.status === query.status);
+      list = list.filter((s) => query.status === 'running' ? active(s) : s.status === query.status);
     list.sort(
       (a, b) =>
         (query.sort === 'recent'
           ? 0
-          : Number(b.status === 'running') - Number(a.status === 'running')) ||
+          : Number(active(b)) - Number(active(a))) ||
         b.updatedAt - a.updatedAt,
     );
     const offset = query.offset ?? 0,
       limit = query.limit ?? 60;
     return {
-      sessions: list.slice(offset, offset + limit).map((s) => publicSession(s)),
+      sessions: list.slice(offset, offset + limit).map((s) => ({
+        ...publicSession(s),
+        ...(needsApproval(s) && { hasPendingApproval: true as const }),
+      })),
       total: list.length,
       hasMore: offset + limit < list.length,
     };

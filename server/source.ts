@@ -61,8 +61,8 @@ export class CodexSource {
   overview() {
     return this.index.overview();
   }
-  list(query: Parameters<SessionIndex['list']>[0]) {
-    return this.index.list(query);
+  list(query: Parameters<SessionIndex['list']>[0], pendingApprovals?: ReadonlySet<string>) {
+    return this.index.list(query, pendingApprovals);
   }
   attentionSessions(since: number) {
     return this.index.attentionSessions(since);

@@ -19,7 +19,8 @@ export function projectPathKey(directory: string) {
 
 export const originKey = z.string().regex(/^[A-Za-z0-9_-]{43}$/);
 export const mainNodeOriginRequest = z.strictObject({
-  projectPath: z.string().min(1).max(4096),
+  // The Server supplies a project path only when resolving potential Main Node calls.
+  projectPath: z.string().min(1).max(4096).optional(),
   workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
   requestId: z.uuid(),
   threadId: z.uuid(),
@@ -30,6 +31,8 @@ export const mainNodeOriginRequest = z.strictObject({
 });
 
 export type MainNodeOriginRequest = z.infer<typeof mainNodeOriginRequest>;
+
+export const mcpOriginAttestation = z.strictObject({ state: z.literal('attested') });
 
 export const approvalPolicy = z.union([
   z.enum(['on-request', 'untrusted', 'never']),

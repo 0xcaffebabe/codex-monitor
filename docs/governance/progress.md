@@ -163,6 +163,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - Windows 隔离集成测试复现旧实现等待当前桌面轮次导致回执超时，修复后验证写入原轮次、重复回调去重、等待 Monitor 轮次交接及取消勾选后排队。构建通过。全量单元及接口测试有 316 项通过、4 项按平台条件跳过，Windows 启动器和在线更新用例超时。两项用例在基线和修复版独立复跑均通过。
 - 单独运行的桌面和移动端浏览器套件 49 项通过。Linux、macOS 和真实 Lark 投递未验证。
 
+### 合并推送清理快捷提示词
+
+- 网页会话的「代码协作」组与 Lark 完成卡片的 Git 按钮行共用提示词原文。完成卡片按原消息绑定投递到对应工作空间和会话。
+- 隔离 Chromium 定向回归 2 项通过，覆盖搜索、原文直发和铅笔填入后编辑发送。Lark 替身回归 11 项通过，覆盖三个按钮、回调授权、运行中排队、原文送达和 `help` 菜单的快捷操作范围。
+- 独立工作树从 `58aad67` 建立，随后更新至 `origin/main` 的 `c31618c`。mac-mini（Apple Silicon macOS 27.2.1、Node 26.14.0）上 `TMPDIR=/private/tmp npm run check` 通过，架构检查覆盖 299 个模块。单元及接口测试 339 项通过、3 项跳过，桌面和移动端 Chromium 测试 78 项通过、1 项跳过。真实 Lark 客户端、Windows、Linux、Safari、移动真机和生产环境待验证。
+
 ## G37 任务全览的分屏顶栏
 
 - 标题独占一行，状态、项目、运行计时和上下文用量放在下一行。百分比直接显示，点击圆环或百分比可查看 token 数。窄面板隐藏项目名，常规发送入口缩为图标。
@@ -359,13 +365,27 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - mac-mini（Apple Silicon macOS 27.2.1，Node 26.14.0）通过 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 299 个模块，339 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
 - `6327cd4` Server 与修复后的 Client 在隔离环境通过混合版本验证。10 MiB 的 PNG 内嵌，超过 10 MiB 且至多 20 MiB 的图片原样另发为文件，超过 20 MiB 的文件在上传前拦截。Windows、Linux、Safari、移动真机和生产投递待验证。
 
+## G59 Lark 私聊审批卡片与 Main Node 待审标记
+
+- 命令、文件修改、追加权限与 MCP 工具的待审请求由发起方 Client 提供。现有私聊授权可允许本次或拒绝，主会话列表在原会话行显示「待审批」。见 ADR-032。
+- 隔离 Server、两个 Client、独立 App Server 协议进程和 Lark 替身覆盖原进程答复、获准后的 MCP 建会话、拒绝时无创建、投递重试、回调重放、角色或收件人撤销、文件差异变更以及网页并发处理。桌面和 320 像素 Chromium 验证未选中行、进行中筛选和标记清除。
+- mac-mini 上用真实 Codex CLI 0.174.0、两个独立 Codex 数据目录、真实加密连接，以及本地 Lark 和 Responses 替身联调。两次任务从模拟 Lark 私聊启动 Main Node 原生会话。允许后 mac-mini 替身收到 `codex_monitor_create_session` 并执行首轮。拒绝后发起方收到 `user rejected MCP tool call`，目标未收到创建请求。两张卡片均原位更新。
+- 分支从 `6327cd4` 建立，交付基线为 `c31618c`，保留期间合入的执行记录、小屏布局、批量更新和完成通知附件修复。定向回归执行 `tsx --test --test-concurrency=2` 的审批、原生控制、通知和 Main Node 六个测试文件，以及 Main Node 主会话列表的桌面和移动用例。接口测试 49 项通过，Chromium 定向回归 5 项通过。
+- Apple Silicon mac-mini（macOS 27.2.1，Node 26.14.0，npm 11.21.3，Playwright 1.65.1）在 `c31618c` 基线上通过 `TMPDIR=/private/tmp npm run check`。生产构建与 302 个模块的架构检查通过。单元及接口 341 项通过、3 项按条件跳过，桌面及移动 Chromium 79 项通过、1 项按条件跳过。实际 Lark 租户、生产节点、Windows、Linux、Safari 和移动真机待验证。
+
 ## G60 Main Node 跨工作空间继承子会话权限
 
 - 从 `origin/main` 的 `c31618c` 开发。使用当前配置的 Main Node 项目及 App Server 运行时证据确认 `codex_monitor_create_session` 的发起轮次。目标 Client 确认等价权限后提交，回执沿用原请求 ID，见 ADR-033。
 - Apple Silicon Mac mini 上以 Codex CLI 0.174.0、两个隔离 Client 和模型及 Lark 替身验收。Web 和 Lark 并发创建的两个子会话均记录 `danger-full-access / disabled / on-request / user`。在主会话下一轮切换权限后，子会话记录工作区写及网络开启，写根为目标项目目录。定向回归覆盖只读、可联网只读启动、审批人、Monitor 续接、来源或版本不明、目标生效权限不一致、同 ID 重试、普通 MCP 手动权限和内部路由隔离。
 - 定向测试共 48 项通过。复核真实 CLI 路径可在隔离检出运行 `TMPDIR=/private/tmp MONITOR_TEST_CODEX_CLI="$(command -v codex)" npx tsx --test tests/main-node-child-permissions.test.ts`。
-- Mac mini 上以相同的临时目录和 CLI 参数运行 `npm run check` 通过。构建与 305 个生产模块的架构检查通过，342 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。
+- Mac mini 上以相同的临时目录和 CLI 参数在 `8de81dc` 运行 `npm run check` 通过。构建与 305 个生产模块的架构检查通过，342 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。
+- 合入前修复普通 MCP 调用依赖 Main Node Client 的问题。隔离基线在 Main Node 查询超时和真实连接断开的两种情况下均复现多余查询。修正后两种情况均由实际来源 Client 确认调用，保持显式权限且无需查询 Main Node。实际 Main Node 的伪造来源和旧来源回归继续通过。修正后 50 项定向测试、`npx tsc --noEmit` 和 305 个模块的架构检查通过。
 - Windows 运行时、真实 Lark、系统级托管权限配置和现网待部署验证。目标强制权限的拒绝路径用 App Server 响应替身验证。
+
+## Lark 审批、子会话权限与合并清理快捷操作集成
+
+- 以 `26c990a` 的主线集成 `5ed22a2`、`e1b4c97` 和 `32f6d1c`。保留 Lark 审批、Main Node 权限和执行记录的内部路由拦截，以及上游的执行记录和响应式详情布局。
+- mac-mini 的集成验证使用 `TMPDIR=/private/tmp` 和 `MONITOR_TEST_CODEX_CLI` 指向真实 Codex CLI 0.174.0 运行 `npm run check`。原生回归检查主会话的有效沙箱、网络和审批策略，以及 Main Node 离线和查询超时后的普通 MCP 创建。网页和 Lark 完成卡片回归检查「合并推送清理」共用的提示词。验证使用隔离 Client、模型和 Lark 替身。
 
 ## G62 Main Node 服务端批量等待轮次
 
@@ -379,6 +399,7 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 从 G62 的 `b3df8a6` 建立独立分支，合入权限透传 `8de81dc` 及 Lark 紫色成功卡 `0ffcdea`，保留原提交。使用实际 MCP 调用项核验登记，续跑读 ADR-036 的持久状态，并使用原队列和稳定续跑请求 ID。见 ADR-037。
 - 隔离 Codex App Server 0.174.0 实证覆盖派发两项、重复登记、发起轮次结束、两项齐备后原会话实际新开一轮、精确轮次回复和 Main Node 紫色卡与普通绿色卡。待审批重复上报只唤醒一次，解除且完成后再发最终汇总。已齐批次在父轮次活跃时排队，Server 重启与父节点重连后沿用原续跑 ID。补偿测试覆盖接受前后断线、投递结果不明以及配置和凭据失效。
 - 合入 `26c990a` 的分支在 Apple Silicon Mac mini、macOS 27.2.1、Node 26.14.0 上通过 `TMPDIR=/private/tmp MONITOR_TEST_CODEX_CLI=<隔离测试使用的 CLI 路径> npm run check`。架构检查覆盖 312 模块，355 项单元及接口测试和 78 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按现有条件跳过。
+- 验证期间合入新主线 `b368ad5`。保留 Lark 审批、普通 MCP 来源证明和主会话权限透传。合并后的 `npm run check` 使用同一真实 CLI fixture，通过 315 个模块架构检查、359 项单元及接口测试和 81 项桌面及移动 Chromium 测试，分别有 3 项和 1 项按现有条件跳过。组合回归也检查 Main Node 离线或查询超时后的普通 MCP 创建。生产 Server/Client、真实 Lark、Windows 和 Linux 待验证。
 
 ## 执行约束
 

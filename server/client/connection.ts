@@ -319,6 +319,7 @@ export class MonitorClient {
               notificationNamedStarts: true,
               larkHelp: true,
               larkNow: true,
+              approvalStatus: true,
               workspaceProcessCleanup: this.runtime.supportsProcessCleanup,
               clientUpdate: this.options.updates ? true : undefined,
             },

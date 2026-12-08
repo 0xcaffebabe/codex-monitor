@@ -280,9 +280,10 @@ test(
       service.app(req, res);
     });
     let detachGateway = service.gateway.attach(central.server, requestGuard(config));
-    const clients: MonitorClient[] = [];
+    const clients = new Set<MonitorClient>();
     const stores: DatabaseSync[] = [];
     const controls: NativeDesktopControl[] = [];
+    const appServerExits: Promise<void>[] = [];
     try {
       const owner = await service.auth.setup('owner', 'isolated-fixture-password');
       const device = service.auth.issue(owner, 'fixture');
@@ -368,6 +369,7 @@ test(
               CODEX_HOME: home,
             },
           });
+          appServerExits.push(new Promise((resolve) => child.once('close', () => resolve())));
           if (restrictedReply) {
             // Emulate a target where managed policy replaces the requested approval policy.
             const stdout = new PassThrough();
@@ -420,7 +422,7 @@ test(
           services: { control },
           reconnectMs: 20,
         });
-        clients.push(client);
+        clients.add(client);
         await waitFor(() => (client?.connected ? true : undefined), name + ' Client');
         return { workspaceId, projectId: saved.id as string, project, home, control, client };
       }
@@ -432,6 +434,7 @@ test(
       const child = await connect(
         'fixture-target',
         'sandbox_mode = "read-only"\napproval_policy = "never"',
+        true,
       );
       const locked = await connect(
         'fixture-locked',
@@ -466,14 +469,13 @@ test(
           assert.equal(result.state, 'succeeded', JSON.stringify(result));
           return result as { sessionId: string; requestId: string; turnId?: string };
         }, 'child receipt');
-      const approve = async (prompt: string) => {
+      const approve = async (prompt: string, control = main.control) => {
         const turn = await waitFor(() => turns.get(prompt), prompt + ' sampled turn');
         const approval = await waitFor(
-          () =>
-            main.control.approvals.list(turn.threadId).find(({ kind }) => kind === 'mcp-tool-call'),
+          () => control.approvals.list(turn.threadId).find(({ kind }) => kind === 'mcp-tool-call'),
           prompt + ' MCP approval',
         );
-        main.control.approvals.answer(turn.threadId, approval.id, 'accept');
+        control.approvals.answer(turn.threadId, approval.id, 'accept');
         return turn;
       };
       const snapshot = async (id: string, destination = child) =>
@@ -677,7 +679,7 @@ test(
         400,
       );
 
-      const requestJson = service.gateway.requestJson.bind(service.gateway);
+      let requestJson = service.gateway.requestJson.bind(service.gateway);
       service.gateway.requestJson = async (...args) =>
         args[3] === mainNodeOriginRoute ? { status: 404, body: null } : requestJson(...args);
       assert.equal(
@@ -803,10 +805,14 @@ test(
       assert.equal((await approvalStatus()).resumes.length, 1);
       childApproval.abort();
       finishApprovalChild();
-      await waitFor(async () => {
+      const afterApproval = await waitFor(async () => {
         const result = await approvalStatus();
         return result.resumes?.[1]?.state === 'sent' && result.resumes[1].reason === 'all_terminal' ? result : undefined;
       }, 'one final continuation after the approval clears and the child finishes');
+      await waitFor(
+        () => resumeTurns.find(({ requestId }) => requestId === afterApproval.resumes[1].requestId),
+        'the final continuation reaches the model',
+      );
       assert.equal(resumeTurns.filter(({ batchId }) => batchId === approvalBatch.batchId).length, 2);
 
       const readyText = 'fixture register already complete while the Main Node is active';
@@ -825,17 +831,93 @@ test(
       await waitFor(() => !main.client.connected ? true : undefined, 'parent disconnected from stopped fixture Server');
       finishParent();
       service = startService();
+      requestJson = service.gateway.requestJson.bind(service.gateway);
       detachGateway = service.gateway.attach(central.server, requestGuard(config));
       const ready = await waitFor(() => resumeTurns.find(({ batchId }) => batchId === readyBatch.batchId), 'queued continuation starts a fresh turn');
       assert.equal(ready.requestId, queued.resumes[0].requestId);
       assert.equal(ready.threadId, webId);
       assert.notEqual(ready.turnId, turns.get(readyText)?.turnId);
       assert.equal(resumeTurns.filter(({ batchId }) => batchId === readyBatch.batchId).length, 1);
+
+      for (const failure of ['timeout', 'offline']) {
+        await t.test('verified ordinary creation succeeds with Main Node ' + failure, async () => {
+          if (failure === 'offline') {
+            await main.client.close();
+            clients.delete(main.client);
+            await waitFor(
+              () =>
+                service.gateway
+                  .list(false)
+                  .some(({ id, online }) => id === main.workspaceId && !online)
+                  ? true
+                  : undefined,
+              'Main Node Client offline',
+            );
+          }
+          let mainLookups = 0;
+          service.gateway.requestJson = async (...args) => {
+            if (args[0] === main.workspaceId && args[3] === mainNodeOriginRoute) {
+              mainLookups++;
+              if (failure === 'timeout') return { status: 504, body: null };
+            }
+            return requestJson(...args);
+          };
+          try {
+            const prompt = 'fixture ordinary origin with Main Node ' + failure;
+            const request = queue(prompt, locked, 'danger-full-access');
+            const started = await api(
+              'POST',
+              '/api/workspaces/' + child.workspaceId + '/sessions',
+              {
+                requestId: randomUUID(),
+                projectId: child.projectId,
+                prompt,
+                permissionMode: 'read-only',
+              },
+            );
+            assert.equal(started.status, 200, await started.clone().text());
+            const origin = await approve(prompt, child.control);
+            await waitFor(async () => {
+              const state = await child.control.state('', origin.threadId);
+              return state.status !== 'active' ? true : undefined;
+            }, 'ordinary calling turn completed');
+            const call = requests.get(request.requestId);
+            assert.ok(call?.origin.startsWith(child.workspaceId + '.'));
+            assert.equal(
+              mainLookups,
+              0,
+              'ordinary creation queried the unrelated Main Node Client',
+            );
+            const created = await completed(request);
+            const effective = await snapshot(created.sessionId, locked);
+            assert.deepEqual(effective.sandbox, { type: 'danger-full-access' });
+            assert.equal(effective.approval, 'never');
+          } finally {
+            service.gateway.requestJson = requestJson;
+          }
+        });
+      }
+      assert.equal(
+        (
+          await mcp(
+            'create_session',
+            { ...unrelatedBody, requestId: randomUUID() },
+            undefined,
+            captured.metadata,
+          )
+        ).code,
+        'MAIN_NODE_SOURCE_UNVERIFIED',
+      );
+      assert.equal(
+        (await mcp('create_session', { ...first, requestId: randomUUID() })).state,
+        'succeeded',
+      );
     } finally {
       for (const release of releases) release();
       detachGateway();
       for (const client of clients) await client.close();
       for (const control of controls) control.close();
+      await Promise.all(appServerExits);
       for (const store of stores) store.close();
       await service.close();
       await Promise.all([closeHttp(central.server), closeHttp(model.server)]);

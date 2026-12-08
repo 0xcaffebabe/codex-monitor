@@ -1,7 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { User } from '../src/types.js';
 
-export type Identity = { user: User; sessionId: string; expiresAt: number };
+export type Identity = {
+  user: User;
+  sessionId: string;
+  expiresAt: number;
+  purpose?: 'lark-approval';
+};
 
 // Reserved operator name. Browser accounts cannot contain '#'.
 export const MCP_OPERATOR_NAME = '#MCP';

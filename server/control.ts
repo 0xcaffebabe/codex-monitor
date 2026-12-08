@@ -19,6 +19,7 @@ import { sessionPermissionModes } from '../src/approval-types.js';
 import { isAuthorizedDevice, MCP_OPERATOR_NAME, type ControlAuthorization } from './authorization.js';
 import { ProjectFiles } from './project-files.js';
 import { installProjectFileRoutes } from './http/project-file-routes.js';
+import { installApprovalRoutes } from './http/approval-routes.js';
 import { installAttentionRoute } from './http/attention-route.js';
 import { inheritedPermissions, mainNodeChildRoute, projectPathKey } from './main-node-permissions.js';
 import { installMainNodePermissionOrigin } from './http/main-node-permission-origin.js';
@@ -71,11 +72,11 @@ export function installControl(
     if (closed) throw new ControlError('服务正在停止，请稍后查询原请求结果。', true, 503);
     if (!allowed) throw new ControlError('登录或操作权限已失效，请重新登录。', false, 403);
   };
-  const writable = async (req: Request, id: string) => {
-    await authorize(req);
+  const writable = async (req: Request, id: string, check = authorize) => {
+    await check(req);
     await source.refresh(true);
     const session = await source.get(id);
-    await authorize(req);
+    await check(req);
     if (!session || session.archived || session.subagent)
       throw new ControlError('此会话已不可操作，请刷新会话列表。', false, 409);
     return session;
@@ -355,54 +356,11 @@ export function installControl(
       };
     }),
   );
-  app.get('/api/sessions/:id/approvals', admin, async (req, res) => {
-    try {
-      await authorize(req);
-      const id = String(req.params.id);
-      if (!(await source.get(id))) return res.status(404).json({ error: '找不到此会话' });
-      res.json({ available: !!bridge.approvals, requests: bridge.approvals?.list(id) ?? [] });
-    } catch (error) {
-      if (!(error instanceof ControlError)) throw error;
-      res.status(error.status).json({ error: error.message });
-    }
-  });
-  app.get('/api/sessions/:id/approvals/:approval', admin, async (req, res) => {
-    try {
-      await authorize(req);
-      const id = String(req.params.id);
-      if (!(await source.get(id))) return res.status(404).json({ error: '找不到此会话' });
-      if (!bridge.approvals) throw new ControlError('此 client 暂不支持网页审批。', false, 409);
-      res.json(bridge.approvals.get(id, String(req.params.approval)));
-    } catch (error) {
-      if (!(error instanceof ControlError)) throw error;
-      res.status(error.status).json({ error: error.message });
-    }
-  });
-  app.post('/api/sessions/:id/approvals/:approval', admin, async (req, res) => {
-    const parsed = z
-      .object({ decision: z.enum(['accept', 'decline']) })
-      .strict()
-      .safeParse(req.body);
-    if (!parsed.success || !validId(String(req.params.approval)))
-      return res.status(400).json({ error: '审批答复无效。' });
-    try {
-      const id = String(req.params.id);
-      await writable(req, id);
-      if (!bridge.approvals) throw new ControlError('此 client 暂不支持网页审批。', false, 409);
-      const before = bridge.approvals.get(id, String(req.params.approval));
-      const result = bridge.approvals.answer(id, before.id, parsed.data.decision);
-      if (before.state === 'pending')
-        appendAudit(
-          db,
-          `approval_${parsed.data.decision}:${before.id}`,
-          req.identity!.user.username,
-          req.ip ?? '',
-        );
-      res.json(result);
-    } catch (error) {
-      if (!(error instanceof ControlError)) throw error;
-      res.status(error.status).json({ error: error.message });
-    }
+  installApprovalRoutes(app, db, source, bridge.approvals, admin, authorize, writable, async (req) => {
+    const identity = req.identity!;
+    const active = () => !closed && !req.res?.destroyed && identity.expiresAt > Date.now();
+    if (!active() || !authorization || !(await authorization.device(identity)) || !active())
+      throw new ControlError('审批授权已失效。', false, 403);
   });
   app.get('/api/sessions/:id/control', admin, async (req, res) => {
     const id = String(req.params.id);
