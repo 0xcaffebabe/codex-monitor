@@ -14,6 +14,7 @@ import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { SessionRows } from './SessionRows';
 import { SessionScope } from './SessionScope';
+import { SessionSearch } from './SessionSearch';
 import type { WorkspaceModel } from './useWorkspace';
 
 export function SessionPanel({
@@ -143,24 +144,13 @@ export function SessionPanel({
           </div>
         </div>
       </div>
-      <div className="search-box">
-        <Search size={17} />
-        <input
-          ref={searchRef}
-          aria-label="搜索会话"
-          placeholder={scope ? '搜索此工作空间的会话' : '搜索会话'}
-          maxLength={200}
-          value={q}
-          onChange={(e) => setQ(e.target.value)}
-        />
-        {q ? (
-          <button className="icon-button" title="清除搜索" onClick={() => setQ('')}>
-            <X size={15} />
-          </button>
-        ) : (
-          <kbd>/</kbd>
-        )}
-      </div>
+      <SessionSearch
+        inputRef={searchRef}
+        label="搜索会话"
+        placeholder={scope ? '搜索此工作空间的会话' : undefined}
+        value={q}
+        onChange={setQ}
+      />
       {workspaces.length > 1 && (
         <div className="session-list-scope">
           <SessionScope
