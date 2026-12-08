@@ -325,11 +325,19 @@
   display: grid;
   gap: 4px;
 }
-.main-node-record-status > span {
+.main-node-record-session,
+.main-node-record-session > span {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   gap: 5px;
+}
+.main-node-record-session > span {
+  flex-wrap: wrap;
+}
+.main-node-record-session > time {
+  flex: none;
+  margin-inline-start: auto;
+  white-space: nowrap;
 }
 .main-node-record-delivery,
 .main-node-record-pages {

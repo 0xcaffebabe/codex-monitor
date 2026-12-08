@@ -119,15 +119,29 @@ for (const viewport of [
     await expect(records).toHaveAccessibleDescription('12 条执行记录');
     await expect(expandedEntry.locator('.main-node-execution-count')).toHaveText('12');
     await records.getByRole('button', { name: '上一页' }).tap();
-    const record = records.getByRole('button', { name: '窄屏检查任务' });
+    const card = records.getByRole('listitem').filter({ hasText: '窄屏检查任务' });
+    const record = card.getByRole('button', { name: '窄屏检查任务' });
     await expect(record).toBeVisible();
     const recordsBody = records.locator('.main-node-records-body');
     expect(
       await recordsBody.evaluate((element) => element.scrollHeight > element.clientHeight),
     ).toBe(true);
-    await record.scrollIntoViewIfNeeded();
+    await card.scrollIntoViewIfNeeded();
     await expect(record).toBeInViewport({ ratio: 1 });
     expect((await record.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    const activity = card.locator('.main-node-record-status time');
+    const delivery = card.locator('.main-node-record-delivery time');
+    await expect(activity).toHaveText('刚刚');
+    await expect(activity).toHaveAttribute('title', /^最后活跃于 /);
+    await expect(card.getByText('投递 2 次')).toBeVisible();
+    await expect(delivery).toHaveText(/^\d{1,2}月\d{1,2}日 \d{2}:\d{2}$/);
+    await expect(delivery).toHaveAttribute('datetime', new Date(firstDispatch).toISOString());
+    await expect(activity).toBeInViewport({ ratio: 1 });
+    await expect(delivery).toBeInViewport({ ratio: 1 });
+    const activityBox = (await activity.boundingBox())!;
+    const statusBox = (await card.getByText('进行中', { exact: true }).boundingBox())!;
+    expect(activityBox.x).toBeGreaterThan(statusBox.x + statusBox.width);
+    expect(activityBox.y + activityBox.height / 2).toBeCloseTo(statusBox.y + statusBox.height / 2, 0);
     expect(await timeline.boundingBox()).toEqual(before);
     await desk.screenshot(info, 'main-node-execution-records-mobile');
     await record.tap();

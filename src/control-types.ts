@@ -28,7 +28,7 @@ export type MainNodeExecutionLink = {
 export type MainNodeExecutionTarget = Pick<
   import('./types').Session,
   'title' | 'project' | 'status'
->;
+> & { updatedAt?: number };
 
 export type MainNodeExecution = MainNodeExecutionLink & {
   workspaceName: string | null;

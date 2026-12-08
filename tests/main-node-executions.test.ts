@@ -169,10 +169,12 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const main = fixture(),
     worker = fixture();
   const sourceProject = path.join(main.root, 'main-node');
+  const targetUpdatedAt = Date.now() - 120_000 + 0.25;
+  const targetSummary = { title: '更新任务台布局', project: 'codex-monitor', status: 'running' };
   main.state.prepare('UPDATE threads SET cwd=? WHERE id=?').run(sourceProject, ids.modern);
   worker.state
-    .prepare('UPDATE threads SET cwd=?,title=? WHERE id=?')
-    .run(path.join(worker.root, 'codex-monitor'), '更新任务台布局', ids.modern);
+    .prepare('UPDATE threads SET cwd=?,title=?,updated_at_ms=? WHERE id=?')
+    .run(path.join(worker.root, 'codex-monitor'), targetSummary.title, targetUpdatedAt, ids.modern);
   const config = {
     ...main.config,
     dataDir: path.join(main.root, 'central'),
@@ -239,6 +241,8 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const prefix = `/api/main-node/${target!.revision}/sessions/`;
   const executions = prefix + ids.modern + '/executions';
   const counts = `/api/main-node/${target!.revision}/execution-counts?ids=${ids.modern},${ids.legacy}`;
+  const summaryPath = `/api/sessions/${ids.modern}/main-node-execution-target`;
+  const activityPath = `${summaryPath}?includeUpdatedAt=1`;
   const expectedCounts = {
     state: 'available',
     counts: { [ids.modern]: { count: 1, limited: false } },
@@ -268,6 +272,10 @@ test('Main Node execution API enforces the configured source and obtains a scope
       404,
     );
   }
+  assert.equal(
+    (await get(activityPath.replace('/api/', `/api/workspaces/${to.workspace.id}/`))).status,
+    404,
+  );
 
   const response = await get(executions);
   assert.equal(response.status, 200);
@@ -289,14 +297,43 @@ test('Main Node execution API enforces the configured source and obtains a scope
         dispatchedAt: firstDispatch,
         target: {
           state: 'available',
-          session: { title: '更新任务台布局', project: 'codex-monitor', status: 'running' },
+          session: { ...targetSummary, updatedAt: targetUpdatedAt },
         },
       },
     ],
   });
 
-  // Older Clients return the existing missing-route response for the new projections.
   const forward = monitor.gateway.requestJson.bind(monitor.gateway);
+  const oldServerResponse = await forward(
+    to.workspace.id,
+    () => monitor.auth.authenticate(viewer.token),
+    'GET',
+    summaryPath,
+    undefined,
+    new AbortController().signal,
+  );
+  assert.deepEqual(oldServerResponse, { status: 200, body: { target: targetSummary } });
+
+  // Older Clients ignore the query, and an invalid optional time should also leave the summary usable.
+  for (const body of [
+    oldServerResponse.body,
+    { target: { ...targetSummary, updatedAt: 8.64e15 + 1 } },
+  ]) {
+    const responseOverride = t.mock.method(
+      monitor.gateway,
+      'requestJson',
+      (...args: Parameters<typeof forward>) =>
+        args[0] === to.workspace.id && args[3] === activityPath
+          ? Promise.resolve({ status: 200, body })
+          : forward(...args),
+    );
+    const result = (await (await get(executions)).json()) as MainNodeExecutions;
+    assert.equal(result.state, 'available');
+    assert.deepEqual(result.records[0]?.target, { state: 'available', session: targetSummary });
+    responseOverride.mock.restore();
+  }
+
+  // Clients predating the execution projections return the existing missing-route response.
   let legacy: string | undefined;
   const forwarded: string[] = [];
   monitor.gateway.requestJson = (...args) => {
