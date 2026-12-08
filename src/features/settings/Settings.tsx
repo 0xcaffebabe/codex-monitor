@@ -4,6 +4,7 @@ import { SettingsProps, useSettings } from './useSettings';
 import { Notifications } from './Notifications';
 import { Sub2ApiSettings } from './Sub2ApiSettings';
 import { McpSettings } from './McpSettings';
+import { MainNodeSettings } from './MainNodeSettings';
 
 export function Settings(props: SettingsProps) {
   const { user, overview, onClose } = props;
@@ -57,6 +58,7 @@ export function Settings(props: SettingsProps) {
           )}
           {user.role === 'admin' && (
             <>
+              <MainNodeSettings notify={props.notify} onChange={props.onMainNodeChange} />
               <Sub2ApiSettings notify={props.notify} onChange={props.onSub2ApiChange} />
               <Notifications notify={props.notify} />
               <McpSettings notify={props.notify} />

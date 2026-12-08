@@ -40,6 +40,7 @@ flowchart TD
 | 设计与布局 | `styles.css` 有序导入、`styles/*`、`shared/ui` | 保留 CSS 覆盖顺序；通用展示不反向依赖业务 feature |
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
 | MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/central-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具组合工作空间 API 和中心操作 |
+| Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
 | Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
 | 本机能力装配 | `workspace-runtime.ts` | 创建依赖并负责 close；不把业务继续堆进入口 |
@@ -60,6 +61,7 @@ flowchart TD
 | --- | --- | --- |
 | 用户、密码、登录设备、审计 | Server AuthStore / monitor.sqlite | 设备到期、撤销和角色变更必须在执行时复核 |
 | MCP token 和请求指纹 | McpCredentials / Server monitor.sqlite | 管理员换发或撤销，Server 按当前凭据签发工作空间授权。Client 保存执行回执 |
+| Main Node 配置 | Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。配置变更后旧任务台提交会被拒绝 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |

@@ -91,6 +91,7 @@ export function installWorkspaceRuntime(
     previews,
     realtime.getReconnect,
     supportsProcessCleanup,
+    control.projectPath,
   );
   installUsageRoutes(app, usage);
   const desktopWatchdog = config.desktopAutoStart

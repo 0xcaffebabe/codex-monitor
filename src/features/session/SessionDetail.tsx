@@ -31,6 +31,9 @@ export function Detail(
     linkedQuestion?: { workspaceName: string; observed: boolean; current?: AttentionRequest };
     workspaceName?: string;
     workspaceId?: string;
+    offline?: boolean;
+    canSend?: boolean;
+    messageUrl?: string;
     activeSessions?: AttentionSession[];
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
     overview?: {
@@ -65,7 +68,7 @@ export function Detail(
     workspaceId,
     overview,
   } = props;
-  const offline = !!overview && !connected;
+  const offline = !!props.offline || (!!overview && !connected);
   const model = useTimeline({
     ...props,
     visible: !overview?.hidden,
@@ -77,7 +80,9 @@ export function Detail(
   const { setFollow, session } = model;
   const threadId = overview?.sessionId ?? session?.id;
   const control = useSessionControl(
-    !newSession && !overview?.hidden && !offline && user.role === 'admin' ? threadId : undefined,
+    !newSession && !overview?.hidden && !offline && props.canSend !== false && user.role === 'admin'
+      ? threadId
+      : undefined,
     session?.status,
     workspaceId,
   );
@@ -276,6 +281,7 @@ export function Detail(
               threadId={threadId}
               workspaceId={workspaceId}
               control={control}
+              messageUrl={props.messageUrl}
               context={page?.context}
               overview={overview && {
                 title: `${props.workspaceName} · ${overview.title}`,

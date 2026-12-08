@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api, post } from '../../api';
 import type { Overview, User } from '../../types';
+import type { MainNodeSettings } from '../../control-types';
 
 export type SettingsProps = {
   user: User;
@@ -9,6 +10,7 @@ export type SettingsProps = {
   notify: (s: string) => void;
   workspaceAvailable?: boolean;
   onSub2ApiChange?: () => void;
+  onMainNodeChange?: (settings: MainNodeSettings) => void;
 };
 export function useSettings({ user, notify }: SettingsProps) {
   const [devices, setDevices] = useState<

@@ -4,6 +4,7 @@ import { AuthStore } from './auth.js';
 import type { Config } from './config.js';
 import { installAccountApi } from './http/account-api.js';
 import { installFrontend } from './http/frontend.js';
+import { installMainNodeRoutes } from './http/main-node-routes.js';
 import { WorkspaceGateway } from './workspaces/gateway.js';
 import { NotificationService } from './notifications/service.js';
 import type { LarkTransport } from './notifications/lark.js';
@@ -23,6 +24,7 @@ export function createMonitorServer(
   const sub2api = installAccountApi(app, auth, config);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport, services.larkReplyListener);
   const gateway = new WorkspaceGateway(auth, notifications);
+  installMainNodeRoutes(app, auth, gateway);
   const mcpCredentials = new McpCredentials(auth.db);
   notifications.startSession = (input, signal) => gateway.startLarkSession(input, signal);
   notifications.workspaceName = (id) => gateway.store.get(id)?.name;
