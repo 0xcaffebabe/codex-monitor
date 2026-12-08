@@ -1,6 +1,10 @@
-import { CloudUpload, GitCommitHorizontal, Monitor, Upload } from 'lucide-react';
+import { CloudUpload, GitCommitHorizontal, GitMerge, Monitor, Upload } from 'lucide-react';
 import type { ReactNode } from 'react';
-import { commitAndPushCodeShortcut, commitCodeShortcut } from '../../shared/git-commit-shortcuts';
+import {
+  commitAndPushCodeShortcut,
+  commitCodeShortcut,
+  mergePushCleanupShortcut,
+} from '../../shared/git-commit-shortcuts';
 
 export type PromptShortcut = {
   id: string;
@@ -53,5 +57,12 @@ export const promptShortcuts: PromptShortcut[] = [
     group: '代码协作',
     icon: <Upload size={17} />,
     keywords: ['git', 'commit', 'push', '提交推送'],
+  },
+  {
+    ...mergePushCleanupShortcut,
+    description: '合并回主分支并清理工作树，或直接提交推送',
+    group: '代码协作',
+    icon: <GitMerge size={17} />,
+    keywords: ['git', 'commit', 'merge', 'push', 'worktree'],
   },
 ];

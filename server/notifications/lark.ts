@@ -1,4 +1,4 @@
-import { gitCommitShortcuts } from '../../src/shared/git-commit-shortcuts.js';
+import { completionGitShortcuts } from '../../src/shared/git-commit-shortcuts.js';
 import { fromMarkdown } from 'mdast-util-from-markdown';
 import type { Nodes } from 'mdast';
 import { larkMarkdown } from './lark-markdown.js';
@@ -130,7 +130,7 @@ export function larkCardFromMarkdown(
           {
             tag: 'column_set' as const,
             flex_mode: 'flow',
-            columns: gitCommitShortcuts.map(({ id, label }) => ({
+            columns: completionGitShortcuts.map(({ id, label }) => ({
               tag: 'column',
               elements: [{
                 tag: 'button',
