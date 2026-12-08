@@ -31,8 +31,8 @@ export class ClientAccess implements WorkspaceAuth {
     }
   }
   open(identity: Identity) {
-    this.syncUser(identity.user);
-    if (!this.shared) {
+    if (!identity.purpose) this.syncUser(identity.user);
+    if (!this.shared && !identity.purpose) {
       this.db
         .prepare(
           `INSERT INTO sessions VALUES(?,?,?,?,?,?,?) ON CONFLICT(id)

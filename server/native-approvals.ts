@@ -290,6 +290,17 @@ export class NativeApprovals implements ApprovalControl {
       )
       .map((entry) => structuredClone(entry.view));
   }
+  pendingThreadIds() {
+    const now = Date.now();
+    return new Set([...this.entries.values()].flatMap(({ view }) =>
+      view.state === 'pending' && view.expiresAt > now ? [view.threadId] : [],
+    ));
+  }
+  settled() {
+    return [...this.entries.values()].flatMap(({ view: { id, threadId, turnId, state, decision } }) =>
+      state === 'pending' ? [] : [{ id, threadId, turnId, state, decision }],
+    );
+  }
   get(threadId: string, id: string) {
     const entry = this.entries.get(id);
     if (!entry || entry.view.threadId !== threadId)
@@ -333,6 +344,7 @@ export class NativeApprovals implements ApprovalControl {
           ...details,
         ];
         view.canAccept = details.some((detail) => detail.label === '文件');
+        view.revision = (view.revision ?? 0) + 1;
       }
     }
   }

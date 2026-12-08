@@ -29,6 +29,10 @@ import type { NotificationAttachmentRef, NotificationAttachmentResult } from '..
 import { LarkDeliveryError } from '../notifications/lark.js';
 import { larkRequestId, type LarkReplyResult, type LarkReplySubmission, type LarkStartResult, type LarkStartSubmission } from '../notifications/lark-replies.js';
 import type { HelpSnapshot } from '../notifications/help-snapshot.js';
+import {
+  approvalSnapshot, larkApprovalResult, larkApprovalsPath, isLarkApprovalsPath,
+  type LarkApprovalAnswer,
+} from '../notifications/approval-snapshot.js';
 import type { LarkNowRead, LarkNowResult } from '../../src/types.js';
 import {
   CLIENT_UPDATE_TIMEOUT_MS,
@@ -85,6 +89,7 @@ type Peer = {
   larkHelp: boolean;
   helpReads: Map<string, (snapshot?: HelpSnapshot) => void>;
   larkNow: boolean;
+  approvalStatus: boolean;
   nowReads: Map<string, (result?: LarkNowResult) => void>;
   replies: Map<string, PendingLarkReply>;
   workspaceProcessCleanup: boolean;
@@ -167,6 +172,7 @@ export class WorkspaceGateway {
         ...workspace,
         online: !!peer?.ready,
         ...(peer?.ready && peer.workspaceProcessCleanup && { workspaceProcessCleanup: true }),
+        ...(peer?.ready && peer.approvalStatus && { approvalStatus: true }),
         ...(includeUpdates && workspace.id !== 'local' && {
           clientUpdateSupported: !!(peer?.ready && peer.clientUpdate),
           clientUpdate: this.clientUpdate(workspace.id)?.status,
@@ -278,6 +284,7 @@ export class WorkspaceGateway {
       larkHelp: false,
       helpReads: new Map(),
       larkNow: false,
+      approvalStatus: false,
       nowReads: new Map(),
       replies: new Map(),
       workspaceProcessCleanup: false,
@@ -323,6 +330,7 @@ export class WorkspaceGateway {
           peer.notificationNamedStarts = !!frame.capabilities?.notificationNamedStarts;
           peer.larkHelp = !!frame.capabilities?.larkHelp;
           peer.larkNow = !!frame.capabilities?.larkNow;
+          peer.approvalStatus = !!frame.capabilities?.approvalStatus;
           peer.workspaceProcessCleanup =
             (frame.platform === 'win32' || frame.platform === 'darwin') &&
             !!frame.capabilities?.workspaceProcessCleanup;
@@ -573,6 +581,49 @@ export class WorkspaceGateway {
     const response = await this.submitLarkMessage(input, signal);
     return response.result === 'sent' && !response.sessionId ? { result: 'unknown' } : response;
   }
+  async readLarkApprovals(workspaceId: string, userId: string, allowed: () => boolean, signal: AbortSignal) {
+    const response = await this.larkApprovalRequest(workspaceId, userId, allowed, signal);
+    if (response.status === 200) return approvalSnapshot.safeParse(response.body).data;
+  }
+
+  async answerLarkApproval(workspaceId: string, userId: string, allowed: () => boolean, signal: AbortSignal,
+    approval: { threadId: string; id: string }, answer: LarkApprovalAnswer) {
+    const response = await this.larkApprovalRequest(workspaceId, userId, allowed, signal, { approval, answer });
+    return {
+      status: response.status,
+      result: response.status === 200 ? larkApprovalResult.safeParse(response.body).data : undefined,
+    };
+  }
+
+  private async larkApprovalRequest(workspaceId: string, userId: string, allowed: () => boolean,
+    signal: AbortSignal, action?: { approval: { threadId: string; id: string }; answer: LarkApprovalAnswer }):
+      Promise<{ status: number; body?: unknown }> {
+    const peer = this.peers.get(workspaceId);
+    if (!this.store.get(workspaceId)) return { status: 404 };
+    if (!peer?.ready) return { status: 503 };
+    if (!peer.approvalStatus) return { status: 409 };
+    const timeout = action ? 2300 : 5000;
+    const expiresAt = Date.now() + timeout;
+    const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(timeout)]);
+    const sessionId = randomUUID();
+    const authorize: Grant = () => {
+      if (this.closed || requestSignal.aborted || Date.now() >= expiresAt ||
+          !peer.ready || this.peers.get(workspaceId) !== peer || !allowed()) return null;
+      const actor = this.auth.db.prepare("SELECT username FROM users WHERE id=? AND role='admin'").get(userId);
+      return actor ? {
+        user: { id: userId, username: String(actor.username), role: 'admin' },
+        // The request deadline is enforced here. Leave room for Client clock skew in its loopback lease.
+        sessionId, expiresAt: expiresAt + 60_000, purpose: 'lark-approval',
+      } : null;
+    };
+    const route = action ? `${larkApprovalsPath}/${action.approval.threadId}/${action.approval.id}` : larkApprovalsPath;
+    try {
+      return await this.requestJson(workspaceId, authorize, action ? 'POST' : 'GET', route, action?.answer, requestSignal);
+    } finally {
+      peer.grants.delete(sessionId);
+    }
+  }
+
   readLarkStartProjects(workspaceId: string, userId: string, signal: AbortSignal) {
     const timeout = 8000;
     const expiresAt = Date.now() + timeout;
@@ -1054,6 +1105,7 @@ export class WorkspaceGateway {
     const pathname = route.split('?')[0];
     if (
       !workspacePath(req.method, route) ||
+      isLarkApprovalsPath(pathname) ||
       /^\/api\/sessions\/(?:main-node\/execution-counts|[A-Za-z0-9_-]+\/main-node-(?:executions|execution-target))$/i.test(pathname)
     )
       return fail(res, 404, '工作空间接口不存在');

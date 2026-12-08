@@ -1,7 +1,12 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { User } from '../src/types.js';
 
-export type Identity = { user: User; sessionId: string; expiresAt: number };
+export type Identity = {
+  user: User;
+  sessionId: string;
+  expiresAt: number;
+  purpose?: 'lark-approval';
+};
 
 export type WorkspaceAuth = {
   db: DatabaseSync;

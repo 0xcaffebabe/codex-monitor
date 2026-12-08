@@ -47,6 +47,7 @@ import {
 import { LarkHelp, type LarkHelpStartTarget } from './lark-help.js';
 import { LarkNow } from './lark-now.js';
 import { LarkReadTracker } from './lark-read-tracker.js';
+import { LarkApprovals, type LarkApprovalWorkspace } from './lark-approvals.js';
 import type { HelpSnapshot } from './help-snapshot.js';
 
 const LARK_REPLY_POLL_MS = 3_000;
@@ -93,6 +94,7 @@ export class NotificationService {
   private help = new LarkHelp();
   private now = new LarkNow();
   private larkReads: LarkReadTracker;
+  private approvals?: LarkApprovals;
   private replyConnection?: ReturnType<LarkReplyListener>;
   private replyDestination?: string;
   private replies = new Map<string, { accepted: Promise<string | undefined>; feedback: Promise<void> }>();
@@ -202,6 +204,13 @@ export class NotificationService {
     this.submitReply = submit;
     this.syncReplyListener();
   }
+  startApprovals(remote: LarkApprovalWorkspace) {
+    this.approvals = new LarkApprovals(this.db, this.app, remote, (config, openId) => {
+      const current = this.store.config();
+      return config.larkDestination === current.larkDestination && config.replyAdminId === current.replyAdminId &&
+        this.canUseLarkActions(current, openId);
+    });
+  }
   private syncReplyListener() {
     const config = this.store.config();
     const destination = !this.closed && this.submitReply && config.enabled && notificationConfigured(config)
@@ -213,7 +222,7 @@ export class NotificationService {
     const signal = this.destination.signal;
     this.replyConnection = destination
       ? this.listenForReplies(config, (event) => this.receiveReply(destination, event),
-        (event) => this.receiveCompletionAction(destination, event),
+        (event) => signal.aborted ? Promise.resolve(undefined) : this.receiveCardAction(destination, event),
         (event) => {
           if (signal.aborted || this.closed || this.replyDestination !== destination) return;
           const receipt = larkRead(this.store.config(), event);
@@ -221,7 +230,7 @@ export class NotificationService {
         })
       : undefined;
   }
-  private async receiveCompletionAction(destination: string, event: unknown): Promise<LarkActionResponse | undefined> {
+  private async receiveCardAction(destination: string, event: unknown): Promise<LarkActionResponse | undefined> {
     if (this.closed || destination !== this.replyDestination || !this.submitReply) return;
     const config = this.store.config();
     const callback = larkCardAction(config, event);
@@ -232,6 +241,8 @@ export class NotificationService {
       return { toast: { type: 'error', content: '此账号未获授权操作此卡片。' } };
     }
     const signal = this.larkActionSignal();
+    const approval = await this.approvals?.handle(config, callback, signal);
+    if (approval) return approval;
     const nowResponse = await this.now.handle(callback);
     if (nowResponse) return nowResponse;
     if (this.helpWorkspaces && this.readHelpSnapshot) {
@@ -775,6 +786,7 @@ export class NotificationService {
   }
   poll() {
     if (this.closed) return Promise.resolve();
+    const approvals = this.approvals?.poll(this.store.config(), this.larkActionSignal());
     if (this.readReplyStatus && !this.replyScan && this.replyDestination) {
       this.replyScan = this.scanLarkReplies()
         .catch(() => { /* Pending receipts are checked again on the next poll. */ })
@@ -783,15 +795,14 @@ export class NotificationService {
     if (!this.startScan && this.replyDestination && this.startSession) {
       this.startScan = this.scanLarkStarts().catch(() => {}).finally(() => { this.startScan = undefined; });
     }
-    if (this.busy) return this.busy;
-    this.busy = this.tick()
+    this.busy ??= this.tick()
       .catch(() => {
         /* Persisted work is retried on the next tick. */
       })
       .finally(() => {
         this.busy = undefined;
       });
-    return this.busy;
+    return approvals ? Promise.all([this.busy, approvals]).then(() => {}) : this.busy;
   }
   private async scanLarkStarts() {
     const config = this.store.config();
@@ -1072,6 +1083,6 @@ export class NotificationService {
     this.abort.abort();
     this.larkReads.reset();
     this.completions.close();
-    return Promise.allSettled([this.now.close(), this.busy, this.testTask, this.replyScan, this.startScan, ...this.starts.values(), ...[...this.replies.values()].map(({ feedback }) => feedback)]).then(() => {});
+    return Promise.allSettled([this.now.close(), this.approvals?.close(), this.busy, this.testTask, this.replyScan, this.startScan, ...this.starts.values(), ...[...this.replies.values()].map(({ feedback }) => feedback)]).then(() => {});
   }
 }

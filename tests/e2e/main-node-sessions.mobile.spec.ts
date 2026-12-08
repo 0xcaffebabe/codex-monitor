@@ -3,6 +3,28 @@ import { ids } from '../fixture.js';
 import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, test } from './monitor.js';
 
+test('Main Node shows pending approvals in the running filter at 320 pixels', async ({
+  page, signedIn: _signedIn, local,
+}, info) => {
+  await page.setViewportSize({ width: 320, height: 720 });
+  const list = await openMainNodeList(page, local.id);
+  const row = list.getByRole('link', { name: '检查旧版本会话解析', exact: true });
+  await expect(row).toBeVisible();
+  await list.getByRole('button', { name: '进行中', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  const signal = new AbortController();
+  const reply = local.control.approvals.request('item/commandExecution/requestApproval', {
+    threadId: ids.legacy, turnId: 'mobile-turn', itemId: 'mobile-approval', command: 'git status',
+  }, signal.signal);
+  await expect(row.getByText('待审批', { exact: true })).toBeVisible();
+  await expect(row).toHaveAccessibleDescription(/待审批/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+  await captureMainNodeList(page, info, 'main-node-approval-320px');
+  signal.abort();
+  await reply;
+  await expect(row).toHaveCount(0);
+});
+
 test('Main Node search, long titles and keyboard navigation fit a 320-pixel viewport', async ({
   page,
   signedIn: _signedIn,

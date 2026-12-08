@@ -482,11 +482,18 @@
   background: currentColor;
   border-radius: 50%;
 }
+.status.running,
+.status.pending-approval {
+  padding: 1px 6px;
+  border-radius: 5px;
+}
 .status.running {
   color: var(--success);
   background: var(--success-bg);
-  padding: 1px 6px;
-  border-radius: 5px;
+}
+.status.pending-approval {
+  color: var(--warning);
+  background: var(--warning-bg);
 }
 .status.failed {
   color: var(--danger);

@@ -43,6 +43,7 @@ export function useSessionList({
   subagents,
   workspaces,
   archived,
+  pendingApprovals,
   sort = 'running',
   pageSize = 60,
   enabled = true,
@@ -53,6 +54,7 @@ export function useSessionList({
   subagents: boolean;
   workspaces: ManagedWorkspace[];
   archived?: 'true' | 'false' | 'all';
+  pendingApprovals?: boolean;
   sort?: 'recent' | 'running';
   pageSize?: number;
   enabled?: boolean;
@@ -69,6 +71,7 @@ export function useSessionList({
     subagents: String(subagents),
   });
   if (sort === 'recent') params.set('sort', sort);
+  if (pendingApprovals) params.set('pendingApprovals', 'true');
   const search = params.toString();
 
   const refresh = useRef<(append?: boolean, preserveLoaded?: boolean) => Promise<void>>(() =>

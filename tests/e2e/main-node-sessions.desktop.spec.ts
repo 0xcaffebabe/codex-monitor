@@ -8,6 +8,47 @@ import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixt
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
+test('Main Node marks an unselected session until its last approval is answered', async ({
+  page, signedIn, local, monitor,
+}, info) => {
+  const other = await monitor.addWorkspace('另一个节点', '同 ID 的其他会话');
+  const list = await openMainNodeList(page, local.id);
+  const active = list.getByRole('link', { name: localTitle, exact: true });
+  await expect(active).toHaveAccessibleDescription(/进行中/);
+  const params = { threadId: ids.modern, turnId: 'turn-1', itemId: 'approvals-fixture' };
+  const signal = new AbortController().signal;
+  void other.control.approvals.request('item/commandExecution/requestApproval', params, signal);
+  const first = local.control.approvals.request('mcpServer/elicitation/request', {
+    ...params, mode: 'form', serverName: 'codex_monitor', message: '创建测试执行会话',
+    requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'codex_monitor_create_session' },
+  }, signal);
+  const second = local.control.approvals.request('item/commandExecution/requestApproval', params, signal);
+  await expect(active).toHaveAccessibleDescription(/待审批/);
+  await expect(active).not.toHaveAttribute('aria-current', 'page');
+  await list.getByRole('link', { name: '检查旧版本会话解析', exact: true }).click();
+  await expect(active.getByText('待审批', { exact: true })).toBeVisible();
+  await list.getByRole('button', { name: '进行中', exact: true }).click();
+  await expect(active).toHaveAccessibleDescription(/待审批/);
+  await captureMainNodeList(page, info, 'main-node-unselected-approval');
+
+  await active.click();
+  await signedIn.session.approval.getByRole('button', { name: '拒绝', exact: true }).first().click();
+  await expect(signedIn.session.allowOnce).toHaveCount(1);
+  await expect(active).toHaveAccessibleDescription(/待审批/);
+  await signedIn.session.approveOnce();
+  const decisions = await Promise.all([first, second]);
+  assertApprovalResponses(decisions);
+  await expect(active.getByText('待审批', { exact: true })).toHaveCount(0);
+  await expect(active).toHaveAccessibleDescription(/进行中/);
+  expect(other.control.approvals.list(ids.modern)).toHaveLength(1);
+});
+
+function assertApprovalResponses(decisions: unknown[]) {
+  const [mcp, command] = decisions as [{ action: string }, { decision: string }];
+  expect([mcp.action, command.decision].sort()).toEqual(['accept', 'decline']);
+}
+
 test('Main Node groups and searches scoped history beyond two pages', async ({
   page,
   signedIn: _signedIn,

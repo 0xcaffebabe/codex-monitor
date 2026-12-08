@@ -46,6 +46,11 @@ export function createMonitorServer(
     gateway.larkReplyStatus(workspaceId, userId, requestId, signal);
   notifications.readReplyDesktopChannel = (workspaceId, sessionId, signal) =>
     gateway.larkReplyDesktopChannel(workspaceId, sessionId, signal);
+  notifications.startApprovals({
+    workspaces: () => gateway.list(false),
+    read: gateway.readLarkApprovals.bind(gateway),
+    answer: gateway.answerLarkApproval.bind(gateway),
+  });
   notifications.startReplies((input, signal) => gateway.submitLarkReply(input, signal));
   const notificationActions = installNotificationRoutes(app, auth, notifications, ({ workspaceId, sessionId }) =>
     gateway.markCompletionRead(workspaceId, sessionId),

@@ -339,6 +339,14 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - mac-mini（Apple Silicon macOS 27.2.1，Node 26.14.0）通过 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 299 个模块，339 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
 - `6327cd4` Server 与修复后的 Client 在隔离环境通过混合版本验证。10 MiB 的 PNG 内嵌，超过 10 MiB 且至多 20 MiB 的图片原样另发为文件，超过 20 MiB 的文件在上传前拦截。Windows、Linux、Safari、移动真机和生产投递待验证。
 
+## G59 Lark 私聊审批卡片与 Main Node 待审标记
+
+- 命令、文件修改、追加权限与 MCP 工具的待审请求由发起方 Client 提供。现有私聊授权可允许本次或拒绝，主会话列表在原会话行显示「待审批」。见 ADR-032。
+- 隔离 Server、两个 Client、独立 App Server 协议进程和 Lark 替身覆盖原进程答复、获准后的 MCP 建会话、拒绝时无创建、投递重试、回调重放、角色或收件人撤销、文件差异变更以及网页并发处理。桌面和 320 像素 Chromium 验证未选中行、进行中筛选和标记清除。
+- mac-mini 上用真实 Codex CLI 0.174.0、两个独立 Codex 数据目录、真实加密连接，以及本地 Lark 和 Responses 替身联调。两次任务从模拟 Lark 私聊启动 Main Node 原生会话。允许后 mac-mini 替身收到 `codex_monitor_create_session` 并执行首轮。拒绝后发起方收到 `user rejected MCP tool call`，目标未收到创建请求。两张卡片均原位更新。
+- 分支从 `6327cd4` 建立，交付基线为 `c31618c`，保留期间合入的执行记录、小屏布局、批量更新和完成通知附件修复。定向回归执行 `tsx --test --test-concurrency=2` 的审批、原生控制、通知和 Main Node 六个测试文件，以及 Main Node 主会话列表的桌面和移动用例。接口测试 49 项通过，Chromium 定向回归 5 项通过。
+- Apple Silicon mac-mini（macOS 27.2.1，Node 26.14.0，npm 11.21.3，Playwright 1.65.1）在 `c31618c` 基线上通过 `TMPDIR=/private/tmp npm run check`。生产构建与 302 个模块的架构检查通过。单元及接口 341 项通过、3 项按条件跳过，桌面及移动 Chromium 79 项通过、1 项按条件跳过。实际 Lark 租户、生产节点、Windows、Linux、Safari 和移动真机待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

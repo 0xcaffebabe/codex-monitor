@@ -69,6 +69,7 @@ flowchart TD
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |
 | SSH SOCKS 隧道 | 启用代理的 MonitorClient 实例 | 隧道就绪后才连接 Server，隧道退出后随 WebSocket 退避重建，关闭 Client 时回收 |
 | 会话执行/审批 | NativeDesktopControl / native runtimes | 原请求进程/会话绑定，断连取消审批，禁止在替代进程重放 |
+| Lark 审批卡片 | Server LarkApprovals / `notification_lark_approval_cards` | 绑定原审批与私聊消息，存储安全摘要和已渲染状态。原始审批及一次性答复由 Client 持有 |
 | 控制请求/队列/附件绑定 | Client SQLite 的 control/queue/upload tables | 消息和上传各自按请求 ID 幂等，发送结果不确定时保留事实 |
 | Codex 会话与历史 | Codex SQLite / JSONL | 只读读取，可容忍版本差异/部分写入；Monitor 缓存不是事实权威 |
 | 会话索引/outline/图片缓存 | Source readers / ImagePreviews 实例 | 按来源版本失效，限制体积和并发，close 释放 |

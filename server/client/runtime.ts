@@ -6,6 +6,7 @@ import { installFrontend } from '../http/frontend.js';
 import { installWorkspaceRuntime, type WorkspaceServices } from '../workspace-runtime.js';
 import { ClientAccess } from './access.js';
 import { MAX_JSON_BODY } from '../transport/protocol.js';
+import { isLarkApprovalsPath } from '../notifications/approval-snapshot.js';
 
 export async function createClientRuntime(
   config: Config,
@@ -30,6 +31,7 @@ export async function createClientRuntime(
       token = header.startsWith('Bearer ') ? header.slice(7) : '';
     const identity = access.authenticate(token);
     if (!identity) return res.status(401).json({ error: '工作空间授权已失效' });
+    if (identity.purpose && !isLarkApprovalsPath(req.path)) return res.status(403).end();
     req.identity = identity;
     req.token = token;
     next();
