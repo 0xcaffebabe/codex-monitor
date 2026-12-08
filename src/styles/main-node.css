@@ -187,14 +187,10 @@
 .main-node-reader .message-composer {
   padding-inline: 16px;
 }
-.main-node-pane-header a,
-.main-node-settings-actions a {
+.main-node-pane-header a {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  color: var(--link);
-}
-.main-node-pane-header a {
   color: var(--ink);
   text-decoration: none;
 }

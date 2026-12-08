@@ -229,6 +229,14 @@
   .breadcrumb > svg:nth-child(3) {
     display: none;
   }
+  .main-node-shortcut {
+    min-height: 44px;
+    padding-inline: 5px;
+    border: 0;
+  }
+  .main-node-shortcut svg {
+    display: none;
+  }
   .connection {
     font-size: var(--font-meta);
     gap: 6px;

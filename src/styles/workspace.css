@@ -30,6 +30,24 @@
   white-space: nowrap;
   text-overflow: ellipsis;
 }
+.main-node-shortcut {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 32px;
+  padding-inline: 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  font-size: var(--font-meta);
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+.main-node-shortcut:hover {
+  background: var(--surface2);
+}
 .connection {
   margin-left: auto;
   display: flex;

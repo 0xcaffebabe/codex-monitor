@@ -17,6 +17,7 @@ import { Detail } from '../session/SessionDetail';
 import { Settings } from '../settings/Settings';
 import { UsageDashboard } from '../usage/UsageDashboard';
 import { AttentionBoard } from '../attention/AttentionBoard';
+import { MainNodeShortcut } from '../main-node/MainNodeShortcut';
 import { SessionPanel } from './SessionPanel';
 import { TaskDock } from './TaskDock';
 import { Sidebar } from './Sidebar';
@@ -151,6 +152,7 @@ export function Workspace(
             <ChevronRight size={13} />
             <strong>{creating ? '新建会话' : selected ? '会话详情' : title}</strong>
           </div>
+          <MainNodeShortcut />
           <div className="desktop-only desktop-layout-actions">
             <button className="icon-button" title="恢复自动布局" onClick={layout.reset}>
               <RotateCcw size={15} />

@@ -6,6 +6,7 @@ import { ClientManager } from './ClientManager';
 import { Brand } from '../../shared/ui/Brand';
 import { useState, useSyncExternalStore } from 'react';
 import { Settings } from '../settings/Settings';
+import { MainNodeShortcut } from '../main-node/MainNodeShortcut';
 import { useAttention } from '../attention/useAttention';
 import { useTaskWatches } from '../attention/useTaskWatches';
 import { CompletionNotifications } from '../notifications/CompletionNotifications';
@@ -80,19 +81,26 @@ export function WorkspaceHost(props: WorkspaceProps) {
           }
         />
       ) : (
-        <div className="workspace-empty">
-          <Brand />
-          <Monitor size={38} />
-          <h1>{model.activeId ? '工作空间不可用' : '连接你的工作空间'}</h1>
-          <p>
-            {model.error ||
-              (model.activeId
-                ? '此工作空间已移除，请切换到其他工作空间。'
-                : '添加 client 后，即可在这里集中查看和管理各台机器的 Codex 会话。')}
-          </p>
-          {controls}
-          <button onClick={() => setAccessOpen(true)}>设置与访问管理</button>
-          <button onClick={props.onLogout}>退出登录</button>
+        <div className="app-shell">
+          <main className="main">
+            <header className="topbar workspace-empty-topbar">
+              <Brand />
+              <MainNodeShortcut />
+            </header>
+            <div className="workspace-empty">
+              <Monitor size={38} />
+              <h1>{model.activeId ? '工作空间不可用' : '连接你的工作空间'}</h1>
+              <p>
+                {model.error ||
+                  (model.activeId
+                    ? '此工作空间已移除，请切换到其他工作空间。'
+                    : '添加 client 后，即可在这里集中查看和管理各台机器的 Codex 会话。')}
+              </p>
+              {controls}
+              <button onClick={() => setAccessOpen(true)}>设置与访问管理</button>
+              <button onClick={props.onLogout}>退出登录</button>
+            </div>
+          </main>
         </div>
       )}
       {overview && (
