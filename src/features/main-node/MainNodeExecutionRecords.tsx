@@ -1,6 +1,6 @@
 import { ChevronRight, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import { date, time } from '../../shared/format';
+import { date, relative, time } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
@@ -72,6 +72,8 @@ export function MainNodeExecutionRecords({
             }) => {
               const session = target.state === 'available' ? target.session : lastKnown;
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
+              const updatedAt = session?.updatedAt ?? 0;
+              const lastActive = new Date(updatedAt);
               return (
                 <li className="main-node-record" key={`${workspaceId}:${sessionId}`}>
                   {workspaceName ? (
@@ -95,12 +97,22 @@ export function MainNodeExecutionRecords({
                   <div className="main-node-record-status">
                     {target.state !== 'available' && <span>{unavailable[target.state]}</span>}
                     {session && (
-                      <span>
-                        {state === 'source-offline' || target.state !== 'available'
-                          ? '上次会话状态'
-                          : '会话状态'}
-                        <Status status={session.status} />
-                      </span>
+                      <div className="main-node-record-session">
+                        <span>
+                          {state === 'source-offline' || target.state !== 'available'
+                            ? '上次会话状态'
+                            : '会话状态'}
+                          <Status status={session.status} />
+                        </span>
+                        {lastActive.getTime() > 0 && (
+                          <time
+                            dateTime={lastActive.toISOString()}
+                            title={`最后活跃于 ${lastActive.toLocaleString('zh-CN')}`}
+                          >
+                            {relative(updatedAt)}
+                          </time>
+                        )}
+                      </div>
                     )}
                   </div>
                   <div className="main-node-record-delivery">

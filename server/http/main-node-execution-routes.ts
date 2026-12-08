@@ -64,12 +64,14 @@ const sessionStatus = z.enum([
   'idle',
   'stale',
 ]) satisfies z.ZodType<SessionStatus>;
+const targetUpdatedAt = z.number().positive().max(8.64e15).optional().catch(undefined);
 const targetSummary = z.strictObject({
   target: z
     .strictObject({
       title: z.string().max(500),
       project: z.string().max(1000),
       status: sessionStatus,
+      updatedAt: targetUpdatedAt,
     })
     .nullable(),
 });
@@ -111,6 +113,11 @@ export function installWorkspaceExecutionRoutes(
               title: session.title.slice(0, 500),
               project: session.project.slice(0, 1000),
               status: session.status,
+              // Older servers request the original strict summary without the query parameter.
+              updatedAt:
+                req.query.includeUpdatedAt === '1'
+                  ? targetUpdatedAt.parse(session.updatedAt)
+                  : undefined,
             }
           : null,
       };
@@ -136,7 +143,7 @@ async function executionTarget(
       entry.workspaceId,
       authorize,
       'GET',
-      `/api/sessions/${entry.sessionId}/main-node-execution-target`,
+      `/api/sessions/${entry.sessionId}/main-node-execution-target?includeUpdatedAt=1`,
       undefined,
       signal,
     );

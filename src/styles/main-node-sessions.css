@@ -6,7 +6,7 @@
   min-height: 0;
 }
 .main-node-content[data-detail='true'] .main-node-sessions {
-  flex: 0 0 clamp(280px, 31%, 400px);
+  flex: 0 0 clamp(216px, 20%, 300px);
 }
 .main-node-list-controls {
   padding-top: 14px;
