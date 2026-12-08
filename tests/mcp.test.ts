@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
-import { rmSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
+import os from 'node:os';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { passwordHash } from '../server/auth.js';
@@ -11,17 +13,20 @@ import { MonitorClient } from '../server/client/connection.js';
 import { ControlError } from '../server/control-error.js';
 import { requestGuard } from '../server/http/security.js';
 import { createMonitorServer } from '../server/server-app.js';
-import { FixtureDesktop, projectId } from './control-fixture.js';
+import { ApprovalFixtureDesktop } from './approval-fixture.js';
+import { seedComputerUse, screenshot } from './computer-use-fixture.js';
+import { projectId } from './control-fixture.js';
 import { fixture, ids } from './fixture.js';
+import { sub2ApiAdminKey, sub2ApiFixture, upstreamCredential } from './sub2api-fixture.js';
 
 const modern = '2026-07-28';
 const legacy = '2025-11-25';
 const accept = 'application/json, text/event-stream';
 
-async function setup(t: TestContext) {
+async function setup(t: TestContext, services?: Parameters<typeof createMonitorServer>[1]) {
   const central = fixture();
   const config = { ...central.config, dataDir: path.join(central.root, 'central') };
-  const service = createMonitorServer(config);
+  const service = createMonitorServer(config, services);
   const server = createServer(service.app);
   service.gateway.attach(server, requestGuard(config));
   server.listen(0, '127.0.0.1');
@@ -37,6 +42,11 @@ async function setup(t: TestContext) {
     for (const f of data) {
       f.close();
       rmSync(f.root, { recursive: true, force: true });
+      const key = createHash('sha256').update(path.resolve(f.data)).digest('hex').slice(0, 16);
+      rmSync(path.join(os.tmpdir(), 'codex-monitor-uploads-' + key), {
+        recursive: true,
+        force: true,
+      });
     }
   });
   const owner = await service.auth.setup('owner', 'an-isolated-password');
@@ -133,9 +143,13 @@ async function setup(t: TestContext) {
   async function connect(name: string, shared = false) {
     const local = fixture();
     data.push(local);
-    local.state.prepare('UPDATE threads SET title=? WHERE id=?').run(name, ids.modern);
+    const project = path.join(local.root, 'project');
+    mkdirSync(project);
+    local.state
+      .prepare('UPDATE threads SET title=?,cwd=? WHERE id=?')
+      .run(name, project, ids.modern);
     const registered = service.gateway.store.create(name);
-    const control = new FixtureDesktop(local);
+    const control = new ApprovalFixtureDesktop(local, 0, project);
     const client = await MonitorClient.start({
       config: local.config,
       serverUrl: base,
@@ -146,7 +160,7 @@ async function setup(t: TestContext) {
     });
     clients.push(client);
     await until(() => client.connected);
-    return { local, control, client, workspaceId: registered.workspace.id };
+    return { local, control, client, project, workspaceId: registered.workspace.id };
   }
   return { base, service, settings, issue, rpc, result, call, connect, login, viewer };
 }
@@ -167,7 +181,14 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
   assert.equal((await app.rpc(app.login, 'tools/list')).status, 401);
   const first = await app.issue();
   assert.deepEqual(await (await app.settings()).json(), { issuedAt: first.issuedAt });
-  assert.equal((await app.settings('GET', first.token)).status, 401);
+  for (const method of ['GET', 'POST', 'DELETE'])
+    assert.equal((await app.settings(method, first.token)).status, 401);
+  for (const route of ['/api/auth/me', '/api/auth/devices', '/api/users']) {
+    const response = await fetch(app.base + route, {
+      headers: { Authorization: 'Bearer ' + first.token },
+    });
+    assert.equal(response.status, 401);
+  }
   const users = await fetch(app.base + '/api/users', {
     headers: { Authorization: 'Bearer ' + app.login },
   });
@@ -200,7 +221,7 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
     ),
   );
   assert.equal(initialize.protocolVersion, legacy);
-  const names = [
+  const existing = [
     'append_message',
     'create_session',
     'get_request_receipt',
@@ -210,11 +231,25 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
     'list_workspaces',
     'read_session_messages',
   ].map((name) => 'codex_monitor_' + name);
+  let names: string[] | undefined;
   for (const version of [modern, legacy]) {
     const response = await app.rpc(first.token, 'tools/list', {}, version);
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const list = await app.result(response);
-    assert.deepEqual(list.tools.map((tool: { name: string }) => tool.name).sort(), names);
+    const actual = list.tools.map((tool: { name: string }) => tool.name).sort();
+    assert.ok(existing.every((name) => actual.includes(name)));
+    assert.ok(actual.includes('codex_monitor_upload_attachment'));
+    assert.ok(actual.includes('codex_monitor_get_usage'));
+    assert.ok(actual.includes('codex_monitor_set_notification_settings'));
+    assert.ok(
+      !actual.some((name: string) =>
+        /(?:^|_)(?:login|logout|password|devices?|users?|token)(?:_|$)|connection_key|raw_api/.test(
+          name,
+        ),
+      ),
+    );
+    if (names) assert.deepEqual(actual, names);
+    names = actual;
     assert.deepEqual(await app.call(first.token, 'list_workspaces', {}, version), {
       workspaces: [],
     });
@@ -224,6 +259,151 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
   assert.equal((await app.rpc(second.token, 'tools/list')).status, 200);
   assert.equal((await app.settings('DELETE')).status, 204);
   assert.equal((await app.rpc(second.token, 'tools/list')).status, 401);
+});
+
+test('MCP uploads caller bytes, binds them to the target workspace and retries without dispatching twice', async (t) => {
+  const app = await setup(t);
+  const a = await app.connect('receives files');
+  const b = await app.connect('other workspace');
+  const { workspaceId } = a;
+  const { token } = await app.issue();
+  const callerBytes = randomBytes(135 * 1024); // Larger than both the JSON API limit and a tunnel frame.
+  const callerFile = path.join(a.local.root, 'caller-input.bin');
+  writeFileSync(callerFile, callerBytes);
+  const request = {
+    workspaceId,
+    requestId: randomUUID(),
+    name: '测 试.bin',
+    contentBase64: readFileSync(callerFile).toString('base64'),
+  };
+  const upload = (input: object) => app.call(token, 'upload_attachment', input, legacy);
+  const [first, retry] = await Promise.all([upload(request), upload(request)]);
+  assert.deepEqual(first, retry);
+  const { id, size } = first.attachment;
+  assert.equal(size, callerBytes.length);
+  assert.equal(
+    (await upload({ ...request, contentBase64: 'dGVzdA==' })).code,
+    'REQUEST_ID_CONFLICT',
+  );
+  assert.equal((await upload({ ...request, contentBase64: '/////=' })).code, 'INVALID_ARGUMENT');
+  const other = await upload({ ...request, workspaceId: b.workspaceId });
+  assert.notEqual(other.attachment.id, id);
+
+  const create = {
+    workspaceId,
+    projectId,
+    requestId: randomUUID(),
+    prompt: 'first input',
+    attachments: [id],
+  };
+  const foreign = await app.call(token, 'create_session', {
+    ...create,
+    workspaceId: b.workspaceId,
+  });
+  assert.equal(foreign.state, 'failed');
+  assert.match(foreign.error, /附件不存在/);
+  assert.equal(b.control.creates, 0);
+  const [created, createdAgain] = await Promise.all([
+    app.call(token, 'create_session', create),
+    app.call(token, 'create_session', create),
+  ]);
+  assert.equal(created.state, 'succeeded');
+  assert.deepEqual(createdAgain, created);
+  assert.equal(a.control.creates, 1);
+  const { sessionId } = created;
+  const history = () => app.call(token, 'read_session_messages', { workspaceId, sessionId });
+  const sent = (await history()).messages.find((m: { role: string }) => m.role === 'user').text;
+  const destination = sent.split('\n').at(-1).slice(2);
+  assert.notEqual(destination, callerFile);
+  assert.deepEqual(readFileSync(destination), callerBytes);
+  assert.equal(
+    (await app.call(token, 'remove_attachment', { workspaceId, attachmentId: id })).code,
+    'CONFLICT',
+  );
+  assert.equal(
+    (
+      await app.call(token, 'read_attachment', {
+        workspaceId: b.workspaceId,
+        attachmentId: id,
+      })
+    ).code,
+    'INVALID_ARGUMENT',
+  );
+  let offset: number | null = 0;
+  const chunks: Buffer[] = [];
+  do {
+    const result = await app.call(token, 'read_attachment', {
+      workspaceId,
+      attachmentId: id,
+      offset,
+    });
+    chunks.push(Buffer.from(result.contentBase64, 'base64'));
+    offset = result.nextOffset as number | null;
+  } while (offset !== null);
+  assert.deepEqual(Buffer.concat(chunks), callerBytes);
+
+  const second = await upload({
+    ...request,
+    name: 'followup.txt',
+    requestId: randomUUID(),
+    contentBase64: Buffer.from('follow-up bytes').toString('base64'),
+  });
+  const append = {
+    workspaceId,
+    sessionId,
+    requestId: randomUUID(),
+    prompt: '/goal literal with attachment',
+    attachments: [second.attachment.id],
+    nextTurn: true,
+  };
+  a.control.compacting = true;
+  assert.equal((await app.call(token, 'append_message', append)).state, 'queued');
+  assert.equal(
+    (await app.call(token, 'append_message', { ...append, attachments: [id] })).code,
+    'REQUEST_ID_CONFLICT',
+  );
+  assert.equal(
+    (
+      await app.call(token, 'append_message', {
+        ...append,
+        sessionId: ids.modern,
+        workspaceId: b.workspaceId,
+      })
+    ).code,
+    'INVALID_ARGUMENT',
+  );
+  const { token: newToken } = await app.issue();
+  a.control.compacting = false;
+  await until(
+    async () =>
+      (
+        await app.call(newToken, 'get_request_receipt', {
+          workspaceId,
+          requestId: append.requestId,
+        })
+      ).state === 'succeeded',
+  );
+  assert.equal((await app.call(newToken, 'append_message', append)).state, 'succeeded');
+  assert.equal(a.control.sends, 2);
+  const latest = await app.call(newToken, 'read_session_messages', { workspaceId, sessionId });
+  const followup = latest.messages.find(
+    (m: { role: string; text: string }) => m.role === 'user' && m.text.startsWith('/goal literal'),
+  );
+  assert.equal(readFileSync(followup.text.split('\n').at(-1).slice(2), 'utf8'), 'follow-up bytes');
+
+  const unused = await app.call(newToken, 'upload_attachment', {
+    ...request,
+    requestId: randomUUID(),
+    contentBase64: '',
+  });
+  assert.equal(unused.attachment.size, 0);
+  assert.deepEqual(
+    await app.call(newToken, 'remove_attachment', {
+      workspaceId,
+      attachmentId: unused.attachment.id,
+    }),
+    { workspaceId, status: 204, data: null },
+  );
 });
 
 test('MCP reads workspace-specific SQLite and JSONL history through the encrypted gateway', async (t) => {
@@ -371,5 +551,287 @@ test('MCP reuses existing Client writes, deduplication and receipts across token
       requestId: partial.requestId,
     }),
     outcome,
+  );
+});
+
+test('MCP control, project, terminal and usage tools use the same workspace APIs as the web', async (t) => {
+  const app = await setup(t);
+  const { workspaceId, control, project, local } = await app.connect('control workspace');
+  const { token } = await app.issue();
+  const call = (tool: string, args: object = {}) => app.call(token, tool, { workspaceId, ...args });
+  const session = { sessionId: ids.modern };
+  assert.equal((await call('get_workspace_overview')).data.source.available, true);
+  assert.equal((await call('get_attention')).data.available, true);
+  assert.equal((await call('get_control_options')).data.projects[0].id, projectId);
+  assert.equal((await call('list_models')).data.models[0].model, 'gpt-6.1-sol');
+  assert.equal(
+    (await call('list_sessions', { archived: 'true' })).sessions[0].sessionId,
+    ids.archived,
+  );
+  assert.equal(
+    (await call('list_sessions', { q: 'control workspace' })).sessions[0].sessionId,
+    ids.modern,
+  );
+  const detail = (await call('read_session_timeline', session)).data;
+  assert.equal(detail.session.id, ids.modern);
+  assert.ok(detail.events.length > 0);
+  assert.equal((await call('read_session_outline', session)).status, 200);
+  assert.equal((await call('get_usage', { refresh: true, limit: 3 })).status, 200);
+  const exported = await call('export_session', { ...session, length: 128 });
+  assert.match(exported.mimeType, /text\/markdown/);
+  assert.equal(Buffer.from(exported.contentBase64, 'base64').length, 128);
+  assert.equal(exported.nextOffset, 128);
+
+  const git = (...args: string[]) => execFileSync('git', args, { cwd: project, stdio: 'ignore' });
+  const file = path.join(project, 'fixture.txt');
+  git('init', '-b', 'main');
+  git('config', 'user.email', 'fixture@example.test');
+  git('config', 'user.name', 'Monitor test');
+  writeFileSync(file, 'original\n');
+  git('add', 'fixture.txt');
+  git('commit', '-qm', 'fixture commit');
+  git('branch', 'test-branch');
+  const target = { type: 'project', projectId };
+  assert.ok(
+    (await call('list_project_files', { target, search: 'fixture' })).data.entries.some(
+      (entry: { name: string }) => entry.name === 'fixture.txt',
+    ),
+  );
+  assert.equal(
+    (await call('list_project_files', { target, path: '../' })).code,
+    'INVALID_ARGUMENT',
+  );
+  assert.equal((await call('list_git_branches', { target })).status, 200);
+  assert.equal((await call('switch_git_branch', { target, branch: 'test-branch' })).status, 200);
+  writeFileSync(file, 'modified fixture\n');
+  assert.match(JSON.stringify((await call('read_git', session)).data), /fixture\.txt/);
+  assert.match(
+    JSON.stringify((await call('read_git', { ...session, path: 'fixture.txt' })).data),
+    /modified fixture/,
+  );
+  const report = path.join(project, 'report.png');
+  const image = Buffer.from(screenshot.split(',')[1], 'base64');
+  writeFileSync(report, image);
+  local.append('[Fixture image](<' + report + '>)');
+  seedComputerUse(local.home, local.hist);
+  const events = (await call('read_session_timeline', { ...session, limit: 30 })).data.events;
+  const referenced = events.find((event: { files?: unknown[] }) => event.files?.length);
+  const link = { ...session, itemId: referenced.id, linkId: referenced.files[0].id };
+  assert.equal((await call('preview_session_file', link)).data.kind, 'image');
+  const imageRead = await call('download_session_file', { ...link, view: 'image' });
+  assert.deepEqual(Buffer.from(imageRead.contentBase64, 'base64'), image);
+  assert.ok((await call('read_computer_use', session)).data.steps.length > 0);
+  const screen = await call('read_session_image', {
+    ...session,
+    source: 'computer-use',
+    itemId: 'cu-0',
+    index: 0,
+  });
+  assert.deepEqual(Buffer.from(screen.contentBase64, 'base64'), image);
+
+  const command = (command: string, input: object = {}) =>
+    call('run_session_command', { ...session, requestId: randomUUID(), command, ...input });
+  assert.equal((await command('goal.set', { prompt: 'goal from MCP' })).data.state, 'succeeded');
+  assert.match(JSON.stringify((await call('get_session_goal', session)).data), /goal from MCP/);
+  assert.equal((await command('goal.clear')).data.state, 'succeeded');
+  assert.equal((await command('compact')).data.state, 'succeeded');
+  assert.equal(control.compactions, 1);
+  const activeTurn = (await call('get_session_control', session)).data.turnId;
+  assert.ok(activeTurn);
+  local.hist
+    .prepare("UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE turn_id=?")
+    .run(activeTurn);
+  assert.equal((await command('interrupt', { turnId: activeTurn })).data.state, 'succeeded');
+  assert.equal(control.interruptions, 1);
+
+  control.compacting = true;
+  const queuedId = randomUUID();
+  await call('append_message', {
+    ...session,
+    requestId: queuedId,
+    prompt: 'cancel this',
+    nextTurn: true,
+  });
+  assert.equal(
+    (await call('manage_request', { requestId: queuedId, action: 'cancel' })).data.state,
+    'cancelled',
+  );
+  control.compacting = false;
+  const approval = await call('append_message', {
+    ...session,
+    requestId: randomUUID(),
+    prompt: 'APPROVAL_TEST:file',
+  });
+  assert.equal(approval.state, 'succeeded');
+  const pending = (await call('read_approvals', session)).data.requests[0];
+  assert.equal(pending.kind, 'file-change');
+  assert.equal(
+    (await call('read_approvals', { ...session, approvalId: pending.id })).data.id,
+    pending.id,
+  );
+  assert.equal(
+    (await call('answer_approval', { ...session, approvalId: pending.id, decision: 'accept' })).data
+      .state,
+    'answered',
+  );
+  await until(() => {
+    try {
+      return (
+        readFileSync(path.join(local.root, 'approval-output', ids.modern + '.txt'), 'utf8') ===
+        'approved\n'
+      );
+    } catch {
+      return false;
+    }
+  });
+
+  const terminal = { ...session, terminalId: randomUUID() };
+  assert.equal((await call('open_terminal', { ...terminal, cols: 80, rows: 24 })).status, 201);
+  const webTerminal = await fetch(
+    app.base +
+      '/api/workspaces/' +
+      workspaceId +
+      '/sessions/' +
+      ids.modern +
+      '/terminal/' +
+      terminal.terminalId +
+      '?after=0',
+    { headers: { Authorization: 'Bearer ' + app.login } },
+  );
+  assert.equal(webTerminal.status, 404);
+  const echo =
+    process.platform === 'win32' ? "Write-Output ('MCP'+':PTY')\r" : "printf '%s:%s\\n' MCP PTY\r";
+  assert.equal((await call('write_terminal', { ...terminal, data: echo })).status, 204);
+  await until(async () => (await call('read_terminal', terminal)).data.data.includes('MCP:PTY'));
+  assert.equal((await call('resize_terminal', { ...terminal, cols: 90, rows: 25 })).status, 204);
+  assert.equal((await call('close_terminal', terminal)).status, 204);
+
+  const status = (await app.call(token, 'get_workspaces_status', {})).workspaces[0];
+  assert.equal(status.attachmentRequests, true);
+  const preview = await call('preview_process_cleanup');
+  assert.ok(
+    status.workspaceProcessCleanup
+      ? Array.isArray(preview.data.groups)
+      : preview.code === 'CONFLICT',
+  );
+});
+
+test('MCP notification and Sub2API changes share the Server settings and its existing authorization', async (t) => {
+  const deliveries: unknown[] = [];
+  const app = await setup(t, {
+    larkTransport: async (url, init) => {
+      const endpoint = new URL(String(url));
+      if (endpoint.pathname.endsWith('/tenant_access_token/internal'))
+        return Response.json({ code: 0, tenant_access_token: 'fixture-token', expire: 7200 });
+      if (endpoint.pathname.endsWith('/files'))
+        return Response.json({ code: 0, data: { file_key: 'file_test' } });
+      deliveries.push(JSON.parse(String(init?.body)));
+      return Response.json({ code: 0, data: { message_id: 'om_fixture' } });
+    },
+    larkReplyListener: () => ({
+      close() {},
+      getConnectionStatus: () => ({ state: 'connected', reconnectAttempts: 0 }),
+    }),
+  });
+  const { workspaceId, control } = await app.connect('settings workspace');
+  const { token } = await app.issue();
+  const call = (tool: string, args: object = {}) => app.call(token, tool, args);
+  assert.deepEqual(Object.keys((await call('get_server_settings')).data), ['serverBuildCommitAt']);
+  assert.equal((await call('update_server')).code, 'CONFLICT');
+  assert.equal((await call('update_workspace_client', { workspaceId })).code, 'CONFLICT');
+  assert.equal(
+    (await call('rename_workspace', { workspaceId, name: 'renamed fixture' })).data.ok,
+    true,
+  );
+  assert.equal((await call('list_workspaces')).workspaces[0].name, 'renamed fixture');
+
+  const notificationConfig = {
+    enabled: true,
+    provider: 'lark',
+    publicUrl: 'https://monitor.example.test/',
+  };
+  assert.equal(
+    (await call('set_notification_settings', notificationConfig)).code,
+    'INVALID_ARGUMENT',
+  );
+  const configured = await fetch(app.base + '/api/notifications', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      ...notificationConfig,
+      enabled: false,
+      appId: 'cli_fixture',
+      appSecret: 'fixture-app-secret',
+      replyOpenIds: ['ou_fixture'],
+    }),
+  });
+  assert.equal(configured.status, 200);
+  const notification = await call('set_notification_settings', {
+    ...notificationConfig,
+    completionMode: 'watched',
+  });
+  assert.equal(notification.data.settings.enabled, true);
+  assert.doesNotMatch(JSON.stringify(notification), /fixture-app-secret/);
+  assert.equal(
+    (await call('get_notifications')).data.settings.publicUrl,
+    notificationConfig.publicUrl,
+  );
+  assert.equal((await call('test_notification')).data.ok, true);
+  assert.ok(deliveries.length > 0);
+
+  const watch = { workspaceId, sessionId: ids.modern, watched: true };
+  assert.equal((await call('set_notification_watch', watch)).data.watches.length, 1);
+  assert.equal((await call('list_notification_watches')).data.watches.length, 1);
+  const completions = app.service.notifications.completions;
+  completions.publish([
+    {
+      id: 999,
+      workspaceId,
+      workspaceName: 'settings workspace',
+      sessionId: ids.modern,
+      title: 'MCP fixture complete',
+      status: 'completed',
+      completedAt: Date.now(),
+    },
+  ]);
+  const snapshot = (await call('list_completion_notifications')).data;
+  assert.ok(snapshot.notifications.some((notice: { id: number }) => notice.id === 999));
+  const dismissed = await call('dismiss_completion_notifications', {
+    generation: snapshot.generation,
+    ids: [999],
+    markRead: true,
+  });
+  assert.ok(dismissed.data.notifications.every((notice: { id: number }) => notice.id !== 999));
+  await until(() => control.readThreads.includes(ids.modern));
+
+  const sub2api = await sub2ApiFixture();
+  t.after(sub2api.close);
+  assert.equal((await call('get_sub2api_settings')).data.configured, false);
+  assert.equal(
+    (await call('set_sub2api_settings', { baseUrl: sub2api.baseUrl, adminKey: sub2ApiAdminKey }))
+      .data.configured,
+    true,
+  );
+  const dates = { startDate: '2026-11-20', endDate: '2026-11-20', timezone: 'Asia/Shanghai' };
+  for (const [tool, args] of [
+    ['list_sub2api_accounts', {}],
+    ['get_sub2api_account_credits', { accountId: 41 }],
+    ['get_sub2api_account_details', { accountId: 41, platform: 'openai' }],
+    ['list_sub2api_keys', dates],
+    ['list_sub2api_calls', { ...dates, userId: '1' }],
+  ] as const) {
+    const output = await call(tool, args);
+    assert.ok(output.data, JSON.stringify(output));
+    assert.doesNotMatch(
+      JSON.stringify(output),
+      new RegExp(sub2ApiAdminKey + '|' + upstreamCredential),
+    );
+  }
+  assert.equal((await call('clear_sub2api_settings')).data.configured, false);
+  await app.settings('DELETE');
+  assert.equal(
+    (await app.rpc(token, 'tools/call', { name: 'codex_monitor_get_notifications', arguments: {} }))
+      .status,
+    401,
   );
 });

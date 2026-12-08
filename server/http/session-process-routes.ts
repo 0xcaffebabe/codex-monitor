@@ -19,7 +19,7 @@ import { admin, fail } from './access.js';
 
 const route = '/api/sessions/:id/processes';
 const workspaceRoute = '/api/sessions/process-cleanup';
-const cleanup = z
+export const sessionProcessSelection = z
   .object({
     revision: z.hash('sha256'),
     processes: z
@@ -36,10 +36,10 @@ const cleanup = z
       .refine((list) => new Set(list.map(({ pid }) => pid)).size === list.length),
   })
   .strict();
-const workspaceCleanup = z
+export const workspaceProcessSelection = z
   .object({
     groups: z
-      .array(cleanup.extend({ sessionId: z.string().refine(validId) }))
+      .array(sessionProcessSelection.extend({ sessionId: z.string().refine(validId) }))
       .min(1)
       .max(sessionProcessLimit)
       .refine((groups) => {
@@ -73,9 +73,9 @@ export function installSessionProcessRoutes(
     if (req.method !== 'GET' && req.method !== 'POST') return next();
     const id = req.params.id === undefined ? undefined : String(req.params.id);
     const single =
-      req.method === 'POST' && id !== undefined ? cleanup.safeParse(req.body) : undefined;
+      req.method === 'POST' && id !== undefined ? sessionProcessSelection.safeParse(req.body) : undefined;
     const batch =
-      req.method === 'POST' && id === undefined ? workspaceCleanup.safeParse(req.body) : undefined;
+      req.method === 'POST' && id === undefined ? workspaceProcessSelection.safeParse(req.body) : undefined;
     if (
       (id !== undefined && !validId(id)) ||
       Object.keys(req.query).length ||

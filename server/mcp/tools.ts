@@ -1,41 +1,37 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import { McpServer, type CallToolResult } from '@modelcontextprotocol/server';
+import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { registerCentralTools, type McpCentralServices } from './central-tools.js';
+import type { McpCredentials } from './credentials.js';
+import { readOnly, toolError, toolResult, write } from './results.js';
+import { registerWorkspaceTools } from './workspace-tools.js';
 import type { createMcpWorkspace } from './workspace.js';
 import {
+  appendFields,
+  attachment,
+  createFields,
+  hasMessage,
   messageLimit,
   messagePage,
-  projectId,
   projectList,
-  prompt,
   receiptDetails,
   requestId,
   sessionId,
   sessionLimit,
   sessionList,
-  sessionStatus,
+  sessionFilters,
+  uploadFields,
   workspaceId,
   type McpWorkspaceRequest,
 } from './protocol.js';
 
 const cursorSchema = z.string().max(61);
 const nextCursor = cursorSchema.nullable();
-const readOnly = { readOnlyHint: true };
-const write = { readOnlyHint: false, idempotentHint: true };
-
-function toolResult(data: object): CallToolResult {
-  return {
-    content: [{ type: 'text', text: JSON.stringify(data) }],
-    structuredContent: data as Record<string, unknown>,
-  };
-}
-
-function toolError(code: string, message: string): CallToolResult {
-  return { isError: true, content: [{ type: 'text', text: JSON.stringify({ code, message }) }] };
-}
 
 export function createMonitorMcpTools(
   workspace: ReturnType<typeof createMcpWorkspace>,
+  central: McpCentralServices,
+  credentials: Pick<McpCredentials, 'identity'>,
   credentialId: string,
   signal: AbortSignal,
 ) {
@@ -123,7 +119,7 @@ export function createMonitorMcpTools(
       description: 'List active and past primary sessions by most recent update in one workspace.',
       inputSchema: z.strictObject({
         workspaceId,
-        status: sessionStatus.optional(),
+        ...sessionFilters,
         cursor: cursorSchema.optional(),
         limit: sessionLimit.optional(),
       }),
@@ -134,11 +130,20 @@ export function createMonitorMcpTools(
       }),
       annotations: readOnly,
     },
-    ({ workspaceId, status, cursor, limit = 20 }) => {
-      const scope = JSON.stringify(['sessions', workspaceId, status]);
+    ({ workspaceId, status, cursor, limit = 20, ...filters }) => {
+      const scope = JSON.stringify([
+        'sessions',
+        workspaceId,
+        status,
+        ...(Object.keys(filters).length ? [filters] : []),
+      ]);
       const offset = cursor === undefined ? 0 : readCursor(scope, cursor);
       if (offset === undefined) return invalidCursor();
-      return invoke(workspaceId, { operation: 'listSessions', status, offset, limit }, scope);
+      return invoke(
+        workspaceId,
+        { operation: 'listSessions', status, offset, limit, ...filters },
+        scope,
+      );
     },
   );
 
@@ -186,34 +191,54 @@ export function createMonitorMcpTools(
 
   const receiptOutput = receiptDetails.extend({ workspaceId });
   server.registerTool(
+    'codex_monitor_upload_attachment',
+    {
+      description:
+        'Upload a file from the calling machine into a workspace. Use its attachment.id when creating or appending a message. Reuse the same UUID requestId, name, type and bytes after a connection failure.',
+      inputSchema: z.strictObject({ workspaceId, ...uploadFields }),
+      outputSchema: z.strictObject({ workspaceId, attachment }),
+      annotations: { ...write, destructiveHint: false },
+    },
+    async ({ workspaceId, ...input }) => {
+      const result = await workspace.upload(workspaceId, credentialId, input, signal);
+      return 'operation' in result
+        ? toolError(result.code, result.message)
+        : toolResult({ workspaceId, ...result });
+    },
+  );
+  server.registerTool(
     'codex_monitor_create_session',
     {
       description:
-        'Create a Codex session in a listed project and submit its first text message. Generate a UUID requestId once and reuse it for retries and receipt lookup.',
-      inputSchema: z.strictObject({ workspaceId, projectId, prompt, requestId }),
+        'Create a Codex session in a listed project and submit its first message with optional uploaded attachments. Use an empty prompt for an attachment-only message. Reuse the same UUID requestId and arguments for retries.',
+      inputSchema: z.strictObject({ workspaceId, ...createFields }).refine(hasMessage),
       outputSchema: receiptOutput,
       annotations: write,
     },
-    ({ workspaceId, ...input }) => invoke(workspaceId, { operation: 'createSession', ...input }),
+    ({ workspaceId, attachments, ...input }) =>
+      invoke(workspaceId, {
+        operation: 'createSession',
+        ...input,
+        ...(attachments?.length && { attachments }),
+      }),
   );
 
   server.registerTool(
     'codex_monitor_append_message',
     {
       description:
-        'Send a text message to an existing Codex session. Set nextTurn to wait for the active turn to finish. Generate a UUID requestId once and reuse it for retries and receipt lookup.',
-      inputSchema: z.strictObject({
-        workspaceId,
-        sessionId,
-        prompt,
-        requestId,
-        nextTurn: z.boolean().optional(),
-      }),
+        'Send literal text and optional uploaded attachments to an existing Codex session. Set nextTurn to wait for the active turn to finish. Use an empty prompt for an attachment-only message. Reuse the same UUID requestId and arguments for retries.',
+      inputSchema: z.strictObject({ workspaceId, ...appendFields }).refine(hasMessage),
       outputSchema: receiptOutput,
       annotations: write,
     },
-    ({ workspaceId, nextTurn = false, ...input }) =>
-      invoke(workspaceId, { operation: 'appendMessage', nextTurn, ...input }),
+    ({ workspaceId, nextTurn = false, attachments, ...input }) =>
+      invoke(workspaceId, {
+        operation: 'appendMessage',
+        nextTurn,
+        ...input,
+        ...(attachments?.length && { attachments }),
+      }),
   );
 
   server.registerTool(
@@ -227,5 +252,7 @@ export function createMonitorMcpTools(
     },
     ({ workspaceId, requestId }) => invoke(workspaceId, { operation: 'getReceipt', requestId }),
   );
+  registerWorkspaceTools(server, workspace, credentialId, signal);
+  registerCentralTools(server, central, credentials, credentialId, signal);
   return server;
 }

@@ -784,8 +784,10 @@ export function installControl(
     const parsed = schema
         .extend({
           ...modelFields,
-          channel: z.literal('desktop').optional(),
+        channel: z.enum(['desktop', 'auto']).optional(),
           permissionMode: z.enum(sessionPermissionModes).optional(),
+        literal: z.literal(true).optional(),
+        nextTurn: z.literal(true).optional(),
         })
         .refine(hasModelForThinking)
         .safeParse(req.body),
@@ -798,7 +800,7 @@ export function installControl(
     if (!session) return res.status(404).json({ error: '找不到此会话' });
     if (session.archived || session.subagent)
       return res.status(409).json({ error: '归档或内部子代理会话不能发送消息。' });
-    if (parsed.data.channel && !bridge.desktopChannel)
+    if (parsed.data.channel === 'desktop' && !bridge.desktopChannel)
       return res
         .status(409)
         .json({ state: 'failed', error: '此客户端暂不支持桌面通道，请更新客户端后重试。' });
@@ -806,7 +808,7 @@ export function installControl(
     if (permissionMode && (!bridge.messagePermissions || parsed.data.channel === 'desktop'))
       return res.status(400).json({ error: '仅 Monitor 通道支持切换会话权限。' });
     const text = parsed.data.prompt;
-    if (text.startsWith('/')) {
+    if (text.startsWith('/') && !parsed.data.literal) {
       if (parsed.data.channel)
         return res.status(400).json({ error: '桌面通道用于普通消息，请取消勾选后使用斜杠指令。' });
       if (parsed.data.model)
@@ -835,10 +837,18 @@ export function installControl(
           error:
             '可用指令：/compact、/goal、/goal 目标内容、/goal pause|resume|clear、/help。目标最多 4000 字符。',
         });
-      return mutate(req, res, parsed.data, id, () => command(req, id, name!, objective));
+      return mutate(req, res, { requestId: parsed.data.requestId, prompt: text }, id, () =>
+        command(req, id, name!, objective),
+      );
     }
     try {
       await authorize(req);
+      const channel = parsed.data.channel === 'auto'
+        ? (await larkReplyDesktopChannel(id).catch(() => false) ? 'desktop' : undefined)
+        : parsed.data.channel;
+      if (parsed.data.channel === 'auto') await authorize(req);
+      if (channel === 'desktop' && permissionMode)
+        return res.status(400).json({ error: '仅 Monitor 通道支持切换会话权限。' });
       const { httpStatus, ...receipt } = await messages.submit(
         req.identity!.user.id,
         req.ip ?? '',
@@ -848,8 +858,9 @@ export function installControl(
           prompt: compose(req, parsed.data),
           ...(parsed.data.model ? { model: parsed.data.model } : {}),
           ...(parsed.data.thinking ? { thinking: parsed.data.thinking } : {}),
-          ...(parsed.data.channel ? { channel: parsed.data.channel } : {}),
+          ...(channel ? { channel } : {}),
           ...(permissionMode ? { permissionMode } : {}),
+          ...(parsed.data.nextTurn ? { nextTurn: true } : {}),
         },
       );
       res.status(httpStatus).json(receipt);
@@ -863,6 +874,7 @@ export function installControl(
       .extend({
         projectId: z.uuid(),
         asGoal: z.boolean().optional(),
+        literal: z.literal(true).optional(),
         permissionMode: z.enum(sessionPermissionModes).optional(),
         ...modelFields,
         channel: z.literal('desktop').optional(),
@@ -871,7 +883,7 @@ export function installControl(
       .safeParse(req.body);
     if (!parsed.success || !hasContent(parsed.data))
       return res.status(400).json({ error: '请选择项目，并输入最多 12000 字符的消息或上传附件。' });
-    const goalCommand = /^\/goal(?:\s|$)/.test(parsed.data.prompt);
+    const goalCommand = !parsed.data.literal && /^\/goal(?:\s|$)/.test(parsed.data.prompt);
     const asGoal = !!parsed.data.asGoal || goalCommand;
     const prompt = goalCommand ? parsed.data.prompt.slice(5).trim() : parsed.data.prompt;
     if (

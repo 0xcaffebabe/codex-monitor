@@ -1,0 +1,143 @@
+# Codex Monitor MCP
+
+管理员在「设置与访问管理 → MCP」签发全局 token。客户端使用 Streamable HTTP 连接 Server 的 `/mcp`，每次请求携带 `Authorization: Bearer <token>`。支持 `2026-07-28` 和 `2025-11-25` 两个协议版本。内置的 MCP 管理员身份作用于所有已注册工作空间，工作空间仍按本机的会话范围、附件归属、权限和平台能力校验。远程连接使用 HTTPS。
+
+带附件的调用需要更新 Server 和目标 Client。`codex_monitor_get_workspaces_status` 返回 `attachmentRequests` 能力标记。旧版 Client 继续提供它原有的会话读写和回执接口。需要新版 Client 的操作会返回 `CLIENT_UPGRADE_REQUIRED`。
+
+## 上传、创建和追加
+
+1. 在调用方机器上读取文件，编码为标准 Base64。用 `codex_monitor_upload_attachment` 发送 `workspaceId`、`name`、`contentBase64` 和调用方生成的 UUID `requestId`，可选 `type`。单文件最多 20 MiB，反向代理须接受 Base64 编码后的 JSON 请求体，例如 28 MiB。
+2. 使用返回的 `attachment.id` 调用 `codex_monitor_create_session` 或 `codex_monitor_append_message`。`attachments` 是同一工作空间内最多 10 个互不重复的附件 ID。只发送附件时传 `prompt: ""`。
+3. 调用时为创建和追加各生成独立的 UUID `requestId`。断线后使用原工作空间、请求 ID 和参数重试。查询 `codex_monitor_get_request_receipt` 可以得到会话 ID 和投递状态。`succeeded` 表示 Codex 已接收操作，`queued` 表示待发送，`unknown` 表示提交结果待确认。已知的新会话 ID 会出现在首条消息待确认的回执中。
+
+上传重试复用原工作空间、请求 ID、文件名、类型和内容。已保存的上传会返回原附件 ID，复用请求 ID 提交不同内容会报冲突。上传绑定、文件清理和附件重用遵循网页规则。上传、创建和追加分别使用各自的请求 ID。附件随消息受理后，移除接口会拒绝删除。
+
+创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`，默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。创建后可轮询 `codex_monitor_get_session`，`state: "syncing"` 表示本机会话索引正在同步。
+
+### 可执行示例
+
+保存下面的脚本为 `monitor-mcp-example.mjs`。先设置 `MONITOR_MCP_URL` 为完整 `/mcp` 地址并从安全来源设置 `MONITOR_MCP_TOKEN`。直接运行脚本列出工作空间，传入工作空间 ID 列出项目。提供完整参数后，脚本会上传两个文件并请 Codex 分别在首条和追加消息中读取它们。重试时沿用同一个计划文件和原附件。
+
+```sh
+node monitor-mcp-example.mjs
+node monitor-mcp-example.mjs "$workspace_id"
+node monitor-mcp-example.mjs "$workspace_id" "$project_id" ./requests.json ./first.txt ./follow-up.txt
+```
+
+```js
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { basename } from 'node:path';
+import { setTimeout as wait } from 'node:timers/promises';
+
+const [workspaceId, projectId, planPath, firstPath, followUpPath] = process.argv.slice(2);
+const { MONITOR_MCP_URL: url, MONITOR_MCP_TOKEN: token } = process.env;
+const protocolVersion = '2025-11-25';
+let id = 0;
+if (!url || !token) throw new Error('请设置 MONITOR_MCP_URL 和 MONITOR_MCP_TOKEN。');
+
+async function rpc(method, params) {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: {
+      Authorization: 'Bearer ' + token,
+      'Content-Type': 'application/json',
+      Accept: 'application/json, text/event-stream',
+      ...(method !== 'initialize' && { 'MCP-Protocol-Version': protocolVersion }),
+    },
+    body: JSON.stringify({ jsonrpc: '2.0', id: ++id, method, params }),
+  });
+  const text = await response.text();
+  if (!response.ok) throw new Error(response.status + ' ' + text);
+  const message = JSON.parse(response.headers.get('Content-Type').includes('text/event-stream')
+    ? text.split('\n').find((line) => line.startsWith('data: ')).slice(6)
+    : text);
+  if (message.error) throw new Error(JSON.stringify(message.error));
+  return message.result;
+}
+
+async function call(tool, args) {
+  const result = await rpc('tools/call', { name: 'codex_monitor_' + tool, arguments: args });
+  if (result.isError) throw new Error(result.content[0].text);
+  return result.structuredContent;
+}
+
+await rpc('initialize', { protocolVersion, capabilities: {}, clientInfo: { name: 'example', version: '1' } });
+if (!workspaceId) {
+  console.log(await call('list_workspaces', {}));
+} else if (!projectId) {
+  console.log(await call('list_projects', { workspaceId }));
+} else {
+  if (!planPath || !firstPath || !followUpPath) throw new Error('请提供计划文件和两个附件路径。');
+  if (!existsSync(planPath)) {
+    writeFileSync(planPath, JSON.stringify({
+      workspaceId, projectId, firstUpload: randomUUID(), create: randomUUID(),
+      followUpUpload: randomUUID(), append: randomUUID(),
+    }), { flag: 'wx', mode: 0o600 });
+  }
+  const plan = JSON.parse(readFileSync(planPath, 'utf8'));
+  if (plan.workspaceId !== workspaceId || plan.projectId !== projectId)
+    throw new Error('计划文件属于另一个工作空间或项目。');
+  async function upload(path, requestId) {
+    const { attachment } = await call('upload_attachment', {
+      workspaceId, requestId, name: basename(path), contentBase64: readFileSync(path).toString('base64'),
+    });
+    return attachment.id;
+  }
+
+  const created = await call('create_session', {
+    workspaceId, projectId, requestId: plan.create,
+    prompt: '请读取首条消息的附件并概述内容。',
+    attachments: [await upload(firstPath, plan.firstUpload)],
+  });
+  console.log(created);
+  if (created.state === 'succeeded') {
+    const { sessionId } = created;
+    let session;
+    for (let attempt = 0; attempt < 15; attempt++) {
+      session = await call('get_session', { workspaceId, sessionId });
+      if (session.state === 'available') break;
+      await wait(1000);
+    }
+    if (session?.state !== 'available') throw new Error('会话仍在同步，请稍后用同一个计划文件重试。');
+    const appended = await call('append_message', {
+      workspaceId, sessionId, requestId: plan.append, nextTurn: true,
+      prompt: '请读取这条消息的附件。',
+      attachments: [await upload(followUpPath, plan.followUpUpload)],
+    });
+    console.log(appended);
+    console.log(await call('get_request_receipt', { workspaceId, requestId: plan.append }));
+  }
+}
+```
+
+## 工具索引
+
+工具名均以 `codex_monitor_` 开头。`tools/list` 返回每项工具的参数标准、可选字段和描述。
+
+| 功能 | 工具名后缀 |
+| --- | --- |
+| 工作空间与项目 | `list_workspaces`、`get_workspaces_status`、`get_workspace_overview`、`rename_workspace`、`update_workspace_client`、`list_projects`、`get_control_options`、`list_models` |
+| 会话与活动 | `list_sessions`、`get_session`、`read_session_messages`、`read_session_timeline`、`read_session_outline`、`read_computer_use`、`get_attention`、`export_session` |
+| 会话控制 | `create_session`、`append_message`、`get_request_receipt`、`manage_request`、`get_session_control`、`get_session_goal`、`run_session_command`、`read_approvals`、`answer_approval` |
+| 附件与文件 | `upload_attachment`、`read_attachment`、`remove_attachment`、`list_project_files`、`read_session_image`、`preview_session_file`、`download_session_file` |
+| Git 和进程 | `read_git`、`list_git_branches`、`switch_git_branch`、`preview_process_cleanup`、`clean_session_processes`、`clean_workspace_processes` |
+| 项目终端 | `open_terminal`、`read_terminal`、`write_terminal`、`resize_terminal`、`close_terminal` |
+| 用量和 Sub2API | `get_usage`、`get_sub2api_settings`、`set_sub2api_settings`、`clear_sub2api_settings`、`list_sub2api_accounts`、`get_sub2api_account_credits`、`get_sub2api_account_details`、`list_sub2api_keys`、`list_sub2api_calls` |
+| 通知及 Server | `get_notifications`、`list_completion_notifications`、`dismiss_completion_notifications`、`list_notification_watches`、`set_notification_watch`、`set_notification_settings`、`test_notification`、`get_server_settings`、`update_server` |
+
+工作空间 JSON 工具通常返回 `{workspaceId, status, data}`。中心设置和通知工具返回 `{data}`。项目和会话列表每页最多 50 条，通过 `nextCursor` 翻页。文本消息按日志页读取，每页最多 20 条，可能出现空页或截断标记。详细时间线使用 `data.before` 读旧页。若 JSON 响应超出 4 MiB，使用该工具提供的分页或筛选参数缩小结果。
+
+附件、会话导出、截图和文件下载返回 `contentBase64`。按字节跟随 `nextOffset` 拼接内容，`null` 表示读完。单段最多 96 KiB，读取偏移最多 100 MiB。分段读取可变文件时，调用方需要保证各段来自同一版本。终端输出使用 `data.next` 作为下次读取的 `after`。终端与进程清理预览分别受当前 MCP 设备和工作空间约束。终端键入本身可能执行操作，重试前先读输出。
+
+## 与网页的差异
+
+| 网页能力 | MCP 行为及原因 |
+| --- | --- |
+| 初始化、登录、退出、密码、登录设备、访问账号和 MCP token 状态及管理 | 这些操作由网页处理。MCP 使用独立服务身份。 |
+| 新注册、移除工作空间，读取或轮换 AES 连接密钥 | 这些操作建立或撤销节点信任，也可能交付连接凭据。由网页管理员管理。MCP 支持状态、改名和独立 Client 在线更新。 |
+| 飞书/Lark 应用区域、应用凭据、Open ID 接收与回复授权 | 既有接收人也可通过飞书获得会话操作权限，授权归属网页管理员。MCP 可查看公开配置、关注会话、切换投递策略、修改目标简称和使用已配置的测试投递。 |
+| 会话、完成通知实时推送 | 网页通过 SSE 持续订阅，MCP 提供快照读取及关闭通知的工具。 |
+| 文件预览、截图和导出 | MCP 返回结构化预览或分段文件字节，浏览器负责渲染、文件保存和沙箱执行可视化页面。 |
+| 草稿、主题、布局、全览分屏、滚动位置、唤醒锁和剪贴板 | 状态或能力位于浏览器标签页、浏览器存储或设备。 |
+| 接手会话、插入文件路径和 Git 审查等编辑器快捷操作 | 网页在本地拼接提示词。MCP 调用方可读取相同的会话、文件和 Git 数据，再提交自己的提示词。 |

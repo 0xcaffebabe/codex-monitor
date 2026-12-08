@@ -4,12 +4,12 @@ import { ProjectTerminals, TerminalError } from '../terminal.js';
 import { validId } from '../source/session.js';
 import { admin, fail } from './access.js';
 
-const size = z.object({
+export const terminalSize = z.object({
   cols: z.number().int().min(10).max(500),
   rows: z.number().int().min(2).max(200),
 });
-const create = size.extend({ id: z.uuid() }).strict();
-const input = z.object({ data: z.string().min(1).max(16384) }).strict();
+const create = terminalSize.extend({ id: z.uuid() }).strict();
+export const terminalInput = z.object({ data: z.string().min(1).max(16384) }).strict();
 
 export function installTerminalRoutes(app: Express, terminals: ProjectTerminals) {
   const route = '/api/sessions/:id/terminal/:terminal';
@@ -61,7 +61,7 @@ export function installTerminalRoutes(app: Express, terminals: ProjectTerminals)
     route + '/input',
     admin,
     run((req, res) => {
-      const parsed = input.safeParse(req.body);
+      const parsed = terminalInput.safeParse(req.body);
       if (!parsed.success) return fail(res, 400, '终端输入无效，单次最多 16384 字符');
       terminals.write(
         req.identity!,
@@ -76,7 +76,7 @@ export function installTerminalRoutes(app: Express, terminals: ProjectTerminals)
     route + '/resize',
     admin,
     run((req, res) => {
-      const parsed = size.strict().safeParse(req.body);
+      const parsed = terminalSize.strict().safeParse(req.body);
       if (!parsed.success) return fail(res, 400, '终端尺寸无效');
       terminals.resize(
         req.identity!,

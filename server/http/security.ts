@@ -103,7 +103,7 @@ export function installHttpSecurity(app: Express, config: Config) {
       },
     }),
   );
-  app.use(express.json({ limit: MAX_JSON_BODY, type: 'application/json' }));
+  app.use('/api', express.json({ limit: MAX_JSON_BODY, type: 'application/json' }));
   app.get('/api/health', (_req, res) =>
     res.json({ ok: true, app: 'codex-monitor', version: '1.0.0', buildId }),
   );

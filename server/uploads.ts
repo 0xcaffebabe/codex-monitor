@@ -44,9 +44,16 @@ export class UploadStore {
       filename TEXT NOT NULL, size INTEGER NOT NULL, type TEXT NOT NULL,
       request_id TEXT, created_at INTEGER NOT NULL
     ); CREATE INDEX IF NOT EXISTS uploads_user ON uploads(user_id);`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('uploads') WHERE name='upload_request_id'").get()) {
+      db.exec('ALTER TABLE uploads ADD COLUMN upload_request_id TEXT;');
+    }
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('uploads') WHERE name='upload_fingerprint'").get()) {
+      db.exec('ALTER TABLE uploads ADD COLUMN upload_fingerprint TEXT;');
+    }
+    db.exec('CREATE UNIQUE INDEX IF NOT EXISTS uploads_request ON uploads(user_id, upload_request_id);');
   }
 
-  async receive(req: Request, userId: string, originalName: string): Promise<Attachment> {
+  async receive(req: Request, userId: string, originalName: string, requestId?: string): Promise<Attachment> {
     const declaredSize = Number(req.headers['content-length']);
     if (Number.isFinite(declaredSize) && declaredSize > MAX_UPLOAD_BYTES)
       throw new ControlError(attachmentSizeError, false, 413);
@@ -56,7 +63,7 @@ export class UploadStore {
     req.once('aborted', abort);
     try {
       if (req.aborted) abort();
-      return await this.receiveStream(req, userId, originalName, type, controller.signal);
+      return await this.receiveStream(req, userId, originalName, type, controller.signal, requestId);
     } finally {
       req.removeListener('aborted', abort);
     }
@@ -68,6 +75,7 @@ export class UploadStore {
     originalName: string,
     type: string,
     signal: AbortSignal,
+    requestId?: string,
   ): Promise<Attachment> {
     signal.throwIfAborted();
     if (this.closed) throw new ControlError('服务正在停止，请稍后重新上传。', false, 503);
@@ -78,10 +86,12 @@ export class UploadStore {
       name = safeName(originalName),
       filename = `${id}-${name}`;
     const file = path.join(this.directory, filename);
+    const hash = requestId ? createHash('sha256').update(JSON.stringify([originalName, type])) : undefined;
     let size = 0;
     const limit = new Transform({
       transform(chunk: Buffer, _encoding, callback) {
         size += chunk.length;
+        hash?.update(chunk);
         callback(
           size > MAX_UPLOAD_BYTES ? new ControlError(attachmentSizeError, false, 413) : null,
           chunk,
@@ -105,9 +115,21 @@ export class UploadStore {
         source.unpipe(limit);
       }
       if (this.closed) throw new ControlError('服务正在停止，请稍后重新上传。', false, 503);
-      this.db
-        .prepare('INSERT INTO uploads VALUES(?,?,?,?,?,?,NULL,?)')
-        .run(id, userId, name, filename, size, type, Date.now());
+      signal.throwIfAborted();
+      const fingerprint = hash?.digest('hex') ?? null;
+      const { changes } = this.db.prepare(`
+        INSERT INTO uploads(id,user_id,name,filename,size,type,created_at,upload_request_id,upload_fingerprint)
+        VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(user_id, upload_request_id) DO NOTHING
+      `).run(id, userId, name, filename, size, type, Date.now(), requestId ?? null, fingerprint);
+      if (!changes) {
+        const prior = this.db.prepare(
+          'SELECT id,name,size,type,upload_fingerprint FROM uploads WHERE user_id=? AND upload_request_id=?',
+        ).get(userId, requestId!);
+        if (!prior || prior.upload_fingerprint !== fingerprint)
+          throw new ControlError('请求 ID 已被用于其他附件内容或参数。', false, 409);
+        unlinkSync(file);
+        return { id: String(prior.id), name: String(prior.name), size: Number(prior.size), type: String(prior.type) };
+      }
       return { id, name, size, type };
     } catch (error) {
       try {
@@ -196,13 +218,13 @@ export function installUploads(app: Express, uploads: UploadStore, previews = ne
     req.identity?.user.role === 'admin'
       ? next()
       : res.status(403).json({ error: '上传附件需要管理员权限' });
-  const name = z.object({ name: z.string().min(1).max(500) }).strict();
+  const uploadQuery = z.strictObject({ name: z.string().min(1).max(500), requestId: z.uuid().optional() });
   app.post('/api/uploads', admin, async (req, res) => {
-    const parsed = name.safeParse(req.query);
+    const parsed = uploadQuery.safeParse(req.query);
     if (!parsed.success || !req.is('application/octet-stream'))
       return res.status(400).json({ error: '请提供文件名和有效的附件内容。' });
     try {
-      res.status(201).json(await uploads.receive(req, req.identity!.user.id, parsed.data.name));
+      res.status(201).json(await uploads.receive(req, req.identity!.user.id, parsed.data.name, parsed.data.requestId));
     } catch (error) {
       if (!(error instanceof ControlError)) throw error;
       res.status(error.status).json({ error: error.message });

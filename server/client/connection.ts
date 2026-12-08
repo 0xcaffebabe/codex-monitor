@@ -288,6 +288,7 @@ export class MonitorClient {
               notificationReplyStatus: true,
               notificationReplyErrors: true,
               notificationReplyDesktopChannel: true,
+              attachmentRequests: true,
               notificationStarts: true,
               notificationNamedStarts: true,
               larkHelp: true,

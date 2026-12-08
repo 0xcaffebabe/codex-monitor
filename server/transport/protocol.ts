@@ -151,6 +151,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       notificationReplyStatus: z.boolean().optional(),
       notificationReplyErrors: z.boolean().optional(),
       notificationReplyDesktopChannel: z.boolean().optional(),
+      attachmentRequests: z.boolean().optional(),
       notificationStarts: z.boolean().optional(),
       notificationNamedStarts: z.boolean().optional(),
       larkHelp: z.boolean().optional(),

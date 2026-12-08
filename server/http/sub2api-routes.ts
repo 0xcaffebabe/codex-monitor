@@ -1,11 +1,12 @@
-import type { Express, RequestHandler } from 'express';
+import type { Express } from 'express';
 import { z } from 'zod';
 import type { Sub2ApiSettings } from '../../src/sub2api-types.js';
 import { Sub2ApiClient, Sub2ApiError, sub2ApiBaseUrl, type Sub2ApiConnection } from '../sub2api.js';
-import { admin, fail } from './access.js';
+import { admin } from './access.js';
 import type { WorkspaceAuth } from '../authorization.js';
+import { OperationError, sendOperation, type OperationActor } from './operation.js';
 
-const settings = z
+export const sub2apiSettingsInput = z
   .object({
     baseUrl: z.string().trim().min(1).max(2048),
     adminKey: z
@@ -73,80 +74,77 @@ export function installSub2ApiRoutes(app: Express, auth: WorkspaceAuth) {
     baseUrl: saved?.baseUrl ?? '',
   });
 
-  app.get('/api/sub2api/settings', admin, (_req, res) => res.json(publicSettings(connection())));
-  app.put('/api/sub2api/settings', admin, (req, res) => {
-    const input = settings.safeParse(req.body);
-    if (!input.success) return fail(res, 400, '请填写有效的 Sub2API 站点地址和管理员 Key');
+  const getSettings = () => publicSettings(connection());
+  const setSettings = (raw: unknown, actor: OperationActor) => {
+    const input = sub2apiSettingsInput.safeParse(raw);
+    if (!input.success) throw new OperationError('请填写有效的 Sub2API 站点地址和管理员 Key', 400);
     const baseUrl = sub2ApiBaseUrl(input.data.baseUrl);
-    if (!baseUrl) return fail(res, 400, '请填写有效的 HTTP 或 HTTPS 站点地址');
+    if (!baseUrl) throw new OperationError('请填写有效的 HTTP 或 HTTPS 站点地址', 400);
     const before = connection();
     // Only retain the credential for the same normalized site address.
     const adminKey =
       input.data.adminKey ?? (before?.baseUrl === baseUrl ? before.adminKey : undefined);
-    if (!adminKey) return fail(res, 400, '请填写此站点的管理员 Key');
+    if (!adminKey) throw new OperationError('请填写此站点的管理员 Key', 400);
     save.run(baseUrl, adminKey);
-    auth.log('sub2api_settings_saved', req.identity!.user.username, req.ip ?? '');
-    res.json(publicSettings({ baseUrl, adminKey }));
-  });
-  app.delete('/api/sub2api/settings', admin, (req, res) => {
+    auth.log('sub2api_settings_saved', actor.identity.user.username, actor.ip);
+    return publicSettings({ baseUrl, adminKey });
+  };
+  const clearSettings = (actor: OperationActor) => {
     remove.run();
-    auth.log('sub2api_settings_removed', req.identity!.user.username, req.ip ?? '');
-    res.json(publicSettings());
-  });
+    auth.log('sub2api_settings_removed', actor.identity.user.username, actor.ip);
+    return publicSettings();
+  };
+  app.get('/api/sub2api/settings', admin, sendOperation(getSettings));
+  app.put(
+    '/api/sub2api/settings',
+    admin,
+    sendOperation((req) => setSettings(req.body, { identity: req.identity!, ip: req.ip ?? '' })),
+  );
+  app.delete(
+    '/api/sub2api/settings',
+    admin,
+    sendOperation((req) => clearSettings({ identity: req.identity!, ip: req.ip ?? '' })),
+  );
 
-  function query<T>(
-    schema: z.ZodType<T>,
-    load: (client: Sub2ApiClient, input: T) => Promise<unknown>,
-  ): RequestHandler {
-    return async (req, res) => {
-      const input = schema.safeParse(req.query);
-      if (!input.success) return fail(res, 400, 'Sub2API 查询参数无效');
+  function query<S extends z.ZodType>(
+    path: string,
+    schema: S,
+    load: (client: Sub2ApiClient, input: z.output<S>) => Promise<unknown>,
+  ) {
+    async function run(input: z.output<S>, signal: AbortSignal) {
       const saved = connection();
-      if (!saved) return fail(res, 409, '请先配置 Sub2API');
-      const abort = new AbortController();
-      const onClose = () => abort.abort();
-      res.once('close', onClose);
+      if (!saved) throw new OperationError('请先配置 Sub2API', 409);
       try {
-        const result = await load(new Sub2ApiClient(saved, abort.signal), input.data);
-        if (!abort.signal.aborted) res.json(result);
+        return await load(new Sub2ApiClient(saved, signal), input);
       } catch (error) {
-        if (abort.signal.aborted) return;
         if (!(error instanceof Sub2ApiError)) throw error;
-        fail(res, 502, error.message);
-      } finally {
-        res.off('close', onClose);
+        throw new OperationError(error.message, 502);
       }
-    };
+    }
+    app.get(
+      '/api/sub2api/' + path,
+      admin,
+      sendOperation((req, signal) => {
+        const input = schema.safeParse(req.query);
+        if (!input.success) throw new OperationError('Sub2API 查询参数无效', 400);
+        return run(input.data, signal);
+      }),
+    );
+    return { schema, run };
   }
 
-  app.get(
-    '/api/sub2api/accounts',
-    admin,
-    query(accounts, (client, input) => client.accounts(input)),
-  );
-  app.get(
-    '/api/sub2api/account-credits',
-    admin,
-    query(z.object({ accountId }).strict(), (client, input) =>
+  const queries = {
+    accounts: query('accounts', accounts, (client, input) => client.accounts(input)),
+    credits: query('account-credits', z.object({ accountId }).strict(), (client, input) =>
       client.accountCredits(input.accountId),
     ),
-  );
-  app.get(
-    '/api/sub2api/account-details',
-    admin,
-    query(
+    accountDetails: query(
+      'account-details',
       z.object({ accountId, platform: z.enum(['openai', 'anthropic']) }).strict(),
       (client, input) => client.accountDetails(input.accountId, input.platform),
     ),
-  );
-  app.get(
-    '/api/sub2api/keys',
-    admin,
-    query(keys, (client, input) => client.keys(input)),
-  );
-  app.get(
-    '/api/sub2api/calls',
-    admin,
-    query(calls, (client, input) => client.callRecords(input)),
-  );
+    keys: query('keys', keys, (client, input) => client.keys(input)),
+    calls: query('calls', calls, (client, input) => client.callRecords(input)),
+  };
+  return { getSettings, setSettings, clearSettings, queries };
 }

@@ -20,11 +20,10 @@ export function createMonitorServer(
 ) {
   const app = express(),
     auth = new AuthStore(config.dataDir, config.sessionDays);
-  installAccountApi(app, auth, config);
+  const sub2api = installAccountApi(app, auth, config);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport, services.larkReplyListener);
   const gateway = new WorkspaceGateway(auth, notifications);
   const mcpCredentials = new McpCredentials(auth.db);
-  const closeMcp = installMcp(app, mcpCredentials, gateway);
   notifications.startSession = (input, signal) => gateway.startLarkSession(input, signal);
   notifications.workspaceName = (id) => gateway.store.get(id)?.name;
   notifications.workspacesNamed = (name) => gateway.store.list().filter((workspace) => workspace.name === name);
@@ -37,9 +36,19 @@ export function createMonitorServer(
   notifications.readReplyDesktopChannel = (workspaceId, sessionId, signal) =>
     gateway.larkReplyDesktopChannel(workspaceId, sessionId, signal);
   notifications.startReplies((input, signal) => gateway.submitLarkReply(input, signal));
-  installNotificationRoutes(app, auth, notifications, ({ workspaceId, sessionId }) =>
+  const notificationActions = installNotificationRoutes(app, auth, notifications, ({ workspaceId, sessionId }) =>
     gateway.markCompletionRead(workspaceId, sessionId),
   );
+  const maintenance = services.maintenance;
+  const closeMcp = installMcp(app, mcpCredentials, gateway, {
+    gateway, notifications: notificationActions, sub2api,
+    ...(maintenance && {
+      maintenance: {
+        snapshot: maintenance.snapshot,
+        requestUpdate: (actor) => maintenance.requestUpdate(auth, actor),
+      },
+    }),
+  });
   notifications.readAttachment = (workspaceId, ref, signal) =>
     gateway.readNotificationAttachment(workspaceId, ref, signal);
   notifications.onConfigure = (policy, reset) => gateway.configureNotifications(policy, reset);

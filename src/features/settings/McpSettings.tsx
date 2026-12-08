@@ -22,7 +22,7 @@ export function McpSettings({ notify }: { notify?: (message: string) => void }) 
         <code>{url}</code>
       </div>
       <p className="help">
-        持有 token 的调用方可读取会话、创建会话和追加消息。重新生成会使旧 token 失效。
+        持有 token 的调用方可在各工作空间上传附件、控制会话和操作项目终端，也可更改部分服务端设置。重新生成会使旧 token 失效。
       </p>
       <div className="mcp-settings-actions">
         <button type="button" className="secondary" onClick={() => void copy('url')}>

@@ -15,5 +15,5 @@ export function installAccountApi(app: Express, auth: AuthStore, config: Config)
   app.use('/api', authenticate(auth));
   installAccountRoutes(app, auth, rate);
   installUserRoutes(app, auth);
-  installSub2ApiRoutes(app, auth);
+  return installSub2ApiRoutes(app, auth);
 }

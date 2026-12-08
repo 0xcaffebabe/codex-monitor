@@ -4,6 +4,7 @@ import type { CompletionNotification } from '../../src/types.js';
 import type { NotificationService } from '../notifications/service.js';
 import { notificationConfigured } from '../notifications/store.js';
 import { admin, fail } from './access.js';
+import { OperationError, sendOperation, type OperationActor } from './operation.js';
 import type { WorkspaceAuth } from '../authorization.js';
 
 const publicUrl = z
@@ -38,7 +39,7 @@ const larkStart = z.object({
   new Set(targets.map((target) => target.alias)).size === targets.length &&
   (!targets.length ? !defaultAlias : targets.some((target) => target.alias === defaultAlias)));
 
-const settings = z
+export const notificationSettings = z
   .object({
     enabled: z.boolean(),
     provider: z.literal('lark'),
@@ -53,7 +54,7 @@ const settings = z
   })
   .strict();
 
-const dismissal = z
+export const notificationDismissal = z
   .object({
     generation: z.uuid(),
     ids: z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(50),
@@ -61,6 +62,12 @@ const dismissal = z
   })
   .strict()
   .refine(({ ids, markRead }) => !markRead || ids.length === 1);
+
+export const notificationWatch = z.strictObject({
+  workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
+  watched: z.boolean(),
+});
 
 export function installNotificationRoutes(
   app: Express,
@@ -71,6 +78,57 @@ export function installNotificationRoutes(
 ) {
   const streams = new Map<string, number>();
   let streamCount = 0;
+  const actions = {
+    snapshot: () => notifications.completions.snapshot(),
+    state: () => notifications.state(),
+    watches: () => ({ watches: notifications.store.watches() }),
+    dismiss(raw: unknown) {
+      const parsed = notificationDismissal.safeParse(raw);
+      if (!parsed.success) throw new OperationError('通知关闭请求无效，请刷新后重试', 400);
+      // Dismiss only IDs the caller observed. A concurrent new completion survives “close all”.
+      const { generation, ids, markRead: shouldMarkRead } = parsed.data;
+      const target = shouldMarkRead
+        ? notifications.completions.snapshot().notifications.find((notice) => notice.id === ids[0])
+        : undefined;
+      const result = notifications.completions.dismiss(generation, ids);
+      if (!result) throw new OperationError('服务已重启，通知列表已更新，请刷新后重试', 409);
+      if (target) void markRead(target).catch(() => {});
+      return result;
+    },
+    setWatch(raw: unknown) {
+      const parsed = notificationWatch.safeParse(raw);
+      if (!parsed.success) throw new OperationError('关注操作无效', 400);
+      const { workspaceId, sessionId, watched } = parsed.data;
+      if (!notifications.store.watch(workspaceId, sessionId, watched))
+        throw new OperationError('已达到关注上限，请先取消不再跟进的会话', 409);
+      return { watches: notifications.store.watches() };
+    },
+    async configure(raw: unknown, actor: OperationActor, allowed: () => boolean | Promise<boolean>) {
+      const parsed = notificationSettings.safeParse(raw);
+      if (!parsed.success) throw new OperationError('请检查飞书/Lark 通知配置、授权 Open ID 和会话目标。简称须唯一，并选定一个默认目标。', 400);
+      const config = { ...notifications.store.config(), ...parsed.data };
+      if (config.enabled && !notificationConfigured(config))
+        throw new OperationError('启用私聊通知前请填写 App ID、App Secret 和接收人的 Open ID', 400);
+      try {
+        const result = await notifications.configure(parsed.data, allowed, actor.identity.user.id);
+        auth.log('notifications_updated', actor.identity.user.username, actor.ip);
+        return result;
+      } catch {
+        throw new OperationError('通知配置保存失败，请刷新确认权限与数据源后重试', 409);
+      }
+    },
+    async test(actor: OperationActor) {
+      if (!notificationConfigured(notifications.store.config()))
+        throw new OperationError('请先保存私聊通知配置', 400);
+      const task = notifications.test();
+      if (!task) throw new OperationError('测试发送过于频繁，请 5 秒后重试', 429, 5);
+      const delivery = await task;
+      auth.log('notifications_tested', actor.identity.user.username, actor.ip);
+      if (delivery.status !== 'sent') throw new OperationError(delivery.error || '测试发送失败', 502);
+      // Return the same public state as the settings endpoint.
+      return { ok: true, ...notifications.state() };
+    },
+  };
   // All authenticated readers can already read sessions in every registered workspace.
   app.get('/api/notifications/completions', (_req, res) => {
     res.json(notifications.completions.snapshot());
@@ -120,63 +178,17 @@ export function installNotificationRoutes(
       unsubscribe();
     });
   });
-  app.post('/api/notifications/completions/dismiss', (req, res) => {
-    const parsed = dismissal.safeParse(req.body);
-    if (!parsed.success) return fail(res, 400, '通知关闭请求无效，请刷新后重试');
-    // Dismiss only IDs observed by the caller, so a concurrent new completion survives “close all”.
-    const { generation, ids, markRead: shouldMarkRead } = parsed.data;
-    const target = shouldMarkRead
-      ? notifications.completions.snapshot().notifications.find((notice) => notice.id === ids[0])
-      : undefined;
-    const result = notifications.completions.dismiss(generation, ids);
-    if (!result) return fail(res, 409, '服务已重启，通知列表已更新，请刷新后重试');
-    if (target) void markRead(target).catch(() => {});
-    res.json(result);
-  });
-  app.get('/api/notifications', admin, (_req, res) => res.json(notifications.state()));
-  app.get('/api/notifications/watches', admin, (_req, res) => res.json({ watches: notifications.store.watches() }));
-  app.put('/api/notifications/watches', admin, (req, res) => {
-    const parsed = z.object({
-      workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
-      sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
-      watched: z.boolean(),
-    }).strict().safeParse(req.body);
-    if (!parsed.success) return fail(res, 400, '关注操作无效');
-    const { workspaceId, sessionId, watched } = parsed.data;
-    if (!notifications.store.watch(workspaceId, sessionId, watched))
-      return fail(res, 409, '已达到关注上限，请先取消不再跟进的会话');
-    res.json({ watches: notifications.store.watches() });
-  });
-  app.put('/api/notifications', admin, async (req, res) => {
-    const parsed = settings.safeParse(req.body);
-    if (!parsed.success) return fail(res, 400, '请检查飞书/Lark 通知配置、授权 Open ID 和会话目标。简称须唯一，并选定一个默认目标。');
-    const config = { ...notifications.store.config(), ...parsed.data };
-    if (config.enabled && !notificationConfigured(config))
-      return fail(res, 400, '启用私聊通知前请填写 App ID、App Secret 和接收人的 Open ID');
-    try {
-      const result = await notifications.configure(
-        parsed.data,
-        () => authorized ? authorized(req) : auth.authenticate(req.token!)?.user.role === 'admin',
-        req.identity!.user.id,
-      );
-      auth.log('notifications_updated', req.identity!.user.username, req.ip ?? '');
-      res.json(result);
-    } catch {
-      fail(res, 409, '通知配置保存失败，请刷新确认权限与数据源后重试');
-    }
-  });
-  app.post('/api/notifications/test', admin, async (req, res) => {
-    if (!notificationConfigured(notifications.store.config()))
-      return fail(res, 400, '请先保存私聊通知配置');
-    const task = notifications.test();
-    if (!task) {
-      res.setHeader('Retry-After', '5');
-      return fail(res, 429, '测试发送过于频繁，请 5 秒后重试');
-    }
-    const delivery = await task;
-    auth.log('notifications_tested', req.identity!.user.username, req.ip ?? '');
-    if (delivery.status !== 'sent') return fail(res, 502, delivery.error || '测试发送失败');
-    // Do not return the stored message, raw webhook or signing secret.
-    res.json({ ok: true, ...notifications.state() });
-  });
+  app.post('/api/notifications/completions/dismiss', sendOperation((req) => actions.dismiss(req.body)));
+  app.get('/api/notifications', admin, sendOperation(actions.state));
+  app.get('/api/notifications/watches', admin, sendOperation(actions.watches));
+  app.put('/api/notifications/watches', admin, sendOperation((req) => actions.setWatch(req.body)));
+  app.put('/api/notifications', admin, sendOperation((req) =>
+    actions.configure(req.body, { identity: req.identity!, ip: req.ip ?? '' },
+      () => authorized ? authorized(req) : auth.authenticate(req.token!)?.user.role === 'admin',
+    ),
+  ));
+  app.post('/api/notifications/test', admin, sendOperation((req) =>
+    actions.test({ identity: req.identity!, ip: req.ip ?? '' }),
+  ));
+  return actions;
 }

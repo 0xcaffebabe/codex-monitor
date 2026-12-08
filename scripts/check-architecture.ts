@@ -177,7 +177,7 @@ export function checkArchitecture(root = process.cwd()) {
       const location = `${module.file}:${dependency.line}`;
       if (
         dependency.specifier.startsWith('@modelcontextprotocol/') &&
-        module.file !== 'server/mcp/http.ts' && module.file !== 'server/mcp/tools.ts'
+        !inside(module.file, 'server/mcp')
       )
         violations.push(`${location}: the MCP SDK belongs to the Server MCP adapter`);
       if (target === 'server/mcp/http.ts' && module.file !== 'server/server-app.ts')

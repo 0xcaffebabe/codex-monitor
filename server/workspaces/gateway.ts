@@ -8,6 +8,7 @@ import type { Identity } from '../authorization.js';
 import type { ServerMaintenance } from '../maintenance/routes.js';
 import { buildCommitAt } from '../build-info.js';
 import { admin, fail } from '../http/access.js';
+import { OperationError, sendOperation, type OperationActor } from '../http/operation.js';
 import {
   CHUNK_BYTES,
   MAX_BODY,
@@ -37,6 +38,14 @@ import {
 } from '../../src/workspaces.js';
 
 type Grant = () => Identity | null;
+type WorkspaceRequest = Pick<Extract<Frame, { type: 'request' }>, 'method' | 'path' | 'headers'>;
+type WorkspaceResponse = {
+  status: number;
+  headers: Record<string, string>;
+  bytes: Buffer;
+  error?: string;
+  nextOffset?: number;
+};
 type ResponseSink = {
   start: (status: number, headers: Record<string, string>) => void;
   write: (chunk: Buffer) => boolean;
@@ -69,6 +78,7 @@ type Peer = {
   notificationReplyStatus: boolean;
   notificationReplyErrors: boolean;
   notificationReplyDesktopChannel: boolean;
+  attachmentRequests: boolean;
   replyChannelReads: Map<string, (desktop?: boolean) => void>;
   notificationStarts: boolean;
   notificationNamedStarts: boolean;
@@ -92,7 +102,16 @@ type Peer = {
     }
   >;
 };
-const nameSchema = z.object({ name: z.string().trim().min(1).max(80) }).strict();
+export const workspaceName = z.string().trim().min(1).max(80);
+const nameSchema = z.strictObject({ name: workspaceName });
+
+function mayAccessRoute(identity: Identity, method: string, route: string) {
+  return identity.user.role === 'admin' || (
+    method === 'GET' &&
+    !/^\/api\/(?:control|uploads)(?:[/?]|$)/.test(route) &&
+    !/^\/api\/sessions\/(?:process-cleanup|[A-Za-z0-9_-]+\/(?:file-preview|processes))(?:[/?]|$)/i.test(route)
+  );
+}
 
 /** One authenticated, outbound client connection per registered workspace. */
 export class WorkspaceGateway {
@@ -252,6 +271,7 @@ export class WorkspaceGateway {
       notificationReplyStatus: false,
       notificationReplyErrors: false,
       notificationReplyDesktopChannel: false,
+      attachmentRequests: false,
       replyChannelReads: new Map(),
       notificationStarts: false,
       notificationNamedStarts: false,
@@ -298,6 +318,7 @@ export class WorkspaceGateway {
           peer.notificationReplyStatus = !!frame.capabilities?.notificationReplyStatus;
           peer.notificationReplyErrors = !!frame.capabilities?.notificationReplyErrors;
           peer.notificationReplyDesktopChannel = !!frame.capabilities?.notificationReplyDesktopChannel;
+          peer.attachmentRequests = !!frame.capabilities?.attachmentRequests;
           peer.notificationStarts = !!frame.capabilities?.notificationStarts;
           peer.notificationNamedStarts = !!frame.capabilities?.notificationNamedStarts;
           peer.larkHelp = !!frame.capabilities?.larkHelp;
@@ -467,6 +488,10 @@ export class WorkspaceGateway {
     const peer = this.peers.get(workspaceId);
     if (peer?.ready && peer.notificationMarkRead)
       await sendFrame(peer.socket, { type: 'notification-mark-read', sessionId });
+  }
+  supportsAttachmentRequests(workspaceId: string) {
+    const peer = this.peers.get(workspaceId);
+    return !!(peer?.ready && peer.attachmentRequests);
   }
   larkHelpWorkspaces() {
     return this.store.list().map(({ id, name }) => {
@@ -755,59 +780,199 @@ export class WorkspaceGateway {
     return { id, grantId, request, cancel };
   }
 
-  /** Call a workspace's existing JSON API over the same tunnel used by the browser. */
-  requestJson(
-    workspaceId: string, authorize: Grant, method: 'GET' | 'POST', route: string,
-    input: object | undefined, signal: AbortSignal,
-  ): Promise<{ status: number; body: unknown }> {
-    const peer = this.peers.get(workspaceId);
-    if (!this.store.get(workspaceId))
-      return Promise.resolve({ status: 404, body: { error: '找不到工作空间' } });
-    if (!peer?.ready)
-      return Promise.resolve({ status: 503, body: { error: '工作空间已离线' } });
-    if (!workspacePath(method, route))
-      return Promise.resolve({ status: 404, body: { error: '工作空间接口不存在' } });
-    const body = input === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(input));
-    if (body.length > MAX_JSON_BODY)
-      return Promise.resolve({ status: 413, body: { error: '工作空间请求内容过大' } });
-    signal.throwIfAborted();
-    return new Promise((resolve) => {
-      const chunks: Buffer[] = [];
-      let size = 0;
-      let responseStatus = 502;
-      let connection: ReturnType<WorkspaceGateway['openRequest']>;
-      const abort = () => connection?.cancel(503, '工作空间请求已结束');
-      const sink: ResponseSink = {
-        start: (status) => { responseStatus = status; },
-        write: (chunk) => {
-          size += chunk.length;
-          if (size > 4 * 1024 * 1024)
-            connection?.cancel(502, '工作空间响应超出大小限制');
-          else chunks.push(chunk);
-          return true;
-        },
-        finish: (status, error) => {
-          signal.removeEventListener('abort', abort);
-          if (status) return resolve({ status, body: { error } });
-          try {
-            const text = Buffer.concat(chunks, size).toString('utf8');
-            resolve({ status: responseStatus, body: text ? JSON.parse(text) : undefined });
-          } catch {
-            resolve({ status: 502, body: { error: '工作空间返回了无效的 JSON' } });
-          }
-        },
-      };
-      connection = this.openRequest(peer, authorize, sink, 30000);
-      if (!connection) return;
-      const { id, grantId, request } = connection;
-      signal.addEventListener('abort', abort, { once: true });
-      void sendFrame(peer.socket, {
-        type: 'request', id, grantId, method, path: route,
-        headers: input === undefined ? {} : { 'content-type': 'application/json' },
-        body: body.toString('base64'),
-      }).catch(() => this.finish(peer, id, request, 503, '工作空间连接已中断，请查询原操作回执'));
-    });
+  private acquireUpload(userId: string) {
+    const active = this.userUploads.get(userId) ?? 0;
+    if (this.uploadCount >= 4 || active >= 2) return;
+    this.uploadCount++;
+    this.userUploads.set(userId, active + 1);
+    return () => {
+      this.uploadCount--;
+      const remaining = (this.userUploads.get(userId) ?? 1) - 1;
+      if (remaining) this.userUploads.set(userId, remaining);
+      else this.userUploads.delete(userId);
+    };
   }
+
+  private async sendRequest(
+    peer: Peer,
+    { id, grantId, request }: NonNullable<ReturnType<WorkspaceGateway['openRequest']>>,
+    input: WorkspaceRequest,
+    body: Buffer,
+    binary = false,
+  ) {
+    try {
+      await sendFrame(peer.socket, {
+        type: 'request', id, grantId, ...input,
+        body: binary ? '' : body.toString('base64'),
+        ...(binary && { bodySize: body.length }),
+      });
+      if (!binary) return;
+      for (let offset = 0; offset < body.length; offset += CHUNK_BYTES) {
+        if (peer.pending.get(id) !== request) return;
+        await new Promise<void>((resolve, reject) => {
+          request.bodyAck = { resolve, reject };
+          void sendFrame(peer.socket, {
+            type: 'body', id,
+            data: body.subarray(offset, offset + CHUNK_BYTES).toString('base64'),
+          }).catch(reject);
+        });
+      }
+      if (peer.pending.get(id) === request)
+        await sendFrame(peer.socket, { type: 'body-end', id });
+    } catch {
+      this.finish(peer, id, request, 503, '工作空间连接已中断，请查询原操作回执');
+    }
+  }
+
+  /** Use the same routes and grants as the browser, with bounded programmatic results. */
+  private async collectResponse(
+    workspaceId: string,
+    authorize: Grant,
+    input: WorkspaceRequest,
+    body: Buffer,
+    signal: AbortSignal,
+    options?: { binary: true } | { offset: number; length: number },
+  ): Promise<WorkspaceResponse> {
+    signal.throwIfAborted();
+    const failure = (status: number, error: string): WorkspaceResponse =>
+      ({ status, error, headers: {}, bytes: Buffer.alloc(0) });
+    if (!this.store.get(workspaceId)) return failure(404, '找不到工作空间');
+    const peer = this.peers.get(workspaceId);
+    if (!peer?.ready) return failure(503, '工作空间已离线');
+    if (!workspacePath(input.method, input.path)) return failure(404, '工作空间接口不存在');
+    const identity = authorize();
+    if (!identity) return failure(401, '登录已过期，请重新登录');
+    if (!mayAccessRoute(identity, input.method, input.path))
+      return failure(403, '此操作需要管理员权限');
+    const binary = !!(options && 'binary' in options);
+    if (body.length > (binary ? MAX_BODY : MAX_JSON_BODY))
+      return failure(413, '工作空间请求内容过大');
+    const release = binary ? this.acquireUpload(identity.user.id) : undefined;
+    if (binary && !release) return failure(429, '同时上传的附件过多');
+    const range = options && 'offset' in options ? options : undefined;
+    try {
+      return await new Promise<WorkspaceResponse>((resolve) => {
+        const chunks: Buffer[] = [];
+        let received = 0;
+        let status = 502;
+        let headers: Record<string, string> = {};
+        let ranged = false;
+        let nextOffset: number | undefined;
+        let connection: ReturnType<WorkspaceGateway['openRequest']>;
+        const abort = () => connection?.cancel(503, '工作空间请求已结束');
+        const sink: ResponseSink = {
+          start: (responseStatus, responseHeaders) => {
+            status = responseStatus;
+            headers = responseHeaders;
+            ranged = !!range && status >= 200 && status < 300;
+          },
+          write: (chunk) => {
+            const start = received;
+            received += chunk.length;
+            if (ranged && range) {
+              const end = range.offset + range.length;
+              if (received > range.offset && start < end)
+                chunks.push(chunk.subarray(Math.max(0, range.offset - start), end - start));
+              if (received > end) {
+                nextOffset = end;
+                connection?.cancel();
+              }
+            } else if (received > 4 * 1024 * 1024) {
+              connection?.cancel(413, '工作空间响应超出大小限制');
+            } else {
+              chunks.push(chunk);
+            }
+            return true;
+          },
+          finish: (failedStatus, error) => {
+            signal.removeEventListener('abort', abort);
+            if (failedStatus) return resolve(failure(failedStatus, error!));
+            if (ranged && range && received < range.offset)
+              return resolve(failure(416, '读取位置超出文件长度'));
+            resolve({ status, headers, bytes: Buffer.concat(chunks), nextOffset });
+          },
+        };
+        connection = this.openRequest(peer, authorize, sink, binary ? 120000 : 30000);
+        if (!connection) return;
+        signal.addEventListener('abort', abort, { once: true });
+        void this.sendRequest(peer, connection, input, body, binary);
+      });
+    } finally {
+      release?.();
+    }
+  }
+
+  private jsonResponse({ status, bytes, error }: WorkspaceResponse) {
+    if (error) return { status, body: { error } };
+    try {
+      return { status, body: bytes.length ? JSON.parse(bytes.toString('utf8')) as unknown : undefined };
+    } catch {
+      return { status: 502, body: { error: '工作空间返回了无效的 JSON' } };
+    }
+  }
+
+  async requestJson(
+    workspaceId: string, authorize: Grant, method: WorkspaceRequest['method'], route: string,
+    input: object | undefined, signal: AbortSignal,
+  ) {
+    return this.jsonResponse(await this.collectResponse(
+      workspaceId, authorize,
+      { method, path: route, headers: input === undefined ? {} : { 'content-type': 'application/json' } },
+      input === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(input)), signal,
+    ));
+  }
+
+  async uploadAttachment(
+    workspaceId: string, authorize: Grant,
+    input: { name: string; type: string; requestId: string; bytes: Buffer }, signal: AbortSignal,
+  ) {
+    const query = new URLSearchParams({ name: input.name, requestId: input.requestId });
+    return this.jsonResponse(await this.collectResponse(
+      workspaceId, authorize,
+      { method: 'POST', path: '/api/uploads?' + query,
+        headers: { 'content-type': 'application/octet-stream', 'x-upload-type': input.type } },
+      input.bytes, signal, { binary: true },
+    ));
+  }
+
+  async readChunk(
+    workspaceId: string, authorize: Grant, route: string, offset: number, length: number, signal: AbortSignal,
+  ) {
+    const response = await this.collectResponse(
+      workspaceId, authorize, { method: 'GET', path: route, headers: {} },
+      Buffer.alloc(0), signal, { offset, length },
+    );
+    if (response.status < 200 || response.status >= 300)
+      return { error: this.jsonResponse(response) };
+    return { response };
+  }
+
+  renameWorkspace(workspaceId: string, name: string) {
+    if (!this.store.rename(workspaceId, name))
+      throw new OperationError('找不到工作空间', 404);
+    return { ok: true };
+  }
+
+  async requestClientUpdate(id: string, actor: OperationActor) {
+    if (!this.store.get(id)) throw new OperationError('找不到工作空间', 404);
+    if (id === 'local') throw new OperationError('在线更新仅支持独立客户端', 409);
+    const peer = this.peers.get(id);
+    if (!peer?.ready) throw new OperationError('工作空间已离线，请等待客户端重新连接', 503);
+    if (!peer.clientUpdate) throw new OperationError('此客户端暂不支持在线更新', 409);
+    if (clientUpdateInProgress(this.clientUpdate(id)?.status))
+      throw new OperationError('客户端正在更新', 409);
+    const update = { id: randomUUID(), startedAt: Date.now(), status: { phase: 'requested' } as ClientUpdateStatus };
+    this.clientUpdates.set(id, update);
+    try {
+      await sendFrame(peer.socket, { type: 'client-update', id: update.id });
+    } catch {
+      // Delivery can be uncertain on disconnect. A reconnect can still report this job.
+      throw new OperationError('无法确认客户端已收到更新请求', 503);
+    }
+    this.auth.log('workspace-update', actor.identity.user.username, actor.ip);
+    return { ok: true };
+  }
+
   install(app: Express, maintenance?: ServerMaintenance['snapshot']) {
     app.get('/api/workspaces', (req, res) =>
       res.json({
@@ -825,13 +990,11 @@ export class WorkspaceGateway {
         fail(res, 409, (error as Error).message);
       }
     });
-    app.patch('/api/workspaces/:workspace', admin, (req, res) => {
+    app.patch('/api/workspaces/:workspace', admin, sendOperation((req) => {
       const parsed = nameSchema.safeParse(req.body);
-      if (!parsed.success) return fail(res, 400, '工作空间名称无效');
-      if (!this.store.rename(String(req.params.workspace), parsed.data.name))
-        return fail(res, 404, '找不到工作空间');
-      res.json({ ok: true });
-    });
+      if (!parsed.success) throw new OperationError('工作空间名称无效', 400);
+      return this.renameWorkspace(String(req.params.workspace), parsed.data.name);
+    }));
     app.get('/api/workspaces/:workspace/connection-key', admin, (req, res) => {
       const id = String(req.params.workspace);
       if (id === 'local') return fail(res, 409, '本机工作空间密钥由一体启动配置管理');
@@ -847,26 +1010,10 @@ export class WorkspaceGateway {
       this.disconnect(id);
       res.json({ key });
     });
-    app.post('/api/workspaces/:workspace/update', admin, async (req, res) => {
-      const id = String(req.params.workspace);
-      if (!this.store.get(id)) return fail(res, 404, '找不到工作空间');
-      if (id === 'local') return fail(res, 409, '在线更新仅支持独立客户端');
-      const peer = this.peers.get(id);
-      if (!peer?.ready) return fail(res, 503, '工作空间已离线，请等待客户端重新连接');
-      if (!peer.clientUpdate) return fail(res, 409, '此客户端暂不支持在线更新');
-      if (clientUpdateInProgress(this.clientUpdate(id)?.status))
-        return fail(res, 409, '客户端正在更新');
-      const update = { id: randomUUID(), startedAt: Date.now(), status: { phase: 'requested' } as ClientUpdateStatus };
-      this.clientUpdates.set(id, update);
-      try {
-        await sendFrame(peer.socket, { type: 'client-update', id: update.id });
-      } catch {
-        // Delivery can be uncertain on disconnect. A reconnect can still report this job.
-        return fail(res, 503, '无法确认客户端已收到更新请求');
-      }
-      this.auth.log('workspace-update', req.identity!.user.username, req.ip || '');
-      res.status(202).json({ ok: true });
-    });
+    app.post('/api/workspaces/:workspace/update', admin, sendOperation((req) =>
+      this.requestClientUpdate(String(req.params.workspace), { identity: req.identity!, ip: req.ip || '' }),
+      202,
+    ));
     app.delete('/api/workspaces/:workspace', admin, (req, res) => {
       const id = String(req.params.workspace);
       if (id === 'local') return fail(res, 409, '本机工作空间由一体启动配置管理');
@@ -887,29 +1034,18 @@ export class WorkspaceGateway {
     if (!peer?.ready) return fail(res, 503, '工作空间已离线，等待 client 重新连接');
     const route = '/api' + req.url;
     if (!workspacePath(req.method, route)) return fail(res, 404, '工作空间接口不存在');
-    const adminSessionRoute = /^\/api\/sessions\/(?:process-cleanup|[A-Za-z0-9_-]+\/(?:file-preview|processes))(?:[/?]|$)/i.test(route);
-    if (
-      req.identity!.user.role !== 'admin' &&
-      (req.method !== 'GET' || adminSessionRoute || /^\/api\/(?:control|uploads)(?:[/?]|$)/.test(route))
-    )
+    if (!mayAccessRoute(req.identity!, req.method, route))
       return fail(res, 403, '此操作需要管理员权限');
     if (peer.pending.size >= MAX_REQUESTS) return fail(res, 429, '工作空间请求过多，请稍后重试');
     const upload = req.method === 'POST' && route.split('?')[0] === '/api/uploads';
     const binary = !!req.is('application/octet-stream');
     if (binary && !upload) return fail(res, 415, '二进制内容仅支持附件上传');
     const userId = req.identity!.user.id;
-    if (upload && (this.uploadCount >= 4 || (this.userUploads.get(userId) || 0) >= 2))
-      return fail(res, 429, '同时上传的附件过多');
     if (upload) {
-      this.uploadCount++;
-      this.userUploads.set(userId, (this.userUploads.get(userId) || 0) + 1);
+      const release = this.acquireUpload(userId);
+      if (!release) return fail(res, 429, '同时上传的附件过多');
       // Capacity covers buffering, tunnel delivery and the client's response.
-      res.once('close', () => {
-        this.uploadCount--;
-        const count = (this.userUploads.get(userId) || 1) - 1;
-        if (count) this.userUploads.set(userId, count);
-        else this.userUploads.delete(userId);
-      });
+      res.once('close', release);
     }
     try {
       let body = Buffer.alloc(0);
@@ -948,7 +1084,7 @@ export class WorkspaceGateway {
       const token = req.token!;
       const connection = this.openRequest(peer, () => this.auth.authenticate(token), sink, 120000);
       if (!connection) return;
-      const { id: requestId, grantId, request, cancel } = connection;
+      const { request, cancel } = connection;
       // compression forwards drain listeners to Gzip; res.once cannot remove them there.
       // One listener per response also prevents repeated chunks retaining old callbacks.
       res.on('drain', () => {
@@ -960,35 +1096,9 @@ export class WorkspaceGateway {
       const headers: Record<string, string> = {};
       for (const name of ['content-type', 'x-upload-type'])
         if (typeof req.headers[name] === 'string') headers[name] = req.headers[name];
-      try {
-        await sendFrame(peer.socket, {
-          type: 'request',
-          id: requestId,
-          grantId,
-          method: req.method as 'GET',
-          path: route,
-          headers,
-          body: binary ? '' : body.toString('base64'),
-          ...(binary ? { bodySize: body.length } : {}),
-        });
-        if (binary) {
-          for (let offset = 0; offset < body.length; offset += CHUNK_BYTES) {
-            if (!peer.pending.has(requestId)) return;
-            await new Promise<void>((resolve, reject) => {
-              request.bodyAck = { resolve, reject };
-              void sendFrame(peer.socket, {
-                type: 'body',
-                id: requestId,
-                data: body.subarray(offset, offset + CHUNK_BYTES).toString('base64'),
-              }).catch(reject);
-            });
-          }
-          if (peer.pending.has(requestId))
-            await sendFrame(peer.socket, { type: 'body-end', id: requestId });
-        }
-      } catch {
-        this.finish(peer, requestId, request, 503, '工作空间连接已中断，请查询原操作回执');
-      }
+      await this.sendRequest(peer, connection, {
+        method: req.method as WorkspaceRequest['method'], path: route, headers,
+      }, body, binary);
     } catch {
       if (!res.headersSent && !res.destroyed)
         fail(res, 400, '请求传输失败，请重新连接后查询原操作回执');
