@@ -1194,6 +1194,8 @@ test('workspace management triggers client updates from the workspace heading', 
 }) => {
   const name = '更新测试电脑';
   const remote = await monitor.addWorkspace(name, '远程会话');
+  const dialog = page.getByRole('dialog', { name: '管理工作空间' });
+  const batch = dialog.getByRole('button', { name: '一键更新客户端', exact: true });
   let updating = false;
   await page.route('**/api/workspaces', async (route) => {
     const response = await route.fetch();
@@ -1205,16 +1207,17 @@ test('workspace management triggers client updates from the workspace heading', 
   });
   await page.route(`**/api/workspaces/${remote.id}/update`, async (route) => {
     expect(route.request().method()).toBe('POST');
+    await expect(batch).toBeDisabled();
     updating = true;
     await route.fulfill({ status: 202, json: { ok: true } });
   });
   await page.getByRole('button', { name: '管理工作空间' }).click();
-  const dialog = page.getByRole('dialog', { name: '管理工作空间' });
   const row = dialog.getByRole('article').filter({ hasText: name });
   const heading = row.locator('.client-heading');
   const update = heading.getByRole('button', { name: '更新并重启' });
   await expect(dialog.getByRole('switch', { name: '隐私工作', exact: true })).toHaveCount(0);
   await expect(update).toBeEnabled();
+  await expect(batch).toBeEnabled();
   const confirmation = page.getByRole('dialog', { name: '更新客户端' });
   await update.click();
   await expect(confirmation).toHaveAccessibleDescription(
