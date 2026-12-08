@@ -1,7 +1,11 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import test from 'node:test';
+import type { MainNodeCompletion } from '../src/types.js';
 import { NotificationService } from '../server/notifications/service.js';
 import { MainNodeTasks } from '../server/notifications/main-node-tasks.js';
 import type {
@@ -159,4 +163,114 @@ test('a staged Main Node result survives restart and out-of-order exact outcomes
   await stop();
   start();
   assert.equal(summary().length, 0);
+});
+
+test('append retry evidence survives restart and late reports while retaining independent rejections', (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'monitor-append-retries-'));
+  const file = path.join(dir, 'server.sqlite');
+  let db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY);
+    INSERT INTO monitor_workspaces VALUES ('main'), ('child');`);
+  const managed = { notificationBatches: () => [], notificationOrigin: () => undefined };
+  let waits = new TurnWaits(db, () => 'online');
+  let tasks = new MainNodeTasks(db, waits, managed);
+  t.after(() => {
+    waits.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const parent = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
+  const other = { ...parent, turnId: randomUUID() };
+  const workspaceId = 'child',
+    sessionId = randomUUID(),
+    turnId = randomUUID();
+  const register = (digest?: string, origin = parent) => {
+    const target = { workspaceId, requestId: randomUUID() };
+    waits.begin(target, sessionId);
+    assert.ok(
+      tasks.begin(
+        origin,
+        target,
+        digest ? { sessionId, messageDigest: digest.repeat(64) } : undefined,
+      ),
+    );
+    return target;
+  };
+  const reject = ({ requestId }: { requestId: string }) =>
+    waits.recordDelivery(workspaceId, {
+      requestId,
+      sessionId,
+      state: 'failed',
+    });
+  const accept = ({ requestId }: { requestId: string }) =>
+    waits.recordDelivery(workspaceId, {
+      requestId,
+      sessionId,
+      turnCandidateId: turnId,
+      state: 'succeeded',
+    });
+  const original = register('a');
+  // A definitive reply was persisted before the Client's failed receipt arrived.
+  tasks.reject(parent, original);
+  const rejectedRetry = register('a');
+  reject(rejectedRetry);
+  const confirmedRetry = register('a');
+  const legacy = register();
+  reject(legacy);
+  const concurrentFailure = register('b');
+  const concurrentSuccess = register('b');
+  const differentParent = register('c');
+  reject(differentParent);
+  const successElsewhere = register('c', other);
+  const finishedAt = Date.now();
+  waits.recordOutcome(workspaceId, { sessionId, turnId, status: 'completed', finishedAt });
+  accept(concurrentSuccess);
+  accept(successElsewhere);
+  reject(concurrentFailure);
+  waits.recordOutcome('main', { ...parent, status: 'completed', finishedAt });
+  assert.ok(
+    tasks.defer(
+      { id: 'main', name: 'Fixture Main Node' },
+      {
+        sessionId: parent.sessionId,
+        turnId: parent.turnId,
+        title: 'Fixture Main Node',
+        project: 'fixture',
+        summary: '',
+        occurredAt: finishedAt,
+        kind: 'session.completed',
+      },
+    ),
+  );
+  const summaries: (MainNodeCompletion & { failed: boolean })[] = [];
+  const drain = () =>
+    tasks.drain(({ result }) => {
+      summaries.push(result);
+    });
+  drain();
+  assert.equal(summaries.length, 0);
+
+  waits.close();
+  db.close();
+  db = new DatabaseSync(file);
+  waits = new TurnWaits(db, () => 'online');
+  tasks = new MainNodeTasks(db, waits, managed);
+  accept(confirmedRetry);
+  reject(original);
+  accept(confirmedRetry);
+  drain();
+  assert.equal(summaries.length, 1);
+  assert.equal(summaries[0]?.failed, true);
+  assert.deepEqual(
+    new Set(summaries[0]?.issues.map(({ requestId, status }) => [requestId, status])),
+    new Set(
+      [legacy, concurrentFailure, differentParent].map(({ requestId }) => [
+        requestId,
+        'delivery_failed',
+      ]),
+    ),
+  );
+  assert.equal(waits.snapshot(original).status, 'delivery_failed');
+  assert.equal(waits.snapshot(rejectedRetry).status, 'delivery_failed');
+  assert.equal(waits.snapshot(confirmedRetry).status, 'completed');
 });

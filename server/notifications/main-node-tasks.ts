@@ -3,6 +3,7 @@ import type { MainNodeCompletion } from '../../src/types.js';
 import type { ManagedTurnWaits } from '../turn-waits/managed.js';
 import {
   isTerminalTurnWait,
+  type TurnWaitResult,
   type TurnWaitTarget,
   type WorkspaceTurn,
 } from '../turn-waits/protocol.js';
@@ -10,6 +11,9 @@ import type { TurnWaits } from '../turn-waits/service.js';
 import type { BrowserTurnEnd, TurnEndEvent } from './events.js';
 
 type Workspace = { id: string; name: string };
+type DispatchTarget = TurnWaitTarget & { rejectedAt?: number | null };
+type AppendIdentity = { sessionId: string; messageDigest: string };
+type Dispatch = DispatchTarget & { appendSessionId: string | null; retryOf: string | null };
 type TaskResult = MainNodeCompletion & { failed: boolean; finishedAt: number };
 type Report = {
   turnId: string;
@@ -28,8 +32,9 @@ type Release = (input: {
 
 const address = ({ workspaceId, sessionId, turnId }: WorkspaceTurn) =>
   [workspaceId, sessionId, turnId] as const;
+const requestKey = ({ workspaceId, requestId }: TurnWaitTarget) => `${workspaceId}:${requestId}`;
 
-/** The Server retains only verified dispatch addresses and terminal reports awaiting publication. */
+/** The Server owns verified dispatches and terminal reports awaiting publication. */
 export class MainNodeTasks {
   constructor(
     private readonly db: DatabaseSync,
@@ -44,6 +49,15 @@ export class MainNodeTasks {
     );
     CREATE INDEX IF NOT EXISTS main_node_task_dispatch_origins ON
       main_node_task_dispatches(workspace_id, session_id, turn_id);
+    CREATE TABLE IF NOT EXISTS main_node_task_appends (
+      seq INTEGER PRIMARY KEY, target_workspace_id TEXT NOT NULL, request_id TEXT NOT NULL,
+      session_id TEXT NOT NULL, message_digest TEXT NOT NULL, retry_of TEXT,
+      UNIQUE (target_workspace_id, request_id),
+      FOREIGN KEY (target_workspace_id, request_id)
+        REFERENCES main_node_task_dispatches(target_workspace_id, request_id) ON DELETE CASCADE
+    );
+    CREATE INDEX IF NOT EXISTS main_node_task_append_messages
+      ON main_node_task_appends(message_digest, seq DESC);
     CREATE TABLE IF NOT EXISTS main_node_task_reports (
       workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
       session_id TEXT NOT NULL, root_turn_id TEXT NOT NULL, turn_id TEXT NOT NULL,
@@ -61,15 +75,55 @@ export class MainNodeTasks {
     return !!this.db.prepare('SELECT 1 FROM main_node_task_reports LIMIT 1').get();
   }
 
-  begin(origin: WorkspaceTurn, target: TurnWaitTarget) {
-    return !!this.db
-      .prepare(
-        `INSERT INTO main_node_task_dispatches VALUES (?,?,?,?,?,NULL)
+  begin(origin: WorkspaceTurn, target: TurnWaitTarget, append?: AppendIdentity) {
+    const insert = this.db.prepare(`INSERT INTO main_node_task_dispatches VALUES (?,?,?,?,?,NULL)
       ON CONFLICT(target_workspace_id,request_id) DO UPDATE SET rejected_at=NULL
       WHERE workspace_id=excluded.workspace_id AND session_id=excluded.session_id
-        AND turn_id=excluded.turn_id AND rejected_at IS NOT NULL`,
+        AND turn_id=excluded.turn_id AND rejected_at IS NOT NULL`);
+    const register = () =>
+      !!insert.run(target.workspaceId, target.requestId, ...address(origin)).changes;
+    if (!append) return register();
+    this.db.exec('BEGIN IMMEDIATE');
+    try {
+      const registered = register();
+      if (registered) this.recordAppend(origin, target, append);
+      this.db.exec('COMMIT');
+      return registered;
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
+  private recordAppend(origin: WorkspaceTurn, target: TurnWaitTarget, append: AppendIdentity) {
+    // Record a retry only after the earlier append is confirmed unsent.
+    const previous = this.db
+      .prepare(
+        `SELECT a.target_workspace_id AS workspaceId, a.request_id AS requestId,
+      d.rejected_at AS rejectedAt FROM main_node_task_appends a
+      JOIN main_node_task_dispatches d USING (target_workspace_id, request_id)
+      WHERE a.message_digest=? AND a.target_workspace_id=? AND a.session_id=? AND a.request_id<>?
+        AND d.workspace_id=? AND d.session_id=? AND d.turn_id=?
+      ORDER BY a.seq DESC LIMIT 1`,
       )
-      .run(target.workspaceId, target.requestId, ...address(origin)).changes;
+      .get(
+        append.messageDigest,
+        target.workspaceId,
+        append.sessionId,
+        target.requestId,
+        ...address(origin),
+      ) as DispatchTarget | undefined;
+    const retryOf =
+      previous && this.dispatchResult(previous).status === 'delivery_failed'
+        ? previous.requestId
+        : null;
+    this.db
+      .prepare(
+        `INSERT INTO main_node_task_appends
+      (target_workspace_id,request_id,session_id,message_digest,retry_of) VALUES (?,?,?,?,?)
+      ON CONFLICT(target_workspace_id,request_id) DO NOTHING`,
+      )
+      .run(target.workspaceId, target.requestId, append.sessionId, append.messageDigest, retryOf);
   }
 
   reject(origin: WorkspaceTurn, target: TurnWaitTarget) {
@@ -171,10 +225,18 @@ export class MainNodeTasks {
   private dispatches(turn: WorkspaceTurn) {
     return this.db
       .prepare(
-        `SELECT target_workspace_id AS workspaceId, request_id AS requestId,
-      rejected_at AS rejectedAt FROM main_node_task_dispatches WHERE workspace_id=? AND session_id=? AND turn_id=?`,
+        `SELECT d.target_workspace_id AS workspaceId, d.request_id AS requestId, d.rejected_at AS rejectedAt,
+      a.session_id AS appendSessionId, a.retry_of AS retryOf FROM main_node_task_dispatches d
+      LEFT JOIN main_node_task_appends a USING (target_workspace_id, request_id)
+      WHERE d.workspace_id=? AND d.session_id=? AND d.turn_id=?`,
       )
-      .all(...address(turn)) as (TurnWaitTarget & { rejectedAt: number | null })[];
+      .all(...address(turn)) as Dispatch[];
+  }
+
+  private dispatchResult(target: DispatchTarget): TurnWaitResult {
+    const result = this.waits.snapshot(target);
+    if (!result.deliveryState && target.rejectedAt) return { ...result, status: 'delivery_failed' };
+    return result;
   }
 
   private root(turn: WorkspaceTurn) {
@@ -205,42 +267,61 @@ export class MainNodeTasks {
     const initial = this.waits.outcome(root);
     if (!initial) return;
     const issues = new Map<string, MainNodeCompletion['issues'][number]>();
+    const recoveredRejections = new Set<string>();
     const visited = new Set<string>();
     let final = { turnId: root.turnId, finishedAt: initial.finishedAt, seq: 0 };
     let finishedAt = initial.finishedAt;
     let finalFailed = false;
     let resumeFailed = false;
 
-    const checkTarget = (target: TurnWaitTarget & { rejectedAt?: number | null }) => {
-      const {
-        status,
-        deliveryState,
-        sessionId,
-        turnId,
-        finishedAt: ended,
-      } = this.waits.snapshot(target);
-      const terminalStatus = !deliveryState && target.rejectedAt ? 'delivery_failed' : status;
-      if (!isTerminalTurnWait(terminalStatus)) return false;
+    const checkTarget = (target: DispatchTarget) => {
+      const result = this.dispatchResult(target);
+      const { status, sessionId, turnId, finishedAt: ended } = result;
+      if (!isTerminalTurnWait(status)) return;
       finishedAt = Math.max(finishedAt, ended ?? target.rejectedAt ?? 0);
-      if (terminalStatus !== 'completed') {
+      if (status !== 'completed') {
         const key =
-          sessionId && turnId
-            ? `${target.workspaceId}:${sessionId}:${turnId}`
-            : `${target.workspaceId}:${target.requestId}`;
+          sessionId && turnId ? `${target.workspaceId}:${sessionId}:${turnId}` : requestKey(target);
         issues.set(key, {
           workspaceId: target.workspaceId,
           requestId: target.requestId,
-          status: terminalStatus,
+          status,
           ...(sessionId && { sessionId }),
           ...(turnId && { turnId }),
         });
       }
-      return true;
+      return result;
     };
     const checkTurn = (turn: WorkspaceTurn): boolean => {
       if (visited.has(turn.turnId)) return true;
       visited.add(turn.turnId);
-      if (!this.dispatches(turn).every(checkTarget)) return false;
+      const dispatches = this.dispatches(turn);
+      const deliveredRetries: Dispatch[] = [];
+      for (const dispatch of dispatches) {
+        const result = checkTarget(dispatch);
+        if (!result) return false;
+        if (
+          dispatch.retryOf &&
+          result.deliveryState === 'succeeded' &&
+          result.sessionId === dispatch.appendSessionId &&
+          result.turnId &&
+          result.finishedAt !== undefined
+        )
+          deliveredRetries.push(dispatch);
+      }
+      if (deliveredRetries.length) {
+        const byRequest = new Map(dispatches.map((dispatch) => [requestKey(dispatch), dispatch]));
+        for (const retry of deliveredRetries) {
+          let prior = retry.retryOf;
+          while (prior) {
+            const key = requestKey({ workspaceId: retry.workspaceId, requestId: prior });
+            if (recoveredRejections.has(key) || issues.get(key)?.status !== 'delivery_failed')
+              break;
+            recoveredRejections.add(key);
+            prior = byRequest.get(key)?.retryOf ?? null;
+          }
+        }
+      }
       for (const batch of this.managed.notificationBatches(turn)) {
         if (batch.state === 'waiting' || !batch.targets.every(checkTarget)) return false;
         if (batch.state === 'cancelled') resumeFailed = true;
@@ -284,6 +365,7 @@ export class MainNodeTasks {
       return true;
     };
     if (!checkTurn(root)) return;
+    for (const key of recoveredRejections) issues.delete(key);
     return {
       turnId: final.turnId,
       finishedAt,

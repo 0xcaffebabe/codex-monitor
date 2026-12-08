@@ -438,6 +438,8 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - Apple Silicon macOS 27.2.1、Node 26.14.0 上以隔离 CLI 路径运行 `TMPDIR=/private/tmp npm run check` 通过。架构检查覆盖 318 个模块，362 项单元及接口测试和 93 项桌面及移动 Chromium 测试通过，分别有 3 项 Windows/PM2 条件跳过和 1 项 Windows 浏览器用例跳过。构建仍有既有 Vite 大包提示。生产 Server、Client、真实 Lark、Windows、Linux 和 Safari 待验证。
 - 推送前复核在 `24c2659` 的隔离用例复现目标拒绝追加且 MCP 令牌同期轮换时父任务持续等待。Server 现保存 HTTP 明确失败和 Lark 回复通道明确拒绝的投递记录，回归覆盖未产生 Client 回执及目标会话不可用。灰色 Lark 卡片用例在秒级历史完成时间进入毫秒级关注范围后再写入终态。
 - mac-mini 的 `npm run check` 覆盖 319 个模块，365 项单元及接口测试和 93 项 Chromium 测试通过，分别有 3 项 Windows/PM2 条件跳过和 1 项 Windows 浏览器用例跳过。补齐目标会话不可用的分支后，最终树通过构建、27 项定向单元及接口测试、2 项通知 Chromium 测试和 Git 差异空白检查。Windows、Linux、Safari、移动真机、生产节点和真实 Lark 待验证。
+- 在 `fab6093` 的隔离 App Server 复现追加切换权限被拒、同一消息补发成功、父子轮次均完成时的红色汇总。Server 现在按来源和目标范围保存追加内容的定长摘要及补发关系。模拟 Lark 收到紫色汇总，网页显示完成，拒绝回执仍为 `delivery_failed`。接口回归覆盖不同文本及附件、实际子轮次失败、并发请求、跨父轮次、历史缺证据、重启和迟到回执。
+- 为避开表格任务的共享产物，在 `fab6093` 加本批补丁的临时源码快照运行 `npm run check`。macOS 上通过 319 个模块的架构检查、367 项单元及接口测试和 93 项桌面及移动 Chromium 测试，分别有 3 项 Windows/PM2 条件跳过和 1 项 Windows 浏览器用例跳过。生产 Server、真实 Lark、Windows、Linux 和 Safari 待验证。
 
 ## G68 Main Node 主会话表格全览
 

@@ -160,7 +160,8 @@ test(
     const turns = new Map<string, { threadId: string; turnId: string }>();
     const requests = new Map<string, { args: object; origin: string; metadata: object }>();
     const sampled = new Set<string>();
-    const managedSteps = new Map<string, { name: string; args: object }[]>();
+    type ModelStep = { name: string; args: object };
+    const managedSteps = new Map<string, (ModelStep | Promise<ModelStep | undefined>)[]>();
     const heldModels = new Map<string, Promise<void>>();
     const failedPrompts = new Set<string>();
     const resumeTurns: { batchId: string; requestId: string; threadId: string; turnId: string }[] = [];
@@ -170,6 +171,12 @@ test(
       heldModels.set(prompt, new Promise<void>((resolve) => { release = resolve; }));
       releases.push(release);
       return release;
+    };
+    const deferStep = () => {
+      let resolve!: (step?: ModelStep) => void;
+      const promise = new Promise<ModelStep | undefined>((done) => { resolve = done; });
+      releases.push(() => resolve());
+      return { promise, resolve };
     };
     const model = await listen(async (req, res) => {
       assert.equal(req.url, '/v1/responses');
@@ -181,7 +188,7 @@ test(
       const metadata = JSON.parse(String(req.headers['x-codex-turn-metadata']));
       const job = childJobs.get(prompt);
       const call = job && !sampled.has(metadata.turn_id);
-      const step = managedSteps.get(prompt)?.shift();
+      const step = await managedSteps.get(prompt)?.shift();
       if (call) {
         sampled.add(metadata.turn_id);
         turns.set(prompt, { threadId: metadata.thread_id, turnId: metadata.turn_id });
@@ -771,6 +778,65 @@ test(
       }]);
       assert.equal((await card(failedReceipt.turnId!)).header.template, 'red');
       assert.equal(cardsFor(normalTurn.turnId).length, 1);
+
+      const retryParent = 'fixture retries a rejected append';
+      const runningChild = {
+        ...failure, requestId: randomUUID(), prompt: 'held child for append retry',
+      };
+      const finishRetryChild = hold(runningChild.prompt);
+      const rejectAppend = deferStep();
+      const retryAppend = deferStep();
+      managedSteps.set(retryParent, [
+        { name: 'codex_monitor_create_session', args: runningChild },
+        rejectAppend.promise,
+        retryAppend.promise,
+      ]);
+      await continueMain(retryParent);
+      const retryOrigin = await approve(retryParent);
+      const childReceipt = await completed(runningChild);
+      assert.ok(childReceipt.turnId);
+      await waitFor(async () => {
+        const state = await child.control.state('', childReceipt.sessionId);
+        await child.client.source.refresh(true);
+        return state.status === 'active' && state.turnId === childReceipt.turnId &&
+          (await child.client.source.get(childReceipt.sessionId)) ? true : undefined;
+      }, 'child is running before the rejected append');
+      const message = {
+        workspaceId: child.workspaceId, sessionId: childReceipt.sessionId,
+        prompt: 'fixture message sent after rejection', nextTurn: false,
+      };
+      const rejectedAppend = { ...message, requestId: randomUUID(), permissionMode: 'read-only' };
+      rejectAppend.resolve({ name: 'codex_monitor_append_message', args: rejectedAppend });
+      await approve(retryParent);
+      const rejectedReceipt = await waitFor(async () => {
+        const receipt = await getRequest(rejectedAppend);
+        return receipt.state === 'failed' ? receipt : undefined;
+      }, 'permission change is rejected by the running target');
+      assert.equal(rejectedReceipt.error, '仅可在会话空闲时切换权限，消息未发送。');
+      assert.equal(rejectedReceipt.turnId, undefined);
+      const retriedAppend = { ...message, requestId: randomUUID() };
+      retryAppend.resolve({ name: 'codex_monitor_append_message', args: retriedAppend });
+      await approve(retryParent);
+      await completed(retriedAppend);
+      await waitFor(() => staged(retryOrigin.turnId), 'retry parent ended before the child');
+      assert.ok(!notice(retryOrigin.turnId));
+      assert.equal(cardsFor(retryOrigin.turnId).length, 0);
+      finishRetryChild();
+      const retryCard = await card(retryOrigin.turnId);
+      const attempts = [runningChild, rejectedAppend, retriedAppend].map(({ workspaceId, requestId }) =>
+        ({ workspaceId, requestId }));
+      const outcomes = await mcp('wait_for_turns', { requests: attempts, timeoutMs: 1000 });
+      assert.deepEqual(outcomes.results.map(({ status }: { status: string }) => status),
+        ['completed', 'delivery_failed', 'completed']);
+      assert.equal(outcomes.results[0].turnId, childReceipt.turnId);
+      assert.equal(outcomes.results[2].turnId, childReceipt.turnId);
+      assert.deepEqual(await getRequest(rejectedAppend), rejectedReceipt);
+      assert.equal(retryCard.header.template, 'purple');
+      assert.doesNotMatch(retryCard.body.elements[0]!.content!, /子任务未成功|投递失败/);
+      const retryNotice = notice(retryOrigin.turnId);
+      assert.equal(retryNotice?.status, 'completed');
+      assert.deepEqual(retryNotice.mainNode?.issues, []);
+      assert.equal(cardsFor(retryOrigin.turnId).length, 1);
 
       const managedText = 'fixture dispatch and register a managed batch';
       const jobs = [0, 1].map((i) => ({

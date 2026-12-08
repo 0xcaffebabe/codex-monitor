@@ -344,9 +344,18 @@ export function createMcpWorkspace(
           credentials.bindDispatchSource(workspaceId, id, verified ? verified.workspaceId + '/' + verified.sessionId : '');
         const track = (id: string, verified?: WorkspaceTurn) => {
           if (!verified || gateway.turnWaitConnection(workspaceId) === 'legacy') return;
+          const append = request.operation === 'appendMessage'
+            ? {
+                sessionId: request.sessionId,
+                messageDigest: hashToken(JSON.stringify([
+                  'main-node-append-v1', verified.workspaceId, verified.sessionId, verified.turnId,
+                  workspaceId, request.sessionId, request.prompt, request.attachments ?? [],
+                ])),
+              }
+            : undefined;
           // A retry after an ambiguous send can still acquire its original
           // receipt. A later validation error cannot prove that send failed.
-          if (mainNodeTasks.begin(verified, { workspaceId, requestId: id })) return verified;
+          if (mainNodeTasks.begin(verified, { workspaceId, requestId: id }, append)) return verified;
         };
         const reject = (id: string, tracked?: WorkspaceTurn) => {
           if (tracked) mainNodeTasks.reject(tracked, { workspaceId, requestId: id });

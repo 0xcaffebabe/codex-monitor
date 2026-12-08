@@ -1162,3 +1162,96 @@ test('Main Node retains an explicit dispatch rejection if the caller credentials
   assert.equal(notice?.status, 'failed');
   assert.deepEqual(new Set(notice?.mainNode?.issues), new Set(failedRequests));
 });
+
+test('Main Node keeps different messages and attachments as separate failures after an append retry', async (t) => {
+  const app = await setup(t);
+  const main = await app.connect('fixture Main Node');
+  const worker = await app.connect('fixture execution target');
+  worker.control.owner = 'monitor';
+  const held = holdFixtureTurns(worker);
+  const { token } = await app.issue();
+  const configured = await fetch(app.base + '/api/main-node', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: main.workspaceId, projectId }),
+  });
+  assert.equal(configured.status, 200);
+
+  const turnId = randomUUID();
+  const target = { workspaceId: worker.workspaceId, sessionId: ids.modern };
+  const key = randomBytes(32).toString('base64url');
+  const requests = new Map<string, string>();
+  const proof: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (input) => {
+    if (input.key !== key || input.threadId !== ids.modern || input.turnId !== turnId ||
+        input.workspaceId !== target.workspaceId || input.appendSessionId !== target.sessionId ||
+        input.requestId !== requests.get(input.callId ?? '')) return;
+    return {
+      bound: true, cwd: main.project,
+      call: { readNetworkRequirements: async () => ({ requirements: null }) },
+    };
+  };
+  Object.assign(main.control, { mainNodeMcpOrigin: proof });
+  const upload = async (name: string, content: string) => {
+    const result = await app.call(token, 'upload_attachment', {
+      workspaceId: target.workspaceId, requestId: randomUUID(), name, type: 'text/plain',
+      contentBase64: Buffer.from(content).toString('base64'),
+    });
+    return result.attachment.id as string;
+  };
+  const first = await upload('first.txt', 'fixture attachment');
+  const second = await upload('second.txt', 'different fixture attachment');
+  const append = async (prompt: string, attachmentId: string, rejected = false) => {
+    const callId = randomUUID();
+    const requestId = randomUUID();
+    requests.set(callId, requestId);
+    const response = await app.result(await app.rpc(token, 'tools/call', {
+      name: 'codex_monitor_append_message',
+      arguments: {
+        ...target, requestId, prompt, attachments: [attachmentId],
+        ...(rejected && { permissionMode: 'read-only' }),
+      },
+      _meta: {
+        threadId: ids.modern, callId,
+        'x-codex-turn-metadata': { thread_id: ids.modern, turn_id: turnId },
+      },
+    }, legacy, { [mainNodeOriginHeader]: main.workspaceId + '.' + key }));
+    assert.equal(response.isError, undefined, JSON.stringify(response.content));
+    assert.equal(response.structuredContent.state, rejected ? 'failed' : 'succeeded');
+    return requestId;
+  };
+  const prompt = 'fixture retry with attachment';
+  const differentText = await append('fixture distinct message', first, true);
+  const differentAttachment = await append(prompt, second, true);
+  const original = await append(prompt, first, true);
+  const retry = await append(prompt, first);
+  assert.equal(worker.control.sends, 1);
+
+  const notifications = app.service.notifications;
+  const childTurn = held.latest(target.sessionId);
+  assert.ok(notifications.receive({ id: main.workspaceId, name: 'fixture Main Node' }, {
+    revision: notifications.policy().revision, events: [], monitorError: '',
+    completions: [{
+      kind: 'session.completed', title: 'fixture Main Node', project: 'work',
+      sessionId: ids.modern, turnId, occurredAt: Date.now(), summary: '',
+    }],
+  }));
+  const notice = () => notifications.completions.snapshot().notifications.find((item) => item.mainNode?.turnId === turnId);
+  await notifications.poll();
+  assert.equal(notice(), undefined);
+  held.status(target.sessionId, childTurn, 'failed');
+  await worker.client.notifications.poll();
+  const { results } = await app.call(token, 'wait_for_turns', {
+    requests: [differentText, differentAttachment, original, retry].map((requestId) =>
+      ({ workspaceId: target.workspaceId, requestId })),
+    timeoutMs: 1000,
+  });
+  assert.deepEqual(results.map(({ status }: { status: string }) => status),
+    ['delivery_failed', 'delivery_failed', 'delivery_failed', 'failed']);
+  await notifications.poll();
+  assert.equal(notice()?.status, 'failed');
+  assert.deepEqual(new Set(notice()?.mainNode?.issues), new Set([
+    { ...target, requestId: differentText, status: 'delivery_failed' },
+    { ...target, requestId: differentAttachment, status: 'delivery_failed' },
+    { ...target, requestId: retry, turnId: childTurn, status: 'failed' },
+  ]));
+});
