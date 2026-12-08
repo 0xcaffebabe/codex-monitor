@@ -8,12 +8,14 @@ import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { CompletionNotifications } from '../server/notifications/completions.js';
+import { NotificationReporter } from '../server/notifications/reporter.js';
 import { NotificationService } from '../server/notifications/service.js';
-import type { CompletionEvent } from '../server/notifications/events.js';
+import type { CompletionEvent, NotificationReport } from '../server/notifications/events.js';
 import { createApp } from '../server/app.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { MonitorClient } from '../server/client/connection.js';
 import { requestGuard } from '../server/http/security.js';
+import { CodexSource } from '../server/source.js';
 import type { CompletionNotificationSnapshot } from '../src/types.js';
 import { fixture, ids } from './fixture.js';
 
@@ -130,9 +132,10 @@ test('Server restart empties pending memory, retains deduplication receipts and 
   }
 });
 
-test('authenticated viewers can read completions with private push disabled; old, failed, interrupted and internal turns are excluded', async () => {
+test('viewers receive completed and failed turns with private push disabled, excluding old, interrupted and internal turns', async () => {
   const f = fixture();
   f.config.pollMs = 60000;
+  complete(f, ids.modern, 'failed');
   let sends = 0;
   const service = createApp(f.config, {
     larkTransport: async () => {
@@ -162,19 +165,21 @@ test('authenticated viewers can read completions with private push disabled; old
     complete(f);
     complete(f, ids.modern, 'failed');
     complete(f, ids.modern, 'interrupted');
-    complete(f, ids.child);
-    complete(f, ids.archived);
+    complete(f, ids.child, 'failed');
+    complete(f, ids.archived, 'failed');
     await service.pollNotifications();
     await service.pollNotifications();
     const result = await fetch(url, { headers });
     assert.match(result.headers.get('Cache-Control')!, /no-store/);
-    const page = await result.json();
-    assert.equal(page.notifications.length, 1);
-    assert.equal(page.notifications[0].sessionId, ids.modern);
-    assert.equal(page.notifications[0].workspaceId, 'local');
+    const page: CompletionNotificationSnapshot = await result.json();
+    assert.deepEqual(page.notifications.map(({ status }) => status).sort(), ['completed', 'failed']);
+    for (const notification of page.notifications) {
+      assert.equal(notification.sessionId, ids.modern);
+      assert.equal(notification.workspaceId, 'local');
+    }
     assert.equal(sends, 0);
     assert.equal(service.notifications.state().deliveries.length, 0);
-    const dismissal = { generation: page.generation, ids: [page.notifications[0].id] };
+    const dismissal = { generation: page.generation, ids: page.notifications.map(({ id }) => id) };
     const close = (
       body: unknown,
       extraHeaders: Record<string, string> = {},
@@ -212,7 +217,7 @@ test('authenticated viewers can read completions with private push disabled; old
     ])
       assert.equal((await close(invalid)).status, 400, JSON.stringify(invalid));
     assert.equal((await close({ ...dismissal, generation: randomUUID() })).status, 409);
-    assert.equal((await (await fetch(url, { headers })).json()).notifications.length, 1);
+    assert.equal((await (await fetch(url, { headers })).json()).notifications.length, 2);
     const closed = await close(dismissal);
     assert.equal(closed.status, 200, 'authenticated viewers can dismiss shared notices');
     assert.equal((await closed.json()).notifications.length, 0);
@@ -229,7 +234,43 @@ test('authenticated viewers can read completions with private push disabled; old
   }
 });
 
-test('browser-only completions traverse the encrypted client tunnel and lost acknowledgements survive both restarts', async () => {
+test('legacy Servers receive compatible reports while both outboxes retain failures for upgrade', async () => {
+  const f = fixture();
+  const db = new DatabaseSync(':memory:');
+  const source = new CodexSource(f.home);
+  let supportsFailures = false;
+  const reports: NotificationReport[] = [];
+  const reporter = new NotificationReporter(db, source, 60000, async (report) => {
+    reports.push(report);
+    return true;
+  }, () => supportsFailures);
+  try {
+    const since = Math.floor(Date.now() / 1000) * 1000;
+    await reporter.configure({ enabled: true, enabledAt: since, inputSince: since, completionSince: since, revision: 1 });
+    const failed = complete(f, ids.modern, 'failed');
+    const completed = complete(f);
+    await reporter.poll();
+    assert.deepEqual(reports[0].events.map(({ kind }) => kind), ['session.completed']);
+    assert.deepEqual(reports[0].completions?.map(({ turnId }) => turnId), [completed]);
+    assert.equal(reporter.store.pending()[0].event.kind, 'session.failed');
+    assert.equal(reporter.completions.pending()[0].event.turnId, failed);
+
+    supportsFailures = true;
+    await reporter.poll();
+    assert.deepEqual(reports[1].events.map(({ kind }) => kind), ['session.failed']);
+    assert.deepEqual(reports[1].completions?.map(({ turnId }) => turnId), [failed]);
+    assert.equal(reporter.store.pending().length, 0);
+    assert.equal(reporter.completions.pending().length, 0);
+  } finally {
+    await reporter.close();
+    source.close();
+    db.close();
+    f.close();
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});
+
+test('browser-only failed turns traverse the encrypted client tunnel and lost acknowledgements survive both restarts', async () => {
   const f = fixture();
   f.config.pollMs = 60000;
   const config = { ...f.config, dataDir: path.join(f.root, 'central') };
@@ -265,7 +306,7 @@ test('browser-only completions traverse the encrypted client tunnel and lost ack
       receive(origin, report);
       return false;
     };
-    complete(f);
+    complete(f, ids.modern, 'failed');
     await until(async () => {
       await client!.notifications.poll();
       return client!.notifications.completions.pending().length === 1;
@@ -273,6 +314,7 @@ test('browser-only completions traverse the encrypted client tunnel and lost ack
     assert.equal(client.notifications.completions.pending().length, 1);
     const first = service.notifications.completions.snapshot();
     assert.equal(first.notifications.length, 1);
+    assert.equal(first.notifications[0].status, 'failed');
     service.notifications.completions.dismiss(
       first.generation,
       first.notifications.map((item) => item.id),

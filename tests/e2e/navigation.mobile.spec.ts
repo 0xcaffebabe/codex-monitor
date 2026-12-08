@@ -202,7 +202,7 @@ test('a touch viewport can open a session and return to the list without horizon
   await expect(workspace.sessionRow(localTitle)).toBeVisible();
 });
 
-test('stacked mobile completion notifications leave the session composer accessible', async ({
+test('stacked mobile success and failure notifications leave the session composer accessible', async ({
   signedIn: { browserPage, session, workspace },
   local,
 }) => {
@@ -214,11 +214,12 @@ test('stacked mobile completion notifications leave the session composer accessi
   const now = Math.floor(Date.now() / 1000);
   const complete = local.data.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)');
   for (const ordinal of [100, 101, 102]) {
-    complete.run(ids.modern, randomUUID(), ordinal, 'completed', now - 1, now);
+    complete.run(ids.modern, randomUUID(), ordinal, ordinal === 102 ? 'failed' : 'completed', now - 1, now);
   }
 
-  const notices = browserPage.getByRole('region', { name: '任务完成通知' });
+  const notices = browserPage.getByRole('region', { name: '任务通知' });
   await expect(notices.getByRole('article')).toHaveCount(3);
+  await expect(notices.getByText('任务失败', { exact: true })).toBeVisible();
   const notificationBox = (await notices.boundingBox())!;
   const headerBox = (await session.detail.locator('.detail-header').boundingBox())!;
   const inputBox = (await session.draft.boundingBox())!;

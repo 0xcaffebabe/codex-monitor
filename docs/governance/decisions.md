@@ -171,3 +171,11 @@ Server 挂载 Streamable HTTP `/mcp`。管理员在设置页签发一枚全局 t
 Server 在 MCP 适配器内组合既有工作空间 API。浏览器和适配器共用网关的 HTTP 请求帧、授权、响应分片与取消。追加复用既有文字回复通道，以保留原文和等待下一轮语义。工具的字段和响应大小在 Server 投影时限定。架构守卫约束 Client 和传输协议的 MCP 模块依赖。
 
 Server 通过独立的机内操作身份使用已有设备授权。凭据换发或撤销时撤销该设备，机内操作身份保留，供后续凭据查询历史回执。Client 已经受理的消息由现有队列负责。Server 记录工作空间、请求 ID 和操作指纹，Client 的持久请求表仍是执行回执的来源。
+
+## ADR-025 通知主会话的失败轮次
+
+Client 读取 SQLite 的轮次状态和结束时间。JSONL 回退按终止事件分类，带 `error` 的 `task_complete` 对应失败，`turn_aborted` 对应中断。失败上报携带工作空间连接所归属的会话、轮次、标题、项目和时间。原始错误留在 Codex 本地记录。[Codex 轮次历史投影](https://github.com/openai/codex/blob/main/codex-rs/app-server-protocol/src/protocol/thread_history.rs)
+
+失败沿用两个 Client 上报日志、同一轮次去重键、Server 的 SSE 快照和 Lark 队列。启用私聊推送后，主会话失败按接收配置发送，关注范围用于成功轮次。Lark 使用红色标题和失败轮次链接，已读事件同步关闭对应网页通知。
+
+Server 通过 v3 握手声明 `failureNotifications`。新 Client 向旧 Server 发送兼容批次，保留两个日志里的待上报失败事件。隔离测试覆盖混合批次、补传去重和跨工作空间投递。

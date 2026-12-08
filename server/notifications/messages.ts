@@ -1,4 +1,4 @@
-import type { CompletionEvent, NotificationEvent } from './events.js';
+import { isTurnEndEvent, type NotificationEvent, type TurnEndEvent } from './events.js';
 
 const titleSegments = new Intl.Segmenter();
 
@@ -13,13 +13,13 @@ function compactLabel(value: string, limit: number) {
   return `${text.slice(0, end).trimEnd()}…`;
 }
 
-export function completionCardTitle({ project, title, sessionId }: CompletionEvent) {
+export function completionCardTitle({ project, title, sessionId, kind }: TurnEndEvent) {
   const projectLabel = compactLabel(project, 22) || '未指定项目';
   const sessionTitle = compactLabel(title, 54);
   const sessionLabel = !sessionTitle || sessionTitle === '未命名会话'
     ? `未命名会话 (${sessionId.slice(-8)})`
     : sessionTitle;
-  return `${projectLabel} · ${sessionLabel} · 已结束`;
+  return `${projectLabel} · ${sessionLabel} · ${kind === 'session.failed' ? '运行失败' : '已结束'}`;
 }
 
 function metadata(label: string, value: string) {
@@ -32,8 +32,9 @@ export function notificationMessage(
   workspace: { id: string; name: string },
   publicUrl: string,
 ) {
-  const completed = event.kind === 'session.completed';
-  const lines = completed ? [
+  const ended = isTurnEndEvent(event);
+  const failed = event.kind === 'session.failed';
+  const lines = ended ? [
     metadata('工作空间', workspace.name),
     metadata('会话', event.title),
     metadata('项目', event.project),
@@ -43,7 +44,7 @@ export function notificationMessage(
     `会话：${event.title}`,
     `项目：${event.project}`,
   ];
-  if (completed) {
+  if (ended) {
     const date = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Hong_Kong',
       year: 'numeric',
@@ -54,7 +55,7 @@ export function notificationMessage(
       second: '2-digit',
       hour12: false,
     }).format(event.occurredAt);
-    lines.push(metadata('完成时间', `${date} (UTC+8)`));
+    lines.push(metadata(failed ? '失败时间' : '完成时间', `${date} (UTC+8)`));
   }
   // Keep navigation above the reply so it stays visible in long cards.
   if (publicUrl) {
@@ -62,13 +63,14 @@ export function notificationMessage(
     url.searchParams.set('session', event.sessionId);
     url.searchParams.set('workspace', workspace.id);
     url.searchParams.set('view', 'attention');
-    if (completed) url.searchParams.set('result', event.turnId);
+    if (ended) url.searchParams.set('result', event.turnId);
     else url.searchParams.set('request', event.requestId);
-    lines.push('', `[${completed ? '查看本轮结果' : '查看会话'}](<${url.href}>)`);
+    const label = failed ? '查看失败轮次' : ended ? '查看本轮结果' : '查看会话';
+    lines.push('', `[${label}](<${url.href}>)`);
   }
-  if (completed) {
+  if (event.kind === 'session.completed') {
     if (event.summary.trim()) lines.push('', `**回复内容**\n\n${event.summary}`);
-  } else {
+  } else if (event.kind === 'session.input_required') {
     event.questions.forEach((question, index) => {
       lines.push('', `${index + 1}. ${question.title}`);
       question.options.forEach((option, i) => lines.push(`  ${i + 1}) ${option}`));

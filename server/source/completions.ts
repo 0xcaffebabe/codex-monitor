@@ -1,7 +1,7 @@
 import { statSync } from 'node:fs';
 import type { Session } from '../../src/types.js';
 import { jsonLines } from '../jsonl.js';
-import { textOf } from '../normalize.js';
+import { rolloutTurnStatus, textOf } from '../normalize.js';
 import type { SourceDatabases } from './databases.js';
 import type { RolloutStore } from './rollouts.js';
 import type { InternalSession } from './session.js';
@@ -13,6 +13,7 @@ export type SessionCompletion = {
   session: Session;
   turnId: string;
   completedAt: number;
+  status: 'completed' | 'failed';
   summary?: string;
 };
 
@@ -32,7 +33,9 @@ export class CompletionReader {
     if (history) {
       const rows = history
         .prepare(
-          "SELECT thread_id,turn_id,completed_at FROM thread_turns WHERE status='completed' AND completed_at>=? ORDER BY completed_at,thread_id,rollout_ordinal,turn_id",
+          `SELECT thread_id,turn_id,completed_at,status FROM thread_turns
+           WHERE status IN ('completed','failed') AND completed_at>=?
+           ORDER BY completed_at,thread_id,rollout_ordinal,turn_id`,
         )
         .all(Math.floor(since / 1000));
       for (const row of rows) {
@@ -43,6 +46,7 @@ export class CompletionReader {
           session,
           turnId: String(row.turn_id),
           completedAt: Number(row.completed_at) * 1000,
+          status: row.status === 'failed' ? 'failed' : 'completed',
         });
       }
     }
@@ -76,10 +80,8 @@ export class CompletionReader {
               payload.role === 'assistant'
             )
               summary = textOf(payload.content, REPLY_LIMIT);
-            if (
-              record.type === 'event_msg' &&
-              ['task_complete', 'task_completed'].includes(payload.type)
-            ) {
+            const status = record.type === 'event_msg' ? rolloutTurnStatus(payload) : undefined;
+            if (status === 'completed' || status === 'failed') {
               const id = String(payload.turn_id || turnId || `legacy-${ordinal}`);
               const completedAt = Date.parse(record.timestamp);
               if (Number.isFinite(completedAt))
@@ -88,7 +90,10 @@ export class CompletionReader {
                   session,
                   turnId: id,
                   completedAt,
-                  summary: textOf(payload.last_agent_message ?? summary, REPLY_LIMIT),
+                  status,
+                  ...(status === 'completed' && {
+                    summary: textOf(payload.last_agent_message ?? summary, REPLY_LIMIT),
+                  }),
                 });
             }
           } catch {

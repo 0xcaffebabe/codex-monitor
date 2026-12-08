@@ -18,6 +18,13 @@ function deliveryStatus(delivery: NotificationDelivery) {
   ];
 }
 
+const deliveryKindLabel: Record<NotificationDelivery['kind'], string> = {
+  test: '测试通知',
+  'session.input_required': '需要回复',
+  'session.completed': '会话完成',
+  'session.failed': '会话失败',
+};
+
 export function Notifications({ notify }: { notify: (message: string) => void }) {
   const form = useNotifications(notify);
   return (
@@ -27,7 +34,7 @@ export function Notifications({ notify }: { notify: (message: string) => void })
         飞书 / Lark 通知
       </h3>
       <p className="help">
-        所有工作空间共用此私聊推送配置。需要选择或回答时会发送通知；成功结束的轮次按下方范围发送。启用时不补发历史通知。
+        所有工作空间共用此私聊推送配置。轮次失败或需要答复时会发送通知。成功轮次按下方范围发送。启用后提醒新事件。
       </p>
       {form.error && (
         <div className="alert error" role="alert">
@@ -182,11 +189,7 @@ export function Notifications({ notify }: { notify: (message: string) => void })
               <strong>{delivery.title}</strong>
               {delivery.workspaceName && <small>{delivery.workspaceName}</small>}
               <small>
-                {delivery.kind === 'test'
-                  ? '测试通知'
-                  : delivery.kind === 'session.input_required'
-                    ? '需要回复'
-                    : '会话完成'}{' '}
+                {deliveryKindLabel[delivery.kind]}{' '}
                 · {new Date(delivery.createdAt).toLocaleString('zh-CN')} · 尝试 {delivery.attempts}{' '}
                 次
               </small>

@@ -52,6 +52,7 @@
 | A46 | 中 / 待部署验证 | G44 独立 Client 通过启动参数管理 SSH SOCKS 隧道 | ADR-023，macOS 完整回归和隔离 OpenSSH 验证通过，Windows、Linux 及生产 SSH 主机待验证 |
 | A47 | 中 / 待部署验证 | G45 Client 支持直接传入 SSH 登录密码 | ADR-023，隔离服务覆盖实际 OpenSSH 密码认证、主机密钥校验、重连及停止，Windows、Linux 及生产 SSH 主机待验证 |
 | A48 | 中 / 待部署验证 | G46 中心 Server 组合既有 Client 接口提供 MCP 会话工具 | ADR-024，macOS 全量回归通过，基线独立 Client 构建通过隔离连通验证 |
+| A49 | 中 / 待部署验证 | G47 网页和飞书/Lark 推送会话失败通知 | ADR-025，真实私聊投递和分离部署待验证 |
 
 ## 待确认
 

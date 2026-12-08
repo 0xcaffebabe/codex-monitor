@@ -220,33 +220,34 @@ test('session information displays the completed context compaction count', asyn
   await expect(compactions).toBeInViewport();
 });
 
-test('viewing or closing a completion marks the session read on its workspace', async ({
+test('opening a failed-turn notice and closing a completion marks the session read on its workspace', async ({
   signedIn: { browserPage, session },
   local,
   monitor,
 }) => {
-  const title = '远端已完成会话';
+  const title = '远端会话';
   const polled: string[] = [];
   await browserPage.route('**/api/notifications/completions', async (route) => {
     polled.push(route.request().url());
     await route.abort();
   });
   const remote = await monitor.addWorkspace('任务主机', title);
-  const complete = (ordinal: number) => {
+  const finishTurn = (ordinal: number, status: 'completed' | 'failed') => {
     const now = Math.floor(Date.now() / 1000);
     remote.data.hist
       .prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
-      .run(ids.modern, randomUUID(), ordinal, 'completed', now - 1, now);
+      .run(ids.modern, randomUUID(), ordinal, status, now - 1, now);
   };
-  const notices = browserPage.getByRole('region', { name: '任务完成通知' });
+  const notices = browserPage.getByRole('region', { name: '任务通知' });
 
-  complete(100);
-  await notices.getByRole('link', { name: `查看已完成会话：${title}` }).click();
+  finishTurn(100, 'failed');
+  await expect(notices.getByText('任务失败', { exact: true })).toBeVisible();
+  await notices.getByRole('link', { name: `查看失败会话：${title}` }).click();
   await expect.poll(() => remote.control.readThreads).toEqual([ids.modern]);
   await expect(session.heading(title)).toBeVisible();
   await expect(notices).toHaveCount(0);
 
-  complete(101);
+  finishTurn(101, 'completed');
   await notices.getByRole('button', { name: `关闭通知：${title}` }).click();
   await expect(notices).toHaveCount(0);
   await expect.poll(() => remote.control.readThreads).toEqual([ids.modern, ids.modern]);
@@ -290,7 +291,7 @@ test('desktop-owned sessions send prompts through the desktop and still run slas
   signedIn: { browserPage, session },
   local,
 }) => {
-  const notices = browserPage.getByRole('region', { name: '任务完成通知' });
+  const notices = browserPage.getByRole('region', { name: '任务通知' });
   const closeCompletion = async () => {
     await notices.getByRole('button', { name: `关闭通知：${localTitle}` }).click();
     await expect(notices).toHaveCount(0);

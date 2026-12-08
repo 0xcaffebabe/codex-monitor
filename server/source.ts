@@ -79,7 +79,7 @@ export class CodexSource {
     const session = await this.get(id);
     if (!session) return null;
     const event = (await this.completionReader.read([session], occurredAt))
-      .find((entry) => entry.turnId === turnId && entry.completedAt === occurredAt);
+      .find((entry) => entry.status === 'completed' && entry.turnId === turnId && entry.completedAt === occurredAt);
     if (!event) return null;
     return { cwd: session.cwd, paths: completionFilePaths(this.completionReader.reply(event)) };
   }

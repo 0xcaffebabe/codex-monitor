@@ -311,7 +311,13 @@ export class WorkspaceGateway {
             type: 'welcome',
             version: PROTOCOL_VERSION,
             workspaceId: id,
-            capabilities: { hostResources: true, hostUptime: true, longCompletionReplies: true, clientUpdate: true },
+            capabilities: {
+              hostResources: true,
+              hostUptime: true,
+              longCompletionReplies: true,
+              failureNotifications: true,
+              clientUpdate: true,
+            },
           })
             .then(() => this.sendNotificationPolicy(peer, this.notifications.policy(), false))
             .catch(() => socket.terminate());

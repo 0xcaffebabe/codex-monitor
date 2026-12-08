@@ -15,19 +15,20 @@ const session = {
   project: z.string().max(200),
 };
 
-export const completionEventSchema = z
-  .object({
+const turnEventSchema = z.object({ ...session, turnId: identifier, occurredAt });
+const completionEventSchema = turnEventSchema
+  .extend({
     kind: z.literal('session.completed'),
-    ...session,
-    turnId: identifier,
-    occurredAt,
     summary: z.string().max(COMPLETION_REPLY_BYTES).refine(fitsCompletionReply),
   })
   .strict();
 export type CompletionEvent = z.infer<typeof completionEventSchema>;
+const failureEventSchema = turnEventSchema.extend({ kind: z.literal('session.failed') }).strict();
+const turnEndEventSchema = z.discriminatedUnion('kind', [completionEventSchema, failureEventSchema]);
+export type TurnEndEvent = z.infer<typeof turnEndEventSchema>;
 
 export const notificationEventSchema = z.discriminatedUnion('kind', [
-  completionEventSchema,
+  turnEndEventSchema,
   z
     .object({
       kind: z.literal('session.input_required'),
@@ -72,15 +73,19 @@ export const notificationReportSchema = z
   .object({
     revision: z.number().int().nonnegative(),
     events: z.array(notificationEventSchema).max(4),
-    completions: z.array(completionEventSchema).max(4).optional(),
+    completions: z.array(turnEndEventSchema).max(4).optional(),
     monitorError: z.enum(['', '完成事件暂时不可读，后台正在重试']),
   })
   .strict()
   .refine((report) => report.events.length + (report.completions?.length ?? 0) <= 4);
 export type NotificationReport = z.infer<typeof notificationReportSchema>;
 
+export function isTurnEndEvent(event: NotificationEvent): event is TurnEndEvent {
+  return event.kind === 'session.completed' || event.kind === 'session.failed';
+}
+
 export function notificationKey(event: NotificationEvent) {
-  return event.kind === 'session.completed'
+  return isTurnEndEvent(event)
     ? `${event.sessionId}:${event.turnId}`
     : `input:${event.sessionId}:${event.requestId}`;
 }

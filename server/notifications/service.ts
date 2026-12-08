@@ -9,7 +9,7 @@ import {
   type PendingDelivery,
   type StoredLarkCard,
 } from './store.js';
-import { notificationKey, type NotificationEvent, type NotificationPolicy, type NotificationReport } from './events.js';
+import { isTurnEndEvent, notificationKey, type NotificationEvent, type NotificationPolicy, type NotificationReport } from './events.js';
 import { completionCardTitle, notificationMessage } from './messages.js';
 import { CompletionNotifications } from './completions.js';
 import { LarkApp, LarkReplyAttachmentsTooLarge, LarkReplyDocumentError, type LarkUploadedAttachment } from './lark-app.js';
@@ -670,7 +670,7 @@ export class NotificationService {
     try {
       for (const event of [
         ...(report.completions ?? []),
-        ...report.events.filter((event) => event.kind === 'session.completed'),
+        ...report.events.filter(isTurnEndEvent),
       ]) {
         const notification = this.completions.record(workspace, event);
         if (notification) pending.push(notification);
@@ -684,7 +684,7 @@ export class NotificationService {
         }
         if (
           event.occurredAt <
-          (event.kind === 'session.completed' ? config.enabledAt : config.inputSince)
+          (isTurnEndEvent(event) ? config.enabledAt : config.inputSince)
         )
           continue;
         if (
@@ -726,7 +726,7 @@ export class NotificationService {
       sessionId: event.sessionId,
       title: event.title,
       message: notificationMessage(event, workspace, config.publicUrl),
-      ...(event.kind === 'session.completed' ? {
+      ...(isTurnEndEvent(event) ? {
         turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event),
       } : {}),
     }, config.revision);
@@ -911,7 +911,8 @@ export class NotificationService {
       attachments: [],
       warnings: new Set(),
     };
-    if (!this.readAttachment || !workspaceId || !sessionId || !turnId || occurredAt === null)
+    if (delivery.kind !== 'session.completed' || !this.readAttachment || !workspaceId ||
+        !sessionId || !turnId || occurredAt === null)
       return prepared;
     const images = new Map<string, string>();
     const candidates = new Set<number>();
@@ -964,13 +965,14 @@ export class NotificationService {
     signal: AbortSignal,
   ): Promise<string> {
     const completed = delivery.kind === 'session.completed';
+    const failed = delivery.kind === 'session.failed';
     const completionActions = completed && larkRepliesEnabled(config);
-    const completion = completionActions ? 'interactive' : completed ? 'read-only' : undefined;
+    const completion = completionActions ? 'interactive' : completed ? 'read-only' : failed ? 'failed' : undefined;
     const sendCard = () => sender.card(openId, uuid, {
       markdown: prepared.markdown, title: delivery.larkTitle ?? undefined,
       desktopChannelChecked: prepared.desktopChannelChecked,
     }, completion);
-    const { messageId, chatId } = completed && delivery.eventKey
+    const { messageId, chatId } = (completed || failed) && delivery.eventKey
       ? await this.larkReads.track(delivery.id, delivery.eventKey, openId, sendCard)
       : await sendCard();
     signal.throwIfAborted();

@@ -167,6 +167,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       hostResources: z.boolean().optional(),
       hostUptime: z.boolean().optional(),
       longCompletionReplies: z.boolean().optional(),
+      failureNotifications: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),
   }),

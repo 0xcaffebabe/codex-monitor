@@ -1,7 +1,7 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import type { CompletionNotification, CompletionNotificationSnapshot } from '../../src/types.js';
-import { notificationKey, type CompletionEvent } from './events.js';
+import { notificationKey, type TurnEndEvent } from './events.js';
 
 /** Pending notices live only in this process; SQLite retains receipts solely for deduplication. */
 export class CompletionNotifications {
@@ -25,7 +25,7 @@ export class CompletionNotifications {
     this.since = Number(db.prepare('SELECT since FROM browser_notification_state').get()!.since);
   }
   /** Call inside the report transaction; publish only after that transaction commits. */
-  record(workspace: { id: string; name: string }, event: CompletionEvent) {
+  record(workspace: { id: string; name: string }, event: TurnEndEvent): CompletionNotification | undefined {
     if (event.occurredAt < this.since) return;
     const result = this.db
       .prepare(
@@ -48,6 +48,7 @@ export class CompletionNotifications {
       sessionId: event.sessionId,
       title: event.title,
       completedAt: event.occurredAt,
+      status: event.kind === 'session.failed' ? 'failed' : 'completed',
     };
   }
   publish(notifications: CompletionNotification[]) {
@@ -116,14 +117,14 @@ export class CompletionOutbox {
       .prepare('SELECT generation,scan_at AS scanAt FROM browser_completion_scan')
       .get() as { generation: number; scanAt: number } | undefined;
   }
-  reset(generation: number, at: number, baseline: CompletionEvent[]) {
+  reset(generation: number, at: number, baseline: TurnEndEvent[]) {
     this.db.exec('DELETE FROM browser_completion_reports');
     this.db
       .prepare('INSERT OR REPLACE INTO browser_completion_scan VALUES(1,?,?)')
       .run(generation, at);
     for (const event of baseline) this.enqueue(event, true);
   }
-  enqueue(event: CompletionEvent, ignored = false) {
+  enqueue(event: TurnEndEvent, ignored = false) {
     this.db
       .prepare('INSERT OR IGNORE INTO browser_completion_reports(event_key,payload) VALUES(?,?)')
       .run(notificationKey(event), ignored ? '' : JSON.stringify(event));
@@ -131,15 +132,17 @@ export class CompletionOutbox {
   checkpoint(at: number) {
     this.db.prepare('UPDATE browser_completion_scan SET scan_at=? WHERE id=1').run(at);
   }
-  pending() {
+  pending(includeFailures = true) {
     return this.db
       .prepare(
-        "SELECT seq,payload FROM browser_completion_reports WHERE payload<>'' ORDER BY seq LIMIT 4",
+        `SELECT seq,payload FROM browser_completion_reports WHERE payload<>''
+         ${includeFailures ? '' : "AND json_extract(payload, '$.kind') <> 'session.failed'"}
+         ORDER BY seq LIMIT 4`,
       )
       .all()
       .map((row) => ({
         seq: Number(row.seq),
-        event: JSON.parse(String(row.payload)) as CompletionEvent,
+        event: JSON.parse(String(row.payload)) as TurnEndEvent,
       }));
   }
   acknowledge(sequences: number[]) {

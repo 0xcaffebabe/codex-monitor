@@ -220,20 +220,24 @@ export function normalizeRecord(record: any, ordinal: number): TimelineEvent | n
     return normalizeItem(p.item, p.item.id ?? id, timestamp, p.turn_id);
   if (record.type === 'event_msg' && p.type === 'user_message')
     return { id, kind: 'user', text: textOf(p.message), timestamp };
-  if (
-    record.type === 'event_msg' &&
-    ['task_complete', 'task_completed', 'turn_aborted', 'context_compacted'].includes(p.type)
-  )
-    return {
-      id,
-      kind: 'system',
-      text:
-        p.type === 'turn_aborted'
-          ? '执行已中断'
-          : p.type === 'context_compacted'
-            ? '上下文已压缩'
-            : '本轮执行完成',
-      timestamp,
-    };
+  if (record.type === 'event_msg') {
+    const status = rolloutTurnStatus(p);
+    if (status) {
+      const text = {
+        completed: '本轮执行完成',
+        failed: '本轮执行失败',
+        interrupted: '执行已中断',
+      }[status];
+      return { id, kind: 'system', text, timestamp };
+    }
+    if (p.type === 'context_compacted')
+      return { id, kind: 'system', text: '上下文已压缩', timestamp };
+  }
   return null;
+}
+
+export function rolloutTurnStatus(payload: { type?: string; error?: unknown }) {
+  if (payload.type === 'turn_aborted') return 'interrupted';
+  if (['task_complete', 'task_completed', 'turn_complete'].includes(payload.type ?? ''))
+    return payload.error == null ? 'completed' : 'failed';
 }

@@ -215,7 +215,7 @@ export interface NotificationDelivery {
   id: string;
   workspaceId: string | null;
   workspaceName: string | null;
-  kind: 'test' | 'session.completed' | 'session.input_required';
+  kind: 'test' | 'session.completed' | 'session.failed' | 'session.input_required';
   sessionId: string | null;
   title: string;
   status: 'pending' | 'sending' | 'sent' | 'failed' | 'cancelled';
@@ -232,6 +232,7 @@ export interface CompletionNotification {
   sessionId: string;
   title: string;
   completedAt: number;
+  status?: 'completed' | 'failed';
 }
 export interface CompletionNotificationSnapshot {
   generation: string;

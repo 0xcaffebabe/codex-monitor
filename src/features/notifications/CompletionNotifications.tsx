@@ -1,4 +1,4 @@
-import { ArrowUpRight, CheckCircle2, X } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, X, XCircle } from 'lucide-react';
 import { time } from '../../shared/format';
 import { isOverviewRoute, navigateWorkspace } from '../../workspace-scope';
 import { useCompletionNotifications } from './useCompletionNotifications';
@@ -9,13 +9,13 @@ export function CompletionNotifications() {
   return (
     <section
       className="completion-notifications"
-      aria-label="任务完成通知"
+      aria-label="任务通知"
       aria-live="polite"
       aria-relevant="additions"
     >
       {notifications.length > 1 && (
         <div className="completion-notifications-header">
-          <span>{notifications.length} 条任务完成通知</span>
+          <span>{notifications.length} 条任务通知</span>
           <button disabled={pending} onClick={() => void dismissAll()}>
             全部关闭
           </button>
@@ -31,13 +31,15 @@ export function CompletionNotifications() {
         .reverse()
         .map((item) => {
           const title = item.title || '未命名会话';
+          const failed = item.status === 'failed';
+          const StatusIcon = failed ? XCircle : CheckCircle2;
           const params = new URLSearchParams({
             workspace: item.workspaceId,
             session: item.sessionId,
           });
           return (
-            <article className="completion-notification" key={item.id}>
-              <CheckCircle2 className="completion-notification-icon" size={21} aria-hidden="true" />
+            <article className="completion-notification" data-status={item.status} key={item.id}>
+              <StatusIcon className="completion-notification-icon" size={21} aria-hidden="true" />
               <a
                 href={`${isOverviewRoute() ? '/' : location.pathname}?${params}`}
                 aria-disabled={pending}
@@ -45,9 +47,9 @@ export function CompletionNotifications() {
                   event.preventDefault();
                   if (await dismiss(item.id)) navigateWorkspace(item.workspaceId, item.sessionId);
                 }}
-                aria-label={`查看已完成会话：${title}`}
+                aria-label={`查看${failed ? '失败' : '已完成'}会话：${title}`}
               >
-                <span className="completion-notification-label">任务已完成</span>
+                <span className="completion-notification-label">{failed ? '任务失败' : '任务已完成'}</span>
                 <strong>{title}</strong>
                 <small>
                   {item.workspaceName} · {time(item.completedAt)}

@@ -99,7 +99,7 @@ server/
     computer-use-log.ts    # 有界 JSONL 字节位置读取，支持部分写入后的增量恢复
     message-images.ts      # 正文图片解析、引用校验与预览标识
     sql.ts                 # 安全的历史字段投影
-    completions.ts         # 完成轮次与 JSONL 完成事件读取
+    completions.ts         # SQLite 与 JSONL 中的成功和失败轮次读取
     input-requests.ts      # 结构化待答问题、选项、已答过滤与实时记录去重
   notifications/
     lark.ts                # 飞书/Lark 卡片格式和限时 HTTP 传输
@@ -109,7 +109,7 @@ server/
     report-store.ts        # Client 扫描断点、事件上报日志和待答问题状态
     messages.ts            # Server 统一格式化消息、工作空间及会话链接
     service.ts             # Server 接收去重、统一投递、退避重试和资源关闭
-    completions.ts         # 网页通知快照、订阅与 Client 完成事件日志
+    completions.ts         # 网页任务通知快照、订阅与 Client 轮次结果日志
     lark-read-tracker.ts    # 已读事件与私聊卡片匹配、处理早到回执
   usage.ts                 # 增量扫描、SQLite 缓存和查询失效策略
   usage-query.ts           # 流式用量汇总、分页结果与时间分桶

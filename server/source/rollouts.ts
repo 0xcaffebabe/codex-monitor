@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import type { SessionStatus, SessionTurnTiming, TimelineEvent } from '../../src/types.js';
 import { jsonLines } from '../jsonl.js';
-import { normalizeRecord } from '../normalize.js';
+import { normalizeRecord, rolloutTurnStatus } from '../normalize.js';
 import type { InternalSession } from './session.js';
 
 /** Bounded JSONL reads, pending calls and versioned parsing cache. */
@@ -118,9 +118,10 @@ export class RolloutStore {
             turnId = String(p.turn_id || p.id || `legacy-${ordinal}`);
             status = 'running';
             if (turnTiming) turnTiming.finishedAt = null;
-          } else if (['task_complete', 'task_completed'].includes(p.type)) status = 'completed';
-          else if (p.type === 'turn_aborted') status = 'interrupted';
-          if (['task_complete', 'task_completed', 'turn_aborted'].includes(p.type)) {
+          }
+          const outcome = rolloutTurnStatus(p);
+          if (outcome) {
+            status = outcome;
             const timestamp = Date.parse(r.timestamp);
             if (turnTiming && Number.isFinite(timestamp))
               turnTiming.finishedAt = Math.max(turnTiming.startedAt, timestamp);

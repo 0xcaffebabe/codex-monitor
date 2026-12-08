@@ -39,11 +39,11 @@ async function until(check: () => boolean | Promise<boolean>) {
     await delay(20);
   }
 }
-function complete(f: ReturnType<typeof fixture>, turnId: string, text: string) {
+function complete(f: ReturnType<typeof fixture>, turnId: string, text: string, status = 'completed') {
   const now = Math.floor(Date.now() / 1000);
   f.hist
     .prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
-    .run(ids.modern, turnId, 100, 'completed', now - 1, now);
+    .run(ids.modern, turnId, 100, status, now - 1, now);
   f.hist
     .prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)')
     .run(
@@ -1568,6 +1568,20 @@ test('Server owns one configuration and delivers events from two encrypted clien
           message.card.body.elements[0].content.includes(`workspace=${wb.workspace.id}`),
       ),
     );
+
+    await server.service.notifications.configure({ ...settings, completionMode: 'watched' });
+    const failedTurn = randomUUID();
+    complete(a, failedTurn, '未关注会话的成功结果');
+    complete(b, failedTurn, '未关注会话的失败结果', 'failed');
+    await until(() => server.service.notifications.completions.snapshot().notifications.length === 4);
+    await server.service.notifications.poll();
+    assert.equal(received.length, 4, 'the successful-turn filter still allows failures');
+    const failure = received[3].card;
+    assert.equal(failure.header.template, 'red');
+    assert.match(failure.body.elements[0].content, new RegExp(`workspace=${wb.workspace.id}.*result=${failedTurn}`));
+    const delivery = server.service.notifications.state().deliveries.find(({ kind }) => kind === 'session.failed');
+    assert.equal(delivery?.workspaceId, wb.workspace.id);
+    assert.equal(delivery?.status, 'sent');
   } finally {
     for (const client of clients) await client.close();
     await server.close();

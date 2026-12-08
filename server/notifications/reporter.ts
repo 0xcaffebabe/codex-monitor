@@ -5,10 +5,10 @@ import type { SessionInputRequest } from '../source/input-requests.js';
 import {
   fitsCompletionReply,
   notificationKey,
-  type CompletionEvent,
   type NotificationEvent,
   type NotificationPolicy,
   type NotificationReport,
+  type TurnEndEvent,
 } from './events.js';
 import { NotificationReportStore } from './report-store.js';
 import { CompletionOutbox } from './completions.js';
@@ -31,13 +31,22 @@ export class NotificationReporter {
     private source: EventSource,
     pollMs: number,
     private upload: (report: NotificationReport) => Promise<boolean>,
+    private supportsFailureNotifications = () => true,
   ) {
     this.store = new NotificationReportStore(db);
     this.completions = new CompletionOutbox(db);
     this.timer = setInterval(() => void this.poll(), pollMs);
     this.timer.unref();
   }
-  private completion(event: SessionCompletion, includeReply = false): CompletionEvent {
+  private completion(event: SessionCompletion, includeReply = false): TurnEndEvent {
+    const turn = {
+      sessionId: event.session.id,
+      title: event.session.title.slice(0, 500),
+      project: event.session.project.slice(0, 200),
+      turnId: event.turnId,
+      occurredAt: event.completedAt,
+    };
+    if (event.status === 'failed') return { ...turn, kind: 'session.failed' };
     let summary = '';
     if (includeReply)
       try {
@@ -45,15 +54,7 @@ export class NotificationReporter {
       } catch {
         /* Optional. */
       }
-    return {
-      kind: 'session.completed',
-      sessionId: event.session.id,
-      title: event.session.title.slice(0, 500),
-      project: event.session.project.slice(0, 200),
-      turnId: event.turnId,
-      occurredAt: event.completedAt,
-      summary,
-    };
+    return { ...turn, kind: 'session.completed', summary };
   }
   private input(
     event: SessionInputRequest,
@@ -195,9 +196,10 @@ export class NotificationReporter {
       monitorError = '完成事件暂时不可读，后台正在重试';
     }
     if (this.closed || this.policy !== policy) return;
-    const browserPending = this.completions.pending();
+    const includeFailures = this.supportsFailureNotifications();
+    const browserPending = this.completions.pending(includeFailures);
     const pending = policy.enabled
-      ? this.store.pending().slice(0, browserPending.length ? 2 : 4)
+      ? this.store.pending(includeFailures).slice(0, browserPending.length ? 2 : 4)
       : [];
     browserPending.splice(4 - pending.length);
     // Bound UTF-8 bytes as well as item counts, including JSON escapes in source text.

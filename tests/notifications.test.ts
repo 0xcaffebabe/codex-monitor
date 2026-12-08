@@ -293,6 +293,7 @@ test('background completion outbox delivers fast turns over real HTTP without SS
   let restarted: ReturnType<typeof createApp> | undefined;
   try {
     complete(h.f); // Completion already present in the enabling second must be ignored.
+    complete(h.f, ids.modern, 'failed');
     assert.equal((await h.request('/api/notifications', 'PUT', input)).status, 200);
     await h.service.pollNotifications();
     assert.equal(received.length, 0);
@@ -305,14 +306,14 @@ test('background completion outbox delivers fast turns over real HTTP without SS
     ].join('\n\n');
     const first = complete(h.f, ids.modern, 'completed', summary);
     const second = complete(h.f, ids.modern, 'completed', '第二轮独立摘要');
-    complete(h.f, ids.modern, 'failed');
+    const failed = complete(h.f, ids.modern, 'failed', '未发送的回复草稿');
     complete(h.f, ids.legacy, 'interrupted');
     complete(h.f, ids.child);
     complete(h.f, ids.archived);
     await h.service.pollNotifications();
     await h.service.pollNotifications();
     await h.service.pollNotifications();
-    assert.equal(received.length, 2);
+    assert.equal(received.length, 3);
     assert.equal(received[0].msg_type, 'interactive');
     assert.equal(received[0].card.schema, '2.0');
     const title = 'codex-monitor · 开发 codex-monitor 实时监控 · 已结束';
@@ -332,18 +333,26 @@ test('background completion outbox delivers fast turns over real HTTP without SS
       received[1].card.body.elements[0].content,
       /https:\/\/monitor.example.com\/\?session=/,
     );
-    assert.equal(h.service.notifications.state().deliveries.length, 2);
+    const failureCard = received.find(({ card }) => card.header.template === 'red')?.card;
+    assert.ok(failureCard);
+    assert.equal(failureCard.header.title.content, 'codex-monitor · 开发 codex-monitor 实时监控 · 运行失败');
+    assert.deepEqual(failureCard.body.elements.map(({ tag }: { tag: string }) => tag), ['markdown']);
+    const failureContent = failureCard.body.elements[0].content;
+    assert.match(failureContent, /\*\*失败时间\*\*/);
+    assert.match(failureContent, new RegExp(`result=${failed}`));
+    assert.doesNotMatch(failureContent, /未发送的回复草稿/);
+    assert.equal(h.service.notifications.state().deliveries.length, 3);
     await h.service.close();
     complete(h.f, ids.modern, 'completed', '服务停止期间完成');
     restarted = createApp(h.f.config, { larkTransport: appTransport(transport) });
     await restarted.pollNotifications();
     await restarted.pollNotifications();
-    assert.equal(received.length, 3);
-    assert.match(received[2].card.body.elements[0].content, /服务停止期间完成/);
+    assert.equal(received.length, 4);
+    assert.match(received[3].card.body.elements[0].content, /服务停止期间完成/);
     assert.equal(restarted.notifications.state().settings.enabled, true);
     assert.equal(
       restarted.notifications.state().deliveries.filter((d) => d.status === 'sent').length,
-      3,
+      4,
     );
   } finally {
     await restarted?.close();
@@ -395,7 +404,7 @@ test('delivery retry is persisted, provider rejection fails visibly, disabling c
   }
 });
 
-test('legacy JSONL completion events work without opening a detail page', async () => {
+test('legacy JSONL reports terminal outcomes without relying on the detail page or transient errors', async () => {
   const messages: string[] = [];
   const h = await harness(async (_url, init) => {
     messages.push(JSON.parse(JSON.parse(String(init!.body)).content).body.elements[0].content);
@@ -408,6 +417,7 @@ test('legacy JSONL completion events work without opening a detail page', async 
       file,
       [
         { type: 'event_msg', payload: { type: 'task_started', turn_id: 'legacy-new-turn' } },
+        { type: 'event_msg', payload: { type: 'error', message: 'Reconnecting', will_retry: true } },
         {
           type: 'response_item',
           payload: {
@@ -426,19 +436,31 @@ test('legacy JSONL completion events work without opening a detail page', async 
           },
         },
         { type: 'event_msg', payload: { type: 'task_complete', turn_id: 'legacy-new-turn' } },
+        { type: 'event_msg', payload: { type: 'task_started', turn_id: 'legacy-interrupted-turn' } },
+        { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: 'legacy-interrupted-turn' } },
+        { type: 'event_msg', payload: { type: 'task_started', turn_id: 'legacy-failed-turn' } },
+        {
+          type: 'event_msg',
+          payload: { type: 'task_complete', turn_id: 'legacy-failed-turn', error: { message: 'PRIVATE_FAILURE_BODY' } },
+        },
       ]
         .map((record) => JSON.stringify({ ...record, timestamp: new Date().toISOString() }))
         .join('\n') + '\n',
     );
     await h.service.pollNotifications();
     await h.service.pollNotifications();
-    assert.equal(messages.length, 1);
+    assert.equal(messages.length, 2);
     assert.ok(
       messages[0].endsWith(
         '[旧版完成摘要](https://example.com/result)\n\n…（回复过长，部分内容已省略）',
       ),
     );
     assert.match(messages[0], /result=legacy-new-turn/);
+    assert.match(messages[1], /失败时间.*\n\n.*result=legacy-failed-turn/);
+    assert.doesNotMatch(messages[1], /PRIVATE_FAILURE_BODY/);
+    const detail = await h.service.source.detail(ids.legacy);
+    assert.equal(detail?.session.status, 'failed');
+    assert.ok(detail?.events.some((event) => event.text === '本轮执行失败'));
   } finally {
     await h.close();
   }

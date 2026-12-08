@@ -220,6 +220,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 使用基线 `1756efb` 的独立生产构建连接隔离的新 Server，并通过 `/mcp` 读取其会话。
 - Apple Silicon macOS 上的最终 `npm run check` 通过。327 项单元及接口测试和 57 项桌面与移动端 Chromium 测试通过，分别有 3 项和 1 项按现有条件跳过。Windows、Linux 和生产部署待验证。
 
+## G47 会话失败通知
+
+- 未归档主会话的失败轮次通过网页 SSE 显示。启用飞书/Lark 私聊提醒后，失败卡片按既有收件配置投递。判断依据、去重及新旧版本兼容见 ADR-025。
+- 隔离环境在基线 `4e83e00` 复现两条渠道漏报失败。新旧 Client 和 Server 交叉连接时，成功事件正常上报。旧 Server 升级后，Client 补传待上报的失败事件，匹配的 Lark 已读回执关闭对应网页卡片。
+- Apple Silicon macOS 上 `npm run check` 通过。328 项单元及接口测试和 57 项桌面与移动端 Chromium 测试通过，分别有 3 项和 1 项按平台条件跳过。Windows、Linux、iOS 真机和真实飞书/Lark 私聊投递待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

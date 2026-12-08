@@ -73,6 +73,7 @@ export class MonitorClient {
   private ready = false;
   private updateReporting = false;
   private longCompletionReplies = false;
+  private failureNotifications = false;
   private stopped = false;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -142,6 +143,7 @@ export class MonitorClient {
       client.runtime.source,
       options.config.pollMs,
       (report) => client.reportNotifications(report),
+      () => client.failureNotifications,
     );
     void client.connect();
     return client;
@@ -306,6 +308,7 @@ export class MonitorClient {
             throw new Error('Invalid welcome');
           clearTimeout(handshake);
           this.longCompletionReplies = !!frame.capabilities?.longCompletionReplies;
+          this.failureNotifications = !!frame.capabilities?.failureNotifications;
           this.ready = true;
           this.updateReporting = !!frame.capabilities?.clientUpdate;
           if (this.options.updates?.status) this.reportUpdate(this.options.updates.status);
