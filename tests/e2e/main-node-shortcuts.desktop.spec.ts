@@ -5,6 +5,71 @@ import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
+test('the configured Main Node desktop header keeps one row and its actions reachable', async ({
+  page,
+  signedIn,
+  monitor,
+}, info) => {
+  const name = '用于验证单行标题的工作空间名称'.repeat(4);
+  const source = await monitor.addWorkspace(name, '测试桌面任务台项目');
+  const desk = new MainNodeShortcutsPage(page);
+  await page.goto('/main-node');
+  await desk.setMainProject(source.id);
+  const header = page.locator('.main-node-header');
+  const target = header.getByRole('group', { name: 'Main Node 工作空间和项目' });
+  const settings = header.getByRole('button', { name: '系统设置', exact: true });
+  const logout = header.getByRole('button', { name: '退出登录', exact: true });
+  const menu = header.getByRole('button', { name: '任务台操作', exact: true });
+  const history = desk.trigger('history');
+  for (const width of [1440, 900, 761]) {
+    await page.setViewportSize({ width, height: 1000 });
+    const actions = width > 1100 ? [history, settings, logout] : [menu];
+    const controls = [
+      header.getByRole('link', { name: '返回监控首页' }),
+      target.getByText('在线', { exact: true }),
+      desk.trigger('create'),
+      desk.trigger('workspaces'),
+      desk.trigger('usage'),
+      ...actions,
+    ];
+    await expect(target).toContainText(name);
+    await expect(desk.trigger('create')).toHaveCount(1);
+    expect((await header.boundingBox())!.height).toBeLessThanOrEqual(52);
+    const headerBox = (await header.boundingBox())!;
+    for (const control of controls) {
+      await expect(control).toBeInViewport({ ratio: 1 });
+      const box = (await control.boundingBox())!;
+      expect(Math.abs(box.y + box.height / 2 - (headerBox.y + headerBox.height / 2))).toBeLessThan(
+        2,
+      );
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
+    if (width === 900) await desk.screenshot(info, 'main-node-header-900');
+  }
+
+  for (const action of ['workspaces', 'usage'] as const) {
+    await desk.trigger(action).click();
+    await expect(desk.dialog(action)).toBeVisible();
+    await desk.closeButton(action).click();
+  }
+  await menu.click();
+  await history.click();
+  await expect(desk.dialog('history')).toBeVisible();
+  await desk.closeButton('history').click();
+  await desk.trigger('create').click();
+  await expect(desk.startMainSession).toBeVisible();
+  await page.getByRole('button', { name: '选择项目新建', exact: true }).click();
+  await expect(desk.dialog('create')).toBeVisible();
+  await desk.closeButton('create').click();
+  await menu.click();
+  await settings.click();
+  await expect(page.getByRole('dialog', { name: '设置与访问管理' })).toBeVisible();
+  await page.getByTitle('关闭设置').click();
+  await menu.click();
+  await logout.click();
+  await expect(signedIn.account.signInHeading).toBeVisible();
+});
+
 test('Main Node manages workspaces and opens usage without a configured project', async ({
   page,
   signedIn,
@@ -87,7 +152,8 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
   const desk = new MainNodeShortcutsPage(page);
   await page.goto('/main-node');
   await desk.setMainProject(local.id);
-  await expect(desk.startMainSession).toBeVisible();
+  await expect(desk.trigger('create')).toHaveCount(1);
+  await expect(desk.startMainSession).toBeHidden();
   await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
   await expect(desk.trigger('usage')).toBeEnabled();
   await desk.screenshot(info, 'main-node-shortcuts-desktop');
@@ -96,7 +162,7 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
   const editor = create.getByRole('textbox', { name: '发送给 Codex 的消息' });
   const project = create.getByRole('radio', { name: alternate.name, exact: true });
   const first = '从任务台启动远程发布项目';
-  await desk.trigger('create').click();
+  await desk.openProjectSession();
   await expect(create.getByRole('tab', { name: '本机工作空间' })).toHaveAttribute(
     'aria-selected',
     'true',
@@ -110,7 +176,7 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
   await expect(desk.trigger('create')).toBeFocused();
   await expect(page).toHaveURL(/\/main-node$/);
 
-  await desk.trigger('create').click();
+  await desk.openProjectSession();
   await expect(project).toBeChecked();
   await expect(editor).toHaveValue(first);
   await desk.screenshot(info, 'main-node-new-session');
@@ -151,7 +217,7 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
 
   await page.goBack();
   await expect(history).toBeHidden();
-  await desk.startMainSession.click();
+  await desk.openMainSession();
   await expect(page).toHaveURL(
     (url) =>
       url.pathname === '/main-node' &&
@@ -186,7 +252,7 @@ test('Main Node and overview give a viewer access to usage only', async ({
   await page.getByRole('button', { name: '退出登录' }).click();
   await app.account.logIn(viewer);
   await expect(desk.heading).toBeVisible();
-  await expect(desk.toolbar.getByRole('button')).toHaveCount(1);
+  await expect(desk.toolbar.getByRole('button')).toHaveText(['用量统计', '退出登录']);
   await expect(desk.startMainSession).toHaveCount(0);
   await desk.trigger('usage').click();
   const usage = desk.dialog('usage');

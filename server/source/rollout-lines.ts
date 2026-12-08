@@ -6,9 +6,10 @@ export async function* completeRolloutLines(
   start: number,
   size: number,
   maxBytes: number,
+  signal?: AbortSignal,
 ) {
   if (start >= size) return;
-  const input = createReadStream(file, { start, end: size - 1 });
+  const input = createReadStream(file, { start, end: size - 1, signal });
   let parts: Buffer[] = [],
     bytes = 0,
     offset = start,

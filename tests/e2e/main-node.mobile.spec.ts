@@ -58,6 +58,10 @@ for (const viewport of [
       executionEvent(target.id, { target: ids.archived, at: firstDispatch + 1000 }),
       executionEvent(target.id, { target: ids.legacy, at: firstDispatch + 2000 }),
       executionEvent(local.id, { target: ids.legacy, at: firstDispatch + 3000 }),
+      executionEvent(target.id, { tool: 'append' }),
+      ...Array.from({ length: 8 }, (_, index) =>
+        executionEvent(`retired-${index}`, { at: firstDispatch - index - 1 }),
+      ),
     );
     await page.setViewportSize(viewport);
     await page.goto('/main-node');
@@ -68,8 +72,17 @@ for (const viewport of [
     const source = list.getByRole('link', { name: localTitle, exact: true });
     await expect(source).toBeInViewport({ ratio: 1 });
     expect((await source.boundingBox())!.y).toBeLessThan(330);
+    await expect(source).toHaveAccessibleDescription(/12 条执行记录/);
     await desk.screenshot(info, 'main-node-mobile');
-    await source.tap();
+    const listRequest = (url: URL) =>
+      url.pathname === `/api/workspaces/${local.id}/sessions` && url.searchParams.has('q');
+    if (viewport.width === 390) {
+      const sessionLink = (await source.getAttribute('href'))!;
+      await page.route(listRequest, (route) => route.fulfill({ json: { sessions: [], total: 0 } }));
+      await page.goto(sessionLink);
+    } else {
+      await source.tap();
+    }
     const selectedUrl = page.url();
     await expect(list).toBeHidden();
     await expect(desk.heading).toBeHidden();
@@ -81,6 +94,8 @@ for (const viewport of [
     await input.fill('窄屏主会话草稿');
     const toolbar = detail.getByRole('button', { name: '执行记录', exact: true });
     const back = detail.getByRole('link', { name: '返回主会话列表' });
+    await expect(toolbar).toHaveAccessibleDescription('12 条执行记录');
+    if (viewport.width === 390) await page.unroute(listRequest);
     for (const control of [toolbar, back]) {
       await expect(control).toBeInViewport({ ratio: 1 });
       expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
@@ -95,6 +110,15 @@ for (const viewport of [
     const records = page.getByRole('dialog', { name: '执行记录', exact: true });
     await expect(records).toBeHidden();
     await toolbar.tap();
+    const expandedEntry = page.locator('.main-node-reader-toolbar > button');
+    await expect(expandedEntry).toHaveAttribute('aria-expanded', 'true');
+    await expect(records).toHaveAccessibleDescription('12 条执行记录');
+    await expect(records.getByRole('listitem')).toHaveCount(10);
+    await records.getByRole('button', { name: '下一页' }).tap();
+    await expect(records.getByRole('listitem')).toHaveCount(2);
+    await expect(records).toHaveAccessibleDescription('12 条执行记录');
+    await expect(expandedEntry.locator('.main-node-execution-count')).toHaveText('12');
+    await records.getByRole('button', { name: '上一页' }).tap();
     const record = records.getByRole('button', { name: '窄屏检查任务' });
     await expect(record).toBeVisible();
     const recordsBody = records.locator('.main-node-records-body');

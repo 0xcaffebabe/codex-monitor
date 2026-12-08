@@ -76,6 +76,12 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await expect(card.getByText('进行中', { exact: true })).toBeVisible();
   await expect(card.getByText('投递 2 次')).toBeVisible();
   await expect(records.getByRole('listitem')).toHaveCount(3);
+  await expect(records.getByRole('heading', { name: '执行记录' })).toHaveAccessibleDescription(
+    '3 条执行记录',
+  );
+  await expect(list.getByRole('link', { name: sourceTitle })).toHaveAccessibleDescription(
+    /3 条执行记录/,
+  );
   const readerBox = (await detail.boundingBox())!;
   expect((await records.boundingBox())!.x).toBeGreaterThanOrEqual(
     readerBox.x + readerBox.width - 1,
@@ -251,7 +257,7 @@ test('Main Node persists a fixed project and creates and continues only on that 
   await page.goto(mainNode + '?session=' + ids.legacy);
   await expect(page.getByText('此会话不属于当前 Main Node 项目。')).toBeVisible();
   await expect(page.getByRole('textbox', { name: '发送给 Codex 的消息' })).toHaveCount(0);
-  await page.getByRole('link', { name: '新建主会话' }).click();
+  await new MainNodeShortcutsPage(page).openMainSession();
   const composer = page.getByRole('region', { name: '新建主会话' });
   const editor = page.getByRole('textbox', { name: '发送给 Codex 的消息' });
   await expect(page.getByText('调度节点 / work', { exact: true })).toBeVisible();
@@ -386,7 +392,7 @@ test('Main Node retains loaded history and drafts on disconnect and discards the
   await expect(
     page.getByText('已配置的项目已失效或目录已变更，请在设置中重新选择。'),
   ).toBeVisible();
-  await page.getByRole('link', { name: '新建主会话' }).click();
+  await new MainNodeShortcutsPage(page).openMainSession();
   await editor.fill('失效项目的草稿');
   await expect(page.getByRole('button', { name: '创建并发送' })).toBeDisabled();
   expect(local.control.sends).toBe(0);

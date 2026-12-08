@@ -6,6 +6,7 @@ import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
+import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { useMainNodeExecutions } from './useMainNodeExecutions';
 
 const unavailable = {
@@ -25,6 +26,7 @@ export function MainNodeExecutionRecords({
   user,
   workspaces,
   sheet,
+  executionCount,
 }: {
   revision: string;
   sessionId: string;
@@ -32,8 +34,10 @@ export function MainNodeExecutionRecords({
   user: User;
   workspaces: ManagedWorkspace[];
   sheet?: { open: boolean; onClose: () => void };
+  executionCount: ExecutionCountProps;
 }) {
   const [selected, setSelected] = useState<SelectedExecution>();
+  const countId = useId();
   const { snapshot, state, offset, previousPage, nextPage } = useMainNodeExecutions(
     revision,
     sessionId,
@@ -113,7 +117,7 @@ export function MainNodeExecutionRecords({
           )}
         </ul>
       )}
-      {snapshot?.limited && <p>部分较早或过大的日志记录未纳入。</p>}
+      {snapshot?.limited && <p>部分日志记录尚未纳入。</p>}
       {(offset > 0 || snapshot?.hasMore) && (
         <nav className="main-node-record-pages" aria-label="执行记录分页">
           <button
@@ -143,6 +147,7 @@ export function MainNodeExecutionRecords({
           <ExecutionDialog
             className="main-node-records-sheet"
             title="执行记录"
+            executionCount={executionCount}
             onClose={sheet.onClose}
           >
             {list}
@@ -150,7 +155,9 @@ export function MainNodeExecutionRecords({
         )
       ) : (
         <aside className="main-node-records" aria-label="执行记录">
-          <h2>执行记录</h2>
+          <h2 aria-describedby={countId}>
+            执行记录 <ExecutionCount {...executionCount} descriptionId={countId} />
+          </h2>
           {list}
         </aside>
       )}
@@ -233,17 +240,20 @@ function ExecutionDialog({
   className,
   title,
   workspaceName,
+  executionCount,
   children,
   onClose,
 }: {
   className: string;
   title: string;
   workspaceName?: string;
+  executionCount?: ExecutionCountProps;
   children: ReactNode;
   onClose: () => void;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const heading = useId();
+  const countId = useId();
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
@@ -254,6 +264,7 @@ function ExecutionDialog({
       ref={dialog}
       className={`main-node-execution-dialog ${className}`}
       aria-labelledby={heading}
+      aria-describedby={executionCount ? countId : undefined}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
@@ -262,6 +273,7 @@ function ExecutionDialog({
     >
       <header className="main-node-execution-dialog-header">
         <h2 id={heading}>{title}</h2>
+        {executionCount && <ExecutionCount {...executionCount} descriptionId={countId} />}
         {workspaceName && <span title={workspaceName}>{workspaceName}</span>}
         <button type="button" className="icon-button" aria-label={`关闭${title}`} onClick={onClose}>
           <X size={18} aria-hidden="true" />

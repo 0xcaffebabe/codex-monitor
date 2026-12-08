@@ -1,4 +1,5 @@
 import { existsSync, statSync } from 'node:fs';
+import type { MainNodeExecutionCount } from '../src/control-types.js';
 import type {
   SessionContext,
   SessionOutline,
@@ -69,10 +70,26 @@ export class CodexSource {
   get(id: string) {
     return this.index.get(id);
   }
-  async mainNodeExecutions(id: string, project: string, offset: number) {
+  private async mainNodeExecutionSession(id: string, project: string) {
     const session = await this.get(id);
     if (!session || session.cwd !== project || session.subagent) return;
-    return this.executionReader.read(session, offset);
+    return session;
+  }
+  async mainNodeExecutions(id: string, project: string, offset: number) {
+    const session = await this.mainNodeExecutionSession(id, project);
+    if (session) return this.executionReader.read(session, offset);
+  }
+  async mainNodeExecutionCounts(ids: string[], project: string, signal: AbortSignal) {
+    const counts: Record<string, MainNodeExecutionCount> = {};
+    for (const id of new Set(ids)) {
+      signal.throwIfAborted();
+      const session = await this.mainNodeExecutionSession(id, project);
+      if (!session) continue;
+      const count = await this.executionReader.count(session, signal).catch(() => null);
+      signal.throwIfAborted();
+      if (count) counts[id] = count;
+    }
+    return counts;
   }
   usageSessions() {
     return this.index.usageSessions();

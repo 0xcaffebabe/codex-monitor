@@ -1,5 +1,6 @@
-import { Ellipsis, LogOut, Settings2 } from 'lucide-react';
+import { Ellipsis, History, LogOut, Settings2 } from 'lucide-react';
 import { Popover } from '../../shared/ui/Popover';
+import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
 import { openWorkspaceSession } from '../../workspace-scope';
 import { useAttention } from '../attention/useAttention';
@@ -18,21 +19,27 @@ export function MainNodeShortcuts({
   action,
   setAction,
   mobile,
+  onSettings,
+  onLogout,
 }: {
   user: User;
   workspaceId: string;
   model: WorkspacesModel;
   action?: WorkspaceAction;
   setAction: (action?: WorkspaceAction) => void;
-  mobile?: { onSettings: () => void; onLogout: () => void };
+  mobile: boolean;
+  onSettings: () => void;
+  onLogout: () => void;
 }) {
   const { groups } = useAttention(model.workspaces, user.id, action === 'new');
+  const compact = useMediaQuery('(max-width: 1100px)');
   const admin = user.role === 'admin';
-  const actions = (close?: () => void) => (
+  const actions = (close?: () => void, showHistory = true) => (
     <WorkspaceActions
       admin={admin}
       hasWorkspaces={groups.length > 0}
-      showCreate={!mobile || !workspaceId}
+      showCreate={!workspaceId}
+      showHistory={showHistory}
       onManageWorkspaces={() => {
         close?.();
         model.setManaging(true);
@@ -43,46 +50,67 @@ export function MainNodeShortcuts({
       }}
     />
   );
+  const accountActions = (close?: () => void) => (
+    <>
+      {admin && (
+        <button
+          type="button"
+          className={close ? undefined : 'secondary'}
+          aria-haspopup="dialog"
+          onClick={() => {
+            close?.();
+            onSettings();
+          }}
+        >
+          <Settings2 size={16} aria-hidden="true" /> 系统设置
+        </button>
+      )}
+      <button
+        type="button"
+        className={close ? undefined : 'secondary'}
+        onClick={() => {
+          close?.();
+          onLogout();
+        }}
+      >
+        {close && <LogOut size={16} aria-hidden="true" />} 退出登录
+      </button>
+    </>
+  );
   return (
     <>
       <div className="main-node-actions" role="group" aria-label="全局快捷操作">
-        {mobile ? (
+        {!mobile && actions(undefined, !compact)}
+        {compact ? (
           <Popover
             label="任务台操作"
             displayLabel=""
             placement="below"
-            className="main-node-mobile-menu"
+            className="main-node-actions-menu"
             icon={<Ellipsis size={20} aria-hidden="true" />}
           >
             {(close) => (
               <div className="session-action-options">
-                {actions(close)}
-                {admin && (
-                  <button
-                    type="button"
-                    aria-haspopup="dialog"
-                    onClick={() => {
-                      close();
-                      mobile.onSettings();
-                    }}
-                  >
-                    <Settings2 size={16} aria-hidden="true" /> 系统设置
-                  </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    close();
-                    mobile.onLogout();
-                  }}
-                >
-                  <LogOut size={16} aria-hidden="true" /> 退出登录
-                </button>
+                {mobile
+                  ? actions(close)
+                  : admin && (
+                      <button
+                        type="button"
+                        aria-haspopup="dialog"
+                        onClick={() => {
+                          close();
+                          setAction('history');
+                        }}
+                      >
+                        <History size={16} aria-hidden="true" /> 继续历史会话
+                      </button>
+                    )}
+                {accountActions(close)}
               </div>
             )}
           </Popover>
         ) : (
-          actions()
+          accountActions()
         )}
       </div>
       {model.managing && <ClientManager model={model} />}

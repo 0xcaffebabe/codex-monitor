@@ -61,7 +61,13 @@
   border-radius: 0 2px 2px 0;
   background: var(--accent);
 }
-.main-node-session-link strong {
+.main-node-session-title {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  gap: 7px;
+}
+.main-node-session-title strong {
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;

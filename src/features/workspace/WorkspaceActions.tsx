@@ -15,6 +15,7 @@ export function WorkspaceActions({
   hasWorkspaces,
   inOverview,
   showCreate = true,
+  showHistory = true,
   onManageWorkspaces,
   onOpen,
 }: {
@@ -22,6 +23,7 @@ export function WorkspaceActions({
   hasWorkspaces: boolean;
   inOverview?: boolean;
   showCreate?: boolean;
+  showHistory?: boolean;
   onManageWorkspaces?: () => void;
   onOpen: (action: WorkspaceAction) => void;
 }) {
@@ -40,7 +42,7 @@ export function WorkspaceActions({
         <Activity size={16} aria-hidden="true" />
         用量统计
       </button>
-      {admin && (
+      {admin && showHistory && (
         <button
           type="button"
           className={close ? undefined : 'secondary'}

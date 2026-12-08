@@ -1,5 +1,5 @@
-import { ArrowLeft, List, Plus, Settings2 } from 'lucide-react';
-import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import { ArrowLeft, List, Plus } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
 import type { AttentionSession } from '../../attention-types';
 import type { MainNodeSettings, MainNodeTarget } from '../../control-types';
 import { Brand } from '../../shared/ui/Brand';
@@ -14,10 +14,12 @@ import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
 import type { WorkspaceAction } from '../workspace/WorkspaceActions';
 import { useWorkspaces } from '../workspaces/useWorkspaces';
+import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcuts } from './MainNodeShortcuts';
 import { useMainNode, useMainNodeProject, useMainNodeSelection } from './useMainNode';
+import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import { useMainNodeSessionList } from './useMainNodeSessionList';
 
 function follow(event: MouseEvent<HTMLAnchorElement>, url: string) {
@@ -35,6 +37,12 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [notice, setNotice] = useState('');
   const admin = user.role === 'admin';
+  const target = settings?.target;
+  const workspace = settings?.workspace ?? null;
+  const selection = useMainNodeSelection(target);
+  const showPane = !!selection.selected || (selection.creating && admin);
+  const createLink = selection.link(undefined, true);
+  const targetLabel = target && `${workspace?.name ?? target.workspaceId} / ${target.projectName}`;
   const toast = notice && (
     <div className="toast" role="status" onClick={() => setNotice('')}>
       {notice}
@@ -43,38 +51,68 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
   return (
     <>
       <main className="main-node">
-        <header className="main-node-header">
-          <a className="main-node-brand" href="/" aria-label="返回监控首页">
-            <Brand />
-          </a>
-          <nav aria-label="任务台导航">
-            {admin && (
-              <button type="button" className="secondary" onClick={() => setSettingsOpen(true)}>
-                <Settings2 size={15} /> 系统设置
-              </button>
+        <div className="main-node-body" data-detail={showPane}>
+          <header className="main-node-header">
+            <a className="main-node-brand" href="/" aria-label="返回监控首页">
+              <Brand />
+              <h1>Main Node 任务台</h1>
+            </a>
+            {target && (
+              <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
+                <strong
+                  className="main-node-target-name"
+                  title={`${targetLabel}\n${target.projectPath}`}
+                >
+                  {targetLabel}
+                </strong>
+                <span className="main-node-connection" data-online={!!workspace?.online}>
+                  {workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}
+                </span>
+                {admin && (
+                  <Popover
+                    label="新建会话"
+                    className="main-node-create"
+                    placement="below"
+                    icon={<Plus size={16} aria-hidden="true" />}
+                  >
+                    {(close) => (
+                      <div className="session-action-options">
+                        <a
+                          href={createLink}
+                          onClick={(event) => {
+                            close();
+                            follow(event, createLink);
+                          }}
+                        >
+                          新建主会话
+                        </a>
+                        <button
+                          type="button"
+                          aria-haspopup="dialog"
+                          onClick={() => {
+                            close();
+                            setAction('new');
+                          }}
+                        >
+                          选择项目新建
+                        </button>
+                      </div>
+                    )}
+                  </Popover>
+                )}
+              </div>
             )}
-            <button type="button" className="secondary" onClick={onLogout}>
-              退出登录
-            </button>
-          </nav>
-        </header>
-        <div className="main-node-body">
-          <div className="main-node-title">
-            {mobile && (
-              <a className="main-node-brand" href="/" aria-label="返回监控首页">
-                <Brand />
-              </a>
-            )}
-            <h1>Main Node 任务台</h1>
             <MainNodeShortcuts
               user={user}
-              workspaceId={settings?.target?.workspaceId ?? ''}
+              workspaceId={target?.workspaceId ?? ''}
               model={workspaceModel}
               action={action}
               setAction={setAction}
-              mobile={mobile ? { onSettings: () => setSettingsOpen(true), onLogout } : undefined}
+              mobile={mobile}
+              onSettings={() => setSettingsOpen(true)}
+              onLogout={onLogout}
             />
-          </div>
+          </header>
           {error && (
             <div className="main-node-notice alert error" role="alert">
               <span>{error}</span>
@@ -96,16 +134,17 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
               )}
             </div>
           )}
-          {settings?.target && (
+          {target && (
             <MainNodeWorkspace
-              key={settings.target.revision}
-              target={settings.target}
-              workspace={settings.workspace}
+              key={target.revision}
+              target={target}
+              workspace={workspace}
               workspaces={workspaceModel.workspaces}
               user={user}
+              selection={selection}
+              showPane={showPane}
               settingsAvailable={!error}
               notify={setNotice}
-              onNewWorkspaceSession={mobile ? () => setAction('new') : undefined}
             />
           )}
         </div>
@@ -131,81 +170,33 @@ function MainNodeWorkspace({
   workspace,
   workspaces,
   user,
+  selection,
+  showPane,
   settingsAvailable,
   notify,
-  onNewWorkspaceSession,
 }: {
   target: MainNodeTarget;
   workspace: MainNodeSettings['workspace'];
   workspaces: ManagedWorkspace[];
   user: User;
+  selection: ReturnType<typeof useMainNodeSelection>;
+  showPane: boolean;
   settingsAvailable: boolean;
   notify: (message: string) => void;
-  onNewWorkspaceSession?: () => void;
 }) {
-  const { search, selected, creating, invalid, link } = useMainNodeSelection(target);
+  const { search, selected, creating, invalid, link } = selection;
   const online = !!workspace?.online;
   const admin = user.role === 'admin';
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
   const list = useMainNodeSessionList(target.projectPath, workspace, creating && admin);
+  const executions = useMainNodeExecutionCounts(target.revision, online, [
+    ...(selected ? [selected] : []),
+    ...list.rows.map(({ session }) => session.id),
+  ]);
   const composeUrl = `/api/main-node/${target.revision}/sessions`;
-  const showPane = !!selected || (creating && admin);
-  const createLink = link(undefined, true);
-  const targetLabel = `${workspace?.name ?? target.workspaceId} / ${target.projectName}`;
   return (
     <>
-      <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
-        <div className="main-node-target-name">
-          <strong title={targetLabel}>{targetLabel}</strong>
-          <code title={target.projectPath}>{target.projectPath}</code>
-        </div>
-        <span className="main-node-connection" data-online={online}>
-          {workspace ? (online ? '在线' : '离线') : '工作空间已移除'}
-        </span>
-        {admin &&
-          !creating &&
-          (onNewWorkspaceSession ? (
-            <Popover
-              label="新建会话"
-              className="main-node-mobile-create"
-              placement="below"
-              icon={<Plus size={16} aria-hidden="true" />}
-            >
-              {(close) => (
-                <div className="session-action-options">
-                  <a
-                    href={createLink}
-                    onClick={(event) => {
-                      close();
-                      follow(event, createLink);
-                    }}
-                  >
-                    新建主会话
-                  </a>
-                  <button
-                    type="button"
-                    aria-haspopup="dialog"
-                    onClick={() => {
-                      close();
-                      onNewWorkspaceSession();
-                    }}
-                  >
-                    选择项目新建
-                  </button>
-                </div>
-              )}
-            </Popover>
-          ) : (
-            <a
-              className="main-node-new"
-              href={createLink}
-              onClick={(event) => follow(event, createLink)}
-            >
-              <Plus size={16} aria-hidden="true" /> 新建主会话
-            </a>
-          ))}
-      </div>
       {!online && (
         <p className="main-node-notice" role="status">
           {workspace
@@ -226,6 +217,7 @@ function MainNodeWorkspace({
       <div className="main-node-content" data-detail={showPane}>
         <MainNodeSessionList
           list={list}
+          executions={executions}
           online={online}
           selected={selected}
           link={link}
@@ -252,6 +244,7 @@ function MainNodeWorkspace({
             workspaces={workspaces}
             user={user}
             sessionId={selected}
+            executionCount={{ count: executions.counts[selected], state: executions.state }}
             canSend={canSend}
             composeUrl={composeUrl}
             notify={notify}
@@ -326,6 +319,7 @@ function MainNodeDetail({
   workspaces,
   user,
   sessionId,
+  executionCount,
   canSend,
   composeUrl,
   notify,
@@ -336,12 +330,14 @@ function MainNodeDetail({
   workspaces: ManagedWorkspace[];
   user: User;
   sessionId: string;
+  executionCount: ExecutionCountProps;
   canSend: boolean;
   composeUrl: string;
   notify: (message: string) => void;
   onMessageSent: () => void;
 }) {
   const online = !!workspace?.online;
+  const countId = useId();
   const detail = useSessionDetail(sessionId, target.workspaceId, { poll: true, enabled: online });
   const { page } = detail;
   const matches = page?.session.cwd === target.projectPath && !page.session.parentId;
@@ -364,12 +360,14 @@ function MainNodeDetail({
             type="button"
             aria-haspopup="dialog"
             aria-expanded={recordsOpen}
+            aria-describedby={countId}
             onClick={(event) => {
               event.currentTarget.focus({ preventScroll: true });
               setRecordsOpen(true);
             }}
           >
             <List size={16} aria-hidden="true" /> 执行记录
+            <ExecutionCount {...executionCount} descriptionId={countId} />
           </button>
         )}
       </div>
@@ -417,6 +415,7 @@ function MainNodeDetail({
             online={online}
             user={user}
             workspaces={workspaces}
+            executionCount={executionCount}
             sheet={
               recordsInSheet
                 ? { open: recordsOpen, onClose: () => setRecordsOpen(false) }

@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
+import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { projectId } from '../control-fixture.js';
+import { appendExecutions, executionEvent, executionLog } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
@@ -30,17 +32,34 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
   const add = target.data.state.prepare(`
     INSERT INTO threads
       (id, title, cwd, rollout_path, created_at, updated_at, updated_at_ms, archived, tokens_used, source, history_mode)
-    VALUES (?, ?, ?, '', ?, ?, ?, 0, 0, 'vscode', 'legacy')
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'vscode', 'legacy')
   `);
   const project = path.join(target.data.root, 'project');
   const recentTitles = ['核对部署前的配置差异', '复查自动化回归结果', '整理发布说明'];
+  const pageId = randomUUID();
+  appendExecutions(
+    target.data.home,
+    ids.modern,
+    executionEvent(local.id),
+    executionEvent(local.id, { tool: 'append' }),
+    executionEvent(target.id),
+  );
+  appendExecutions(
+    target.data.home,
+    ids.archived,
+    executionEvent(local.id, { source: ids.archived }),
+  );
+  appendExecutions(target.data.home, pageId, executionEvent(target.id, { source: pageId }));
+  appendFileSync(executionLog(target.data.home, pageId), '{"type":"event_msg"');
   for (let index = 0; index < 121; index++) {
     const updatedAt = index < recentTitles.length ? now - index : now - Math.ceil(index / 12) * day;
     const stamp = Math.floor(updatedAt / 1000);
+    const paged = index === 90;
     add.run(
-      randomUUID(),
+      paged ? pageId : randomUUID(),
       recentTitles[index] ?? `构建验证记录 ${index + 1}`,
       project,
+      paged ? executionLog(target.data.home, pageId) : '',
       stamp,
       stamp,
       updatedAt,
@@ -57,11 +76,15 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
   await expect(page.getByRole('group', { name: 'Main Node 工作空间和项目' })).toContainText(
     '调度节点 / work',
   );
-  await expect(page.getByRole('link', { name: '新建主会话', exact: true })).toHaveCount(1);
+  await expect(page.getByRole('button', { name: '新建会话', exact: true })).toHaveCount(1);
   await expect(count).toHaveText('123 条');
   await expect(list.getByRole('heading', { level: 3 }).nth(0)).toHaveText('正在进行');
   await expect(list.getByRole('heading', { level: 3 }).nth(1)).toHaveText('今天');
   await expect(running).toHaveAccessibleDescription(/进行中/);
+  await expect(running).toHaveAccessibleDescription(/2 条执行记录/);
+  await expect(list.getByRole('link', { name: recentTitles[0] })).toHaveAccessibleDescription(
+    /执行记录条数暂不可读/,
+  );
   await expect(running.locator('time')).toHaveText('刚刚');
   await expect(running.locator('time')).toHaveAttribute('datetime', /T/u);
   await expect(list.getByRole('link')).toHaveCount(60);
@@ -73,6 +96,9 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
   await expect(list.getByRole('link')).toHaveCount(120);
   await expect(list.getByText('已加载 120 / 123 条')).toBeVisible();
   await expect(archived).toHaveCount(0);
+  const paged = list.getByRole('link', { name: '构建验证记录 91', exact: true });
+  await expect(paged.locator('.main-node-execution-count')).toHaveText('1+');
+  await expect(paged).toHaveAccessibleDescription(/至少 1 条执行记录/);
 
   let release!: () => void;
   const pending = new Promise<void>((resolve) => {
@@ -103,6 +129,7 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
   await expect(count).toHaveText('1 条');
   await expect(list.getByRole('link')).toHaveCount(1);
   await expect(archived).toHaveAccessibleDescription(/已归档/u);
+  await expect(archived).toHaveAccessibleDescription(/1 条执行记录/u);
 
   await archived.press('Enter');
   const route = new URL(page.url()).searchParams;
@@ -113,6 +140,9 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
   const detail = page.getByRole('region', { name: '会话详情', exact: true });
   const archivedHeading = detail.getByRole('heading', { name: archivedTitle, exact: true });
   await expect(archivedHeading).toBeVisible();
+  await expect(
+    page.getByRole('complementary', { name: '执行记录' }).getByRole('listitem'),
+  ).toHaveCount(1);
   await test.step('closing usage preserves the filtered Main Node selection', async () => {
     await archivedFilter.click();
     await expect(archived).toHaveAttribute('aria-current', 'page');
@@ -166,17 +196,26 @@ test('Main Node keeps the last read for its filters and resumes a new search on 
   signedIn: _signedIn,
   local,
 }) => {
+  const countApi = (url: URL) => /^\/api\/main-node\/[^/]+\/execution-counts$/.test(url.pathname);
+  await page.route(countApi, (route) => route.fulfill({ json: { state: 'source-upgrade' } }));
   const list = await openMainNodeList(page, local.id);
   const search = list.getByRole('textbox', { name: '搜索主会话' });
   const count = list.locator('.count');
-  await expect(list.getByRole('link', { name: localTitle })).toBeVisible();
+  const active = list.getByRole('link', { name: localTitle });
+  const executions = active.locator('.main-node-execution-count');
+  await expect(active).toHaveAccessibleDescription(/更新主节点 Client 后可读取执行记录条数/);
+  await expect(executions).toHaveText('—');
+  await page.unroute(countApi);
   await search.fill(localTitle);
   await expect(count).toHaveText('1 条');
+  await expect(active).toHaveAccessibleDescription(/0 条执行记录/);
+  await expect(executions).toHaveText('0');
   await local.stop();
   await expect(page.getByText(/节点离线。已加载的记录/u)).toBeVisible();
   await expect(list.getByText('显示上次读取的结果。')).toBeVisible();
   await expect(count).toHaveText('1 条');
-  await expect(list.getByRole('link', { name: localTitle })).toBeVisible();
+  await expect(active).toHaveAccessibleDescription(/上次读取 0 条执行记录/);
+  await expect(executions).toHaveText('上次 0');
 
   await search.fill('旧版本');
   await expect(list.getByText('节点连接后将读取此范围的会话。')).toBeVisible();

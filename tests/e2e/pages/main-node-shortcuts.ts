@@ -21,7 +21,20 @@ export class MainNodeShortcutsPage {
   }
 
   trigger(action: Action) {
-    return this.toolbar.getByRole('button', { name: actions[action][0], exact: true });
+    return (action === 'create' ? this.page : this.toolbar).getByRole('button', {
+      name: actions[action][0],
+      exact: true,
+    });
+  }
+
+  async openMainSession() {
+    await this.trigger('create').click();
+    await this.startMainSession.click();
+  }
+
+  async openProjectSession() {
+    await this.trigger('create').click();
+    await this.page.getByRole('button', { name: '选择项目新建', exact: true }).click();
   }
 
   dialog(action: Action) {

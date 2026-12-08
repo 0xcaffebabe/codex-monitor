@@ -1054,7 +1054,7 @@ export class WorkspaceGateway {
     const pathname = route.split('?')[0];
     if (
       !workspacePath(req.method, route) ||
-      /^\/api\/sessions\/[A-Za-z0-9_-]+\/main-node-(?:executions|execution-target)$/i.test(pathname)
+      /^\/api\/sessions\/(?:main-node\/execution-counts|[A-Za-z0-9_-]+\/main-node-(?:executions|execution-target))$/i.test(pathname)
     )
       return fail(res, 404, '工作空间接口不存在');
     if (!mayAccessRoute(req.identity!, req.method, route))

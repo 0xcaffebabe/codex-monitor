@@ -15,6 +15,7 @@ export type MainNodeSettings = {
 };
 
 export const MAIN_NODE_EXECUTION_PAGE_SIZE = 10;
+export const MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE = 60;
 
 export type MainNodeExecutionLink = {
   workspaceId: string;
@@ -24,7 +25,10 @@ export type MainNodeExecutionLink = {
   dispatchCount: number;
 };
 
-export type MainNodeExecutionTarget = Pick<import('./types').Session, 'title' | 'project' | 'status'>;
+export type MainNodeExecutionTarget = Pick<
+  import('./types').Session,
+  'title' | 'project' | 'status'
+>;
 
 export type MainNodeExecution = MainNodeExecutionLink & {
   workspaceName: string | null;
@@ -33,9 +37,18 @@ export type MainNodeExecution = MainNodeExecutionLink & {
     | { state: 'offline' | 'missing-workspace' | 'missing-session' | 'upgrade' | 'unavailable' };
 };
 
+type MainNodeExecutionSourceUnavailable = {
+  state: 'source-offline' | 'source-upgrade' | 'source-unavailable';
+};
+
 export type MainNodeExecutions =
   | { state: 'available'; records: MainNodeExecution[]; hasMore: boolean; limited: boolean }
-  | { state: 'source-offline' | 'source-upgrade' | 'source-unavailable' };
+  | MainNodeExecutionSourceUnavailable;
+
+export type MainNodeExecutionCount = { count: number; limited: boolean };
+export type MainNodeExecutionCounts =
+  | { state: 'available'; counts: Record<string, MainNodeExecutionCount> }
+  | MainNodeExecutionSourceUnavailable;
 
 export type McpSettings = { issuedAt: number | null };
 export type IssuedMcpToken = { issuedAt: number; token: string };

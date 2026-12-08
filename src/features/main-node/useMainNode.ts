@@ -54,18 +54,19 @@ export function useMainNode() {
 const readSearch = () => location.search;
 const sessionIdPattern = /^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i;
 
-export function useMainNodeSelection(target: MainNodeTarget) {
+export function useMainNodeSelection(target?: MainNodeTarget | null) {
   const search = useSyncExternalStore(subscribeNavigation, readSearch);
   const params = new URLSearchParams(search);
   const session = params.get('session') || undefined;
   const matches =
+    target &&
     (!params.has('workspace') || params.get('workspace') === target.workspaceId) &&
     (!params.has('project') || params.get('project') === target.projectId);
-  const invalid = !matches || (!!session && !sessionIdPattern.test(session));
-  const selected = invalid ? undefined : session;
-  const creating = !invalid && !selected && params.get('view') === 'new';
+  const invalid = !!target && (!matches || (!!session && !sessionIdPattern.test(session)));
+  const selected = target && !invalid ? session : undefined;
+  const creating = !!target && !invalid && !selected && params.get('view') === 'new';
   function link(id?: string, newSession = false) {
-    if (!id && !newSession) return mainNodePath;
+    if (!target || (!id && !newSession)) return mainNodePath;
     const next = new URLSearchParams({ workspace: target.workspaceId, project: target.projectId });
     if (id) next.set('session', id);
     else next.set('view', 'new');

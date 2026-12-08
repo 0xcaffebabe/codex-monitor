@@ -2,6 +2,7 @@ import { stat } from 'node:fs/promises';
 import { z } from 'zod';
 import {
   MAIN_NODE_EXECUTION_PAGE_SIZE,
+  type MainNodeExecutionCount,
   type MainNodeExecutionLink,
 } from '../../src/control-types.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
@@ -11,6 +12,7 @@ import type { InternalSession } from './session.js';
 
 const MAX_REQUESTS_PER_SESSION = 4096;
 const MAX_SESSIONS = 12;
+const MAX_COUNT_SNAPSHOTS = 1024;
 const MAX_RECORD_BYTES = 1024 * 1024;
 const workspaceId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 const requestAddress = z.object({ workspaceId, requestId: z.uuid() });
@@ -50,11 +52,13 @@ type Attempt = {
   sessionId?: string;
   delivery?: Omit<MainNodeExecutionLink, 'dispatchCount'>;
 };
-type Snapshot = {
+type RolloutVersion = {
   file: string;
   identity: string;
   size: number;
   mtime: number;
+};
+type Snapshot = RolloutVersion & {
   offset: number;
   attempts: Map<string, Attempt>;
   limited: boolean;
@@ -125,62 +129,113 @@ function groupDeliveries(attempts: Map<string, Attempt>) {
       !previous || delivery.dispatchedAt >= previous.dispatchedAt ? delivery : previous;
     links.set(key, { ...latest, dispatchCount: (previous?.dispatchCount ?? 0) + 1 });
   }
-  return [...links.values()].sort((a, b) => b.dispatchedAt - a.dispatchedAt);
+  return [...links.values()];
 }
 
 /** Cache only validated delivery IDs and timestamps from one source rollout. */
 export class MainNodeExecutionReader {
   private cache = new Map<string, Snapshot>();
+  private counts = new Map<string, { version: RolloutVersion; count: MainNodeExecutionCount }>();
   private readInOrder = createKeyedExecutor();
   constructor(private rollouts: Pick<RolloutStore, 'safeFile'>) {}
 
+  private async version(session: InternalSession): Promise<RolloutVersion | null> {
+    const file = this.rollouts.safeFile(session.file);
+    if (!file) return null;
+    const info = await stat(file);
+    if (!info.isFile()) return null;
+    return {
+      file,
+      identity: `${info.dev}:${info.ino}:${info.birthtimeMs}`,
+      size: info.size,
+      mtime: info.mtimeMs,
+    };
+  }
+
   read(session: InternalSession, offset: number) {
     return this.readInOrder(session.id, async () => {
-      const file = this.rollouts.safeFile(session.file);
-      if (!file) return null;
-      const info = await stat(file);
-      const identity = `${info.dev}:${info.ino}:${info.birthtimeMs}`;
-      let snapshot = this.cache.get(session.id);
-      if (
-        !snapshot ||
-        snapshot.file !== file ||
-        snapshot.identity !== identity ||
-        info.size < snapshot.size ||
-        (info.size === snapshot.size && info.mtimeMs !== snapshot.mtime)
-      ) {
-        snapshot = {
-          file,
-          identity,
-          size: 0,
-          mtime: 0,
-          offset: 0,
-          attempts: new Map(),
-          limited: false,
-        };
-      }
-      if (info.size !== snapshot.size || info.mtimeMs !== snapshot.mtime) {
-        for await (const row of completeRolloutLines(
-          file,
-          snapshot.offset,
-          info.size,
-          MAX_RECORD_BYTES,
-        )) {
-          if (!row.line && row.bytes > MAX_RECORD_BYTES) snapshot.limited = true;
-          collect(snapshot, session.id, row.line);
-          snapshot.offset = row.next;
-        }
-        snapshot.size = info.size;
-        snapshot.mtime = info.mtimeMs;
-      }
-      this.cache.delete(session.id);
-      if (this.cache.size >= MAX_SESSIONS) this.cache.delete(this.cache.keys().next().value!);
-      this.cache.set(session.id, snapshot);
-      const links = groupDeliveries(snapshot.attempts);
+      const version = await this.version(session);
+      if (!version) return null;
+      const { links, count } = await this.readSnapshot(session.id, version);
+      links.sort((a, b) => b.dispatchedAt - a.dispatchedAt);
       return {
         links: links.slice(offset, offset + MAIN_NODE_EXECUTION_PAGE_SIZE),
         hasMore: offset + MAIN_NODE_EXECUTION_PAGE_SIZE < links.length,
-        limited: snapshot.limited,
+        limited: count.limited,
       };
     });
+  }
+
+  count(session: InternalSession, signal: AbortSignal) {
+    return this.readInOrder(session.id, async () => {
+      signal.throwIfAborted();
+      const version = await this.version(session);
+      if (!version) return null;
+      const cached = this.counts.get(session.id);
+      if (
+        cached?.version.file === version.file &&
+        cached.version.identity === version.identity &&
+        cached.version.size === version.size &&
+        cached.version.mtime === version.mtime
+      ) {
+        this.counts.delete(session.id);
+        this.counts.set(session.id, cached);
+        return cached.count;
+      }
+      return (await this.readSnapshot(session.id, version, signal)).count;
+    });
+  }
+
+  private async readSnapshot(id: string, version: RolloutVersion, signal?: AbortSignal) {
+    const { file, identity, size, mtime } = version;
+    let snapshot = this.cache.get(id);
+    if (
+      !snapshot ||
+      snapshot.file !== file ||
+      snapshot.identity !== identity ||
+      size < snapshot.size ||
+      (size === snapshot.size && mtime !== snapshot.mtime)
+    ) {
+      snapshot = {
+        file,
+        identity,
+        size: 0,
+        mtime: 0,
+        offset: 0,
+        attempts: new Map(),
+        limited: false,
+      };
+    }
+    if (size !== snapshot.size || mtime !== snapshot.mtime) {
+      try {
+        for await (const row of completeRolloutLines(
+          file,
+          snapshot.offset,
+          size,
+          MAX_RECORD_BYTES,
+          signal,
+        )) {
+          if (!row.line && row.bytes > MAX_RECORD_BYTES) snapshot.limited = true;
+          collect(snapshot, id, row.line);
+          snapshot.offset = row.next;
+        }
+      } catch (error) {
+        // Discard a partly updated snapshot so the next read uses a coherent file version.
+        this.cache.delete(id);
+        throw error;
+      }
+      snapshot.size = size;
+      snapshot.mtime = mtime;
+    }
+    this.cache.delete(id);
+    if (this.cache.size >= MAX_SESSIONS) this.cache.delete(this.cache.keys().next().value!);
+    this.cache.set(id, snapshot);
+    const links = groupDeliveries(snapshot.attempts);
+    const count = { count: links.length, limited: snapshot.limited || snapshot.offset < size };
+    this.counts.delete(id);
+    if (this.counts.size >= MAX_COUNT_SNAPSHOTS)
+      this.counts.delete(this.counts.keys().next().value!);
+    this.counts.set(id, { version, count });
+    return { links, count };
   }
 }

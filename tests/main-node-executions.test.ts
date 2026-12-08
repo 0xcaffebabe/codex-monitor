@@ -32,6 +32,8 @@ test('execution evidence matches the native result and deduplicates retries, rec
     rmSync(data.root, { recursive: true, force: true });
   });
   const project = (await source.get(ids.modern))!.cwd;
+  const counts = (ids: string[]) =>
+    source.mainNodeExecutionCounts(ids, project, new AbortController().signal);
   const create = executionEvent('target-a');
   const retry = executionEvent('target-a', {
     requestId: create.payload.item.arguments.requestId,
@@ -100,10 +102,18 @@ test('execution evidence matches the native result and deduplicates retries, rec
     limited: false,
   });
   assert.ok(!JSON.stringify(initial).includes(fixturePrompt));
+  assert.deepEqual(await counts([ids.modern, ids.archived, ids.child, ids.outside, ids.legacy]), {
+    [ids.modern]: { count: 1, limited: false },
+    [ids.archived]: { count: 0, limited: false },
+  });
   const line = JSON.stringify(receipt);
   const file = executionLog(data.home);
   appendFileSync(file, line.slice(0, -8));
-  assert.deepEqual(await source.mainNodeExecutions(ids.modern, project, 0), initial);
+  assert.deepEqual(await counts([ids.modern]), { [ids.modern]: { count: 1, limited: true } });
+  assert.deepEqual(await source.mainNodeExecutions(ids.modern, project, 0), {
+    ...initial,
+    limited: true,
+  });
   appendFileSync(file, line.slice(-8) + '\n');
   assert.deepEqual((await source.mainNodeExecutions(ids.modern, project, 0))?.links, [
     {
@@ -133,6 +143,7 @@ test('execution evidence matches the native result and deduplicates retries, rec
   const firstPage = await source.mainNodeExecutions(ids.modern, project, 0);
   assert.equal(firstPage?.links.length, 10);
   assert.equal(firstPage?.hasMore, true);
+  assert.deepEqual(await counts([ids.modern]), { [ids.modern]: { count: 11, limited: false } });
   assert.deepEqual((await source.mainNodeExecutions(ids.modern, project, 10))?.links, [
     {
       workspaceId: 'workspace-0',
@@ -142,6 +153,8 @@ test('execution evidence matches the native result and deduplicates retries, rec
       dispatchCount: 1,
     },
   ]);
+  appendFileSync(file, ' '.repeat(1024 * 1024 + 1) + '\n');
+  assert.deepEqual(await counts([ids.modern]), { [ids.modern]: { count: 11, limited: true } });
 });
 
 async function until(check: () => boolean) {
@@ -225,7 +238,15 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const { target } = (await configured.json()) as MainNodeSettings;
   const prefix = `/api/main-node/${target!.revision}/sessions/`;
   const executions = prefix + ids.modern + '/executions';
+  const counts = `/api/main-node/${target!.revision}/execution-counts?ids=${ids.modern},${ids.legacy}`;
+  const expectedCounts = {
+    state: 'available',
+    counts: { [ids.modern]: { count: 1, limited: false } },
+  };
   assert.equal((await get(executions, '')).status, 401);
+  assert.equal((await get(counts, '')).status, 401);
+  assert.equal((await get(counts.replace(ids.modern, 'bad-id'))).status, 400);
+  assert.equal((await get(counts.replace(target!.revision, randomUUID()))).status, 409);
   assert.equal((await get(prefix + ids.legacy + '/executions')).status, 403);
   assert.equal((await get(executions + '?project=/other')).status, 400);
   assert.equal((await get(executions.replace(target!.revision, randomUUID()))).status, 409);
@@ -237,6 +258,13 @@ test('Main Node execution API enforces the configured source and obtains a scope
   for (const endpoint of ['Main-Node-Executions', 'Main-Node-Execution-Target']) {
     assert.equal(
       (await get(`/api/workspaces/${from.workspace.id}/sessions/invalid-id/${endpoint}`)).status,
+      404,
+    );
+  }
+  for (const endpoint of ['main-node/execution-counts', 'MAIN-NODE/EXECUTION-COUNTS']) {
+    assert.equal(
+      (await get(`/api/workspaces/${from.workspace.id}/sessions/${endpoint}?ids=${ids.modern}`))
+        .status,
       404,
     );
   }
@@ -270,10 +298,16 @@ test('Main Node execution API enforces the configured source and obtains a scope
   // Older Clients return the existing missing-route response for the new projections.
   const forward = monitor.gateway.requestJson.bind(monitor.gateway);
   let legacy: string | undefined;
-  monitor.gateway.requestJson = (...args) =>
-    legacy === args[0] && args[3].includes('/main-node-execution')
+  const forwarded: string[] = [];
+  monitor.gateway.requestJson = (...args) => {
+    forwarded.push(args[3]);
+    return legacy === args[0] && /\/main-node(?:-execution|\/execution-counts)/.test(args[3])
       ? Promise.resolve({ status: 404, body: { error: '接口不存在' } })
       : forward(...args);
+  };
+  assert.deepEqual(await (await get(counts)).json(), expectedCounts);
+  assert.equal(forwarded.length, 1);
+  assert.match(forwarded[0], /^\/api\/sessions\/main-node\/execution-counts\?/);
   legacy = to.workspace.id;
   const olderTarget = (await (await get(executions)).json()) as MainNodeExecutions;
   assert.equal(
@@ -282,6 +316,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   );
   legacy = from.workspace.id;
   assert.deepEqual(await (await get(executions)).json(), { state: 'source-upgrade' });
+  assert.deepEqual(await (await get(counts)).json(), { state: 'source-upgrade' });
   legacy = undefined;
 
   await workerClient.close();
@@ -289,10 +324,12 @@ test('Main Node execution API enforces the configured source and obtains a scope
   await until(() => !monitor.gateway.list(false).find(({ id }) => id === to.workspace.id)?.online);
   const offline = (await (await get(executions)).json()) as MainNodeExecutions;
   assert.equal(offline.state === 'available' && offline.records[0]?.target.state, 'offline');
+  assert.deepEqual(await (await get(counts)).json(), expectedCounts);
   await mainClient.close();
   mainClient = undefined;
   await until(
     () => !monitor.gateway.list(false).find(({ id }) => id === from.workspace.id)?.online,
   );
   assert.deepEqual(await (await get(executions)).json(), { state: 'source-offline' });
+  assert.deepEqual(await (await get(counts)).json(), { state: 'source-offline' });
 });

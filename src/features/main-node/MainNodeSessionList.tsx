@@ -3,6 +3,8 @@ import { Fragment, useEffect, useRef, type MouseEvent } from 'react';
 import { relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { SessionSearch } from '../workspace/SessionSearch';
+import { ExecutionCount } from './ExecutionCount';
+import type { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import type { useMainNodeSessionList } from './useMainNodeSessionList';
 
 const filters = [
@@ -13,12 +15,14 @@ const filters = [
 
 export function MainNodeSessionList({
   list,
+  executions,
   online,
   selected,
   link,
   onFollow,
 }: {
   list: ReturnType<typeof useMainNodeSessionList>;
+  executions: ReturnType<typeof useMainNodeExecutionCounts>;
   online: boolean;
   selected?: string;
   link: (id: string) => string;
@@ -136,6 +140,7 @@ export function MainNodeSessionList({
           const title = session.title || '未命名会话';
           const titleId = `main-node-session-${session.id}-title`;
           const metaId = `main-node-session-${session.id}-meta`;
+          const countId = `main-node-session-${session.id}-executions`;
           const updatedAt = session.updatedAt > 0 ? new Date(session.updatedAt) : undefined;
           return (
             <Fragment key={session.id}>
@@ -149,13 +154,21 @@ export function MainNodeSessionList({
                 className="main-node-session-link"
                 href={href}
                 aria-labelledby={titleId}
-                aria-describedby={metaId}
+                aria-describedby={`${metaId} ${countId}`}
                 aria-current={session.id === selected ? 'page' : undefined}
                 onClick={(event) => onFollow(event, href)}
               >
-                <strong id={titleId} title={title}>
-                  {title}
-                </strong>
+                <span className="main-node-session-title">
+                  <strong id={titleId} title={title}>
+                    {title}
+                  </strong>
+                  <ExecutionCount
+                    count={executions.counts[session.id]}
+                    state={executions.state}
+                    descriptionId={countId}
+                    icon
+                  />
+                </span>
                 <span id={metaId} className="main-node-session-meta">
                   <Status status={session.status} />
                   {session.archived && <span className="main-node-archived">已归档</span>}

@@ -1,8 +1,10 @@
-import type { Express } from 'express';
+import type { Express, Request } from 'express';
 import { z } from 'zod';
 import {
+  MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE,
   MAIN_NODE_EXECUTION_PAGE_SIZE,
   type MainNodeExecution,
+  type MainNodeExecutionCounts,
   type MainNodeExecutionLink,
   type MainNodeExecutions,
   type MainNodeTarget,
@@ -16,7 +18,27 @@ import { OperationError, sendOperation } from './operation.js';
 
 const offset = z.coerce.number().int().min(0).max(4096).default(0);
 const paging = z.strictObject({ offset });
-const sourceQuery = paging.extend({ project: z.string().min(1).max(1000) });
+const project = z.string().min(1).max(1000);
+const sourceQuery = paging.extend({ project });
+const validSessionId = z.string().refine(validId);
+const countQuery = z.strictObject({
+  ids: z
+    .string()
+    .max(37 * MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE)
+    .transform((ids) => ids.split(','))
+    .pipe(z.array(validSessionId).min(1).max(MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE)),
+});
+const sourceCountQuery = countQuery.extend({ project });
+const countRoute = '/api/sessions/main-node/execution-counts';
+const sourceCounts = z.strictObject({
+  counts: z.record(
+    validSessionId,
+    z.strictObject({
+      count: z.number().int().min(0).max(4096),
+      limited: z.boolean(),
+    }),
+  ),
+});
 const link = z.strictObject({
   workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
   sessionId: z.uuid(),
@@ -54,8 +76,18 @@ const targetSummary = z.strictObject({
 
 export function installWorkspaceExecutionRoutes(
   app: Express,
-  source: Pick<CodexSource, 'get' | 'mainNodeExecutions'>,
+  source: Pick<CodexSource, 'get' | 'mainNodeExecutions' | 'mainNodeExecutionCounts'>,
 ) {
+  app.get(
+    countRoute,
+    sendOperation(async (req, signal) => {
+      const query = sourceCountQuery.safeParse(req.query);
+      if (!query.success) throw new OperationError('执行记录计数参数无效。', 400);
+      return {
+        counts: await source.mainNodeExecutionCounts(query.data.ids, query.data.project, signal),
+      };
+    }),
+  );
   app.get(
     '/api/sessions/:id/main-node-executions',
     sendOperation(async (req) => {
@@ -131,22 +163,60 @@ export function installMainNodeExecutionRoute(
   gateway: ExecutionGateway,
   target: () => MainNodeTarget | null,
 ) {
+  function sourceForRevision(req: Request, signal: AbortSignal) {
+    const saved = target();
+    const changed = () => new OperationError('Main Node 配置已变更，请返回任务台。', 409);
+    if (!saved || saved.revision !== req.params.revision) throw changed();
+    const authorize = () => auth.authenticate(req.token!);
+    const confirm = () => {
+      signal.throwIfAborted();
+      if (!authorize()) throw new OperationError('登录已过期，请重新登录', 401);
+      if (target()?.revision !== saved.revision) throw changed();
+    };
+    const sourceWorkspace = () => gateway.list(false).find(({ id }) => id === saved.workspaceId);
+    return { saved, authorize, confirm, sourceWorkspace };
+  }
+
+  app.get(
+    '/api/main-node/:revision/execution-counts',
+    sendOperation(async (req, signal): Promise<MainNodeExecutionCounts> => {
+      const query = countQuery.safeParse(req.query);
+      if (!query.success) throw new OperationError('执行记录计数参数无效。', 400);
+      const { saved, authorize, confirm, sourceWorkspace } = sourceForRevision(req, signal);
+      const workspace = sourceWorkspace();
+      if (!workspace) return { state: 'source-unavailable' };
+      if (!workspace.online) return { state: 'source-offline' };
+      const ids = query.data.ids;
+      const search = new URLSearchParams({ project: saved.projectPath, ids: ids.join(',') });
+      const response = await gateway.requestJson(
+        saved.workspaceId,
+        authorize,
+        'GET',
+        countRoute + '?' + search,
+        undefined,
+        signal,
+      );
+      confirm();
+      if (!sourceWorkspace()?.online) return { state: 'source-offline' };
+      if (response.status === 404) return { state: 'source-upgrade' };
+      const parsed = sourceCounts.safeParse(response.body);
+      if (response.status !== 200 || !parsed.success) return { state: 'source-unavailable' };
+      return {
+        state: 'available',
+        counts: Object.fromEntries(
+          ids.flatMap((id) => (parsed.data.counts[id] ? [[id, parsed.data.counts[id]]] : [])),
+        ),
+      };
+    }),
+  );
+
   app.get(
     '/api/main-node/:revision/sessions/:id/executions',
     sendOperation(async (req, signal): Promise<MainNodeExecutions> => {
       const id = String(req.params.id);
       const query = paging.safeParse(req.query);
       if (!validId(id) || !query.success) throw new OperationError('执行记录查询参数无效。', 400);
-      const saved = target();
-      const changed = () => new OperationError('Main Node 配置已变更，请返回任务台。', 409);
-      if (!saved || saved.revision !== req.params.revision) throw changed();
-      const authorize = () => auth.authenticate(req.token!);
-      const confirm = () => {
-        signal.throwIfAborted();
-        if (!authorize()) throw new OperationError('登录已过期，请重新登录', 401);
-        if (target()?.revision !== saved.revision) throw changed();
-      };
-      const sourceWorkspace = () => gateway.list(false).find(({ id }) => id === saved.workspaceId);
+      const { saved, authorize, confirm, sourceWorkspace } = sourceForRevision(req, signal);
       const workspace = sourceWorkspace();
       if (!workspace) return { state: 'source-unavailable' };
       if (!workspace.online) return { state: 'source-offline' };
