@@ -16,6 +16,15 @@ export type MainNodeSettings = {
 
 export const MAIN_NODE_EXECUTION_PAGE_SIZE = 10;
 export const MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE = 60;
+export const MAIN_NODE_EXECUTION_PREVIEW_LENGTH = 240;
+
+export function mainNodeExecutionPreview(text: string) {
+  const line = text.replace(/\s+/gu, ' ').trim();
+  const characters = Array.from(line.slice(0, (MAIN_NODE_EXECUTION_PREVIEW_LENGTH + 1) * 2));
+  return characters.length > MAIN_NODE_EXECUTION_PREVIEW_LENGTH
+    ? `${characters.slice(0, MAIN_NODE_EXECUTION_PREVIEW_LENGTH - 1).join('').trimEnd()}…`
+    : line;
+}
 
 export type MainNodeExecutionLink = {
   workspaceId: string;
@@ -25,10 +34,12 @@ export type MainNodeExecutionLink = {
   dispatchCount: number;
 };
 
+export type MainNodeLatestActivity = { text: string; occurredAt: number };
+
 export type MainNodeExecutionTarget = Pick<
   import('./types').Session,
   'title' | 'project' | 'status'
-> & { updatedAt?: number };
+> & { updatedAt?: number; latestActivity?: MainNodeLatestActivity };
 
 export type MainNodeExecution = MainNodeExecutionLink & {
   workspaceName: string | null;

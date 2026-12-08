@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
+import test from 'node:test';
+import { CodexSource } from '../server/source.js';
+import { executionLog } from './execution-fixture.js';
+import { fixture, ids } from './fixture.js';
+
+function message(phase: string, text: string, at: number) {
+  return JSON.stringify({
+    type: 'response_item',
+    timestamp: new Date(at).toISOString(),
+    payload: {
+      type: 'message',
+      role: 'assistant',
+      phase,
+      content: [{ type: 'output_text', text }],
+    },
+  });
+}
+
+test('execution previews order persisted, realtime and rollout messages by occurrence time', async (t) => {
+  const data = fixture();
+  const source = new CodexSource(data.home);
+  t.after(() => {
+    source.close();
+    data.close();
+    rmSync(data.root, { recursive: true, force: true });
+  });
+  const at = Date.now();
+  const addSaved = data.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)');
+  const addRealtime = data.hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?)');
+  const saved = (id: string, ordinal: number, when: number, item: object) =>
+    addSaved.run(ids.modern, 'turn-1', id, ordinal, when, JSON.stringify(item), null, null);
+  const live = (id: string, ordinal: number, when: number, item: object) =>
+    addRealtime.run(ids.modern, id, ordinal, when, JSON.stringify(item));
+  const read = async () =>
+    (await source.mainNodeExecutionTarget(ids.modern, true, new AbortController().signal))
+      ?.latestActivity;
+  const commentary = { type: 'AgentMessage', phase: 'commentary' };
+  saved('progress', 6, at, { ...commentary, text: '  正在检查。\n 已读项目。 ' });
+  saved('older-final', 7, at - 1, {
+    type: 'agent_message',
+    phase: 'final_answer',
+    text: 'Earlier final',
+  });
+  for (let ordinal = 8; ordinal < 158; ordinal++)
+    saved(`tool-${ordinal}`, ordinal, at + ordinal, {
+      type: 'commandExecution',
+      arguments: 'TOOL_PAYLOAD',
+    });
+  saved('blank', 158, at + 500, { ...commentary, text: '\n\t  ' });
+  saved('browser', 159, at + 600, {
+    ...commentary,
+    text: '::browser-complete{title="已打开浏览器"}',
+  });
+  saved('attachment', 160, at + 700, {
+    ...commentary,
+    content: [{ type: 'image', text: 'ATTACHMENT_PAYLOAD' }],
+  });
+  saved('unphased', 161, at + 800, { type: 'agentMessage', text: 'UNPHASED' });
+  addSaved.run(ids.modern, 'turn-1', 'malformed', 162, at + 900, '{broken', null, null);
+  addRealtime.run(
+    ids.child,
+    'other-session',
+    200,
+    at + 1000,
+    JSON.stringify({ ...commentary, text: 'OTHER_SESSION' }),
+  );
+  assert.deepEqual(await read(), { text: '正在检查。 已读项目。', occurredAt: at });
+
+  live('same-time', 2, at, { ...commentary, text: '实时缓冲区中的更正' });
+  assert.deepEqual(await read(), { text: '实时缓冲区中的更正', occurredAt: at });
+  live('newer', 1, at + 1000, { ...commentary, text: '实时进展' });
+  assert.deepEqual(await read(), { text: '实时进展', occurredAt: at + 1000 });
+
+  const text = `结果 <b>已完成</b>\n${'😀'.repeat(500)}`;
+  const file = executionLog(data.home);
+  appendFileSync(
+    file,
+    message('final_answer', text, at + 2000) +
+      '\n' +
+      message('commentary', 'Delayed delivery', at + 1500) +
+      '\n',
+  );
+  const final = await read();
+  assert.ok(final);
+  assert.ok(final.text.startsWith('结果 <b>已完成</b> 😀'));
+  assert.equal(Array.from(final.text).length, 240);
+  assert.ok(final.text.endsWith('😀…'));
+  assert.equal(final.occurredAt, at + 2000);
+});
+
+test('legacy execution previews follow complete JSONL records and discard replaced rollouts', async (t) => {
+  const data = fixture();
+  const source = new CodexSource(data.home);
+  t.after(() => {
+    source.close();
+    data.close();
+    rmSync(data.root, { recursive: true, force: true });
+  });
+  const file = executionLog(data.home, ids.legacy);
+  const at = Date.now();
+  const read = async (id = ids.legacy) =>
+    (await source.mainNodeExecutionTarget(id, true, new AbortController().signal))?.latestActivity;
+  assert.equal(await read(), undefined);
+  const foreign = JSON.stringify({
+    type: 'event_msg',
+    timestamp: new Date(at + 3000).toISOString(),
+    payload: {
+      type: 'item_completed',
+      thread_id: ids.child,
+      item: { type: 'AgentMessage', phase: 'final_answer', text: 'WRONG_SESSION' },
+    },
+  });
+  const first = JSON.stringify({
+    type: 'event_msg',
+    timestamp: new Date(at).toISOString(),
+    payload: {
+      type: 'item_completed',
+      thread_id: ids.legacy,
+      item: { type: 'AgentMessage', phase: 'commentary', text: 'Working' },
+    },
+  });
+  const final = message('final_answer', 'Finished', at + 1000);
+  appendFileSync(file, first + '\n' + foreign + '\n' + final.slice(0, -2));
+  assert.deepEqual(await read(), { text: 'Working', occurredAt: at });
+  appendFileSync(file, final.slice(-2) + '\n');
+  assert.deepEqual(await read(), { text: 'Finished', occurredAt: at + 1000 });
+  writeFileSync(file, message('commentary', 'Replacement', at - 1000) + '\n');
+  assert.deepEqual(await read(), { text: 'Replacement', occurredAt: at - 1000 });
+  appendFileSync(
+    data.state.prepare('SELECT rollout_path FROM threads WHERE id=?').get(ids.outside)!
+      .rollout_path as string,
+    message('final_answer', 'Outside', at + 4000) + '\n',
+  );
+  assert.equal(await read(ids.outside), undefined);
+});

@@ -131,7 +131,9 @@ for (const viewport of [
     await expect(record).toBeInViewport({ ratio: 1 });
     expect((await record.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     const activity = card.locator('.main-node-record-status time');
+    const preview = card.locator('p + .main-node-record-preview:has(+ .main-node-record-status)');
     const delivery = card.locator('.main-node-record-delivery time');
+    await expect(preview).toHaveText('这是执行节点的会话内容');
     await expect(activity).toHaveText('刚刚');
     await expect(activity).toHaveAttribute('title', /^最后活跃于 /);
     await expect(card.getByText('投递 2 次')).toBeVisible();
@@ -166,6 +168,7 @@ for (const viewport of [
     await closeExecution.tap();
     await expect(execution).toBeHidden();
     await expect(record).toBeFocused();
+    await expect(preview).toHaveText('测试回复：窄屏发给执行会话');
     const closeRecords = records.getByRole('button', { name: '关闭执行记录' });
     await expect(closeRecords).toBeInViewport({ ratio: 1 });
     expect((await closeRecords.boundingBox())!.height).toBeGreaterThanOrEqual(44);

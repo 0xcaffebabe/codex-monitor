@@ -21,6 +21,7 @@ import { SessionIndex } from './source/session-index.js';
 import { publicSession, validId, type InternalSession } from './source/session.js';
 import { displayItemSql } from './source/sql.js';
 import { CompletionReader, type SessionCompletion } from './source/completions.js';
+import { ExecutionActivityReader } from './source/execution-activity.js';
 import { InputRequestReader } from './source/input-requests.js';
 import { ComputerUseReader } from './source/computer-use.js';
 import { MainNodeExecutionReader } from './source/main-node-executions.js';
@@ -38,6 +39,7 @@ export class CodexSource {
   private inputRequestReader: InputRequestReader;
   private computerUseReader: ComputerUseReader;
   private executionReader: MainNodeExecutionReader;
+  private executionActivityReader: ExecutionActivityReader;
   constructor(
     public home: string,
     private scope?: Pick<SessionScope, 'allows' | 'include'>,
@@ -50,6 +52,7 @@ export class CodexSource {
     this.inputRequestReader = new InputRequestReader(this.databases, this.rollouts);
     this.computerUseReader = new ComputerUseReader(this.databases, this.rollouts);
     this.executionReader = new MainNodeExecutionReader(this.rollouts);
+    this.executionActivityReader = new ExecutionActivityReader(this.databases, this.rollouts);
   }
   refresh(force = false) {
     return this.index.refresh(force);
@@ -81,6 +84,14 @@ export class CodexSource {
   async mainNodeExecutions(id: string, project: string, offset: number) {
     const session = await this.mainNodeExecutionSession(id, project);
     if (session) return this.executionReader.read(session, offset);
+  }
+  async mainNodeExecutionTarget(id: string, includeLatestActivity: boolean, signal: AbortSignal) {
+    const session = await this.get(id);
+    if (!session) return;
+    const latestActivity = includeLatestActivity
+      ? await this.executionActivityReader.read(session, signal)
+      : undefined;
+    return { session, latestActivity };
   }
   async mainNodeExecutionBatch(ids: string[], project: string, signal: AbortSignal, includeTargets = false) {
     const counts: Record<string, MainNodeExecutionCount> = {};

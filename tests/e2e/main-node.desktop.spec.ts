@@ -74,6 +74,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   });
   const entry = card.getByRole('button', { name: executionTitle, exact: true });
   const status = card.getByText('进行中', { exact: true });
+  const preview = card.locator('p + .main-node-record-preview:has(+ .main-node-record-status)');
   const activity = card.locator('.main-node-record-status time');
   const delivery = card.locator('.main-node-record-delivery time');
   const deliveryDateTime = new Date(firstDispatch + 1000).toISOString();
@@ -82,6 +83,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await expect(entry).toBeVisible();
   await expect(card.getByText('mac-mini / codex-monitor')).toBeVisible();
   await expect(status).toBeVisible();
+  await expect(preview).toHaveText('仅 mac-mini 会话有这条执行进展');
   await expect(activity).toHaveText('2 分钟前');
   await expect(activity).toHaveAttribute('datetime', new Date(targetUpdatedAt).toISOString());
   const exactActivity = await page.evaluate(
@@ -107,6 +109,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   const legacyCard = records.getByRole('listitem').filter({ hasText: '检查旧版本会话解析' });
   await expect(legacyCard.locator('.main-node-record-status')).toContainText('会话状态');
   await expect(legacyCard.locator('.main-node-record-status time')).toHaveCount(0);
+  await expect(legacyCard.locator('.main-node-record-preview')).toHaveCount(0);
   await expect(legacyCard.locator('.main-node-record-delivery time')).toBeVisible();
   await expect(records.getByRole('heading', { name: '执行记录' })).toHaveAccessibleDescription(
     '3 条执行记录',
@@ -167,6 +170,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await page.keyboard.press('Escape');
   await expect(execution).toBeHidden();
   await expect(entry).toBeFocused();
+  await expect(preview).toHaveText('测试回复：发给 mac-mini 的执行会话');
   const latestActivity = Number(
     target.data.state.prepare('SELECT updated_at_ms FROM threads WHERE id=?').get(ids.modern)!
       .updated_at_ms,
@@ -208,6 +212,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await expect(execution.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled();
   await close.click();
   await expect(card.getByText('目标节点离线')).toBeVisible();
+  await expect(preview).toHaveCount(0);
   await expect(activity).toHaveAttribute('datetime', latestActivityDateTime);
   await entry.click();
   await expect(execution.getByText('工作空间已离线，等待重新连接。')).toBeVisible();

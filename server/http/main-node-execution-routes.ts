@@ -3,6 +3,8 @@ import { z } from 'zod';
 import {
   MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE,
   MAIN_NODE_EXECUTION_PAGE_SIZE,
+  MAIN_NODE_EXECUTION_PREVIEW_LENGTH,
+  mainNodeExecutionPreview,
   mainNodeSessionPresentation,
   type MainNodeExecution,
   type MainNodeExecutionActivity,
@@ -81,8 +83,14 @@ const sessionStatus = z.enum([
 ]) satisfies z.ZodType<SessionStatus>;
 const targetUpdatedAt = z.number().positive().max(8.64e15).optional().catch(undefined);
 const targetActivity = z.strictObject({ status: sessionStatus, updatedAt: targetUpdatedAt });
+const latestActivity = z.strictObject({
+  text: z.string().trim().min(1).max(2 * MAIN_NODE_EXECUTION_PREVIEW_LENGTH).transform(mainNodeExecutionPreview),
+  occurredAt: z.number().positive().max(8.64e15),
+}).optional().catch(undefined);
 const targetSummary = z.strictObject({
-  target: targetActivity.extend({ title: z.string().max(500), project: z.string().max(1000) }).nullable(),
+  target: targetActivity.extend({
+    title: z.string().max(500), project: z.string().max(1000), latestActivity,
+  }).nullable(),
 });
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, targetActivity) });
 const listQuery = z.strictObject({
@@ -118,7 +126,7 @@ const sourceList = z.object({
 
 export function installWorkspaceExecutionRoutes(
   app: Express,
-  source: Pick<CodexSource, 'get' | 'getMany' | 'mainNodeExecutions' | 'mainNodeExecutionBatch'>,
+  source: Pick<CodexSource, 'getMany' | 'mainNodeExecutions' | 'mainNodeExecutionBatch' | 'mainNodeExecutionTarget'>,
 ) {
   app.get(
     countRoute,
@@ -156,23 +164,21 @@ export function installWorkspaceExecutionRoutes(
   );
   app.get(
     '/api/sessions/:id/main-node-execution-target',
-    sendOperation(async (req) => {
+    sendOperation(async (req, signal) => {
       const id = String(req.params.id);
       if (!validId(id)) throw new OperationError('会话 ID 无效。', 400);
-      const session = await source.get(id);
+      const summary = await source.mainNodeExecutionTarget(id, req.query.includeLatestActivity === '1', signal);
+      if (!summary) return { target: null };
+      const { session, latestActivity } = summary;
       return {
-        target: session
-          ? {
-              title: session.title.slice(0, 500),
-              project: session.project.slice(0, 1000),
-              status: session.status,
-              // Older servers request the original strict summary without the query parameter.
-              updatedAt:
-                req.query.includeUpdatedAt === '1'
-                  ? targetUpdatedAt.parse(session.updatedAt)
-                  : undefined,
-            }
-          : null,
+        target: {
+          title: session.title.slice(0, 500),
+          project: session.project.slice(0, 1000),
+          status: session.status,
+          // Older servers request the strict summary without the optional query fields.
+          updatedAt: req.query.includeUpdatedAt === '1' ? targetUpdatedAt.parse(session.updatedAt) : undefined,
+          latestActivity,
+        },
       };
     }),
   );
@@ -188,15 +194,18 @@ async function executionTarget(
   entry: Pick<MainNodeExecutionLink, 'workspaceId' | 'sessionId'>,
   workspace: Workspace | undefined,
   signal: AbortSignal,
+  includeLatestActivity = false,
 ): Promise<MainNodeExecution['target']> {
   if (!workspace) return { state: 'missing-workspace' };
   if (!workspace.online) return { state: 'offline' };
   try {
+    const query = new URLSearchParams({ includeUpdatedAt: '1' });
+    if (includeLatestActivity) query.set('includeLatestActivity', '1');
     const response = await gateway.requestJson(
       entry.workspaceId,
       authorize,
       'GET',
-      `/api/sessions/${entry.sessionId}/main-node-execution-target?includeUpdatedAt=1`,
+      `/api/sessions/${entry.sessionId}/main-node-execution-target?${query}`,
       undefined,
       signal,
     );
@@ -485,7 +494,7 @@ export function installMainNodeExecutionRoute(
           return {
             ...entry,
             workspaceName: workspace?.name ?? null,
-            target: await executionTarget(gateway, authorize, entry, workspace, targetSignal),
+            target: await executionTarget(gateway, authorize, entry, workspace, targetSignal, true),
           };
         }),
       );

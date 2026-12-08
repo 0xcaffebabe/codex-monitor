@@ -1,6 +1,6 @@
 import { ChevronRight, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
-import type { MainNodeExecutionTarget } from '../../control-types';
+import { mainNodeExecutionPreview } from '../../control-types';
 import { date, relative, time } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
@@ -19,27 +19,6 @@ const unavailable = {
   upgrade: '更新目标 Client 后可读取会话状态',
   unavailable: '目标会话状态暂不可读',
 };
-
-const maxPreviewCharacters = 240;
-
-function executionActivityPreview(session: MainNodeExecutionTarget) {
-  // Narrow the optional field until the shared target summary includes it.
-  if (!('latestActivity' in session)) return '';
-  const activity = session.latestActivity;
-  if (
-    !activity ||
-    typeof activity !== 'object' ||
-    !('text' in activity) ||
-    typeof activity.text !== 'string'
-  ) {
-    return '';
-  }
-  const text = activity.text.replace(/\s+/gu, ' ').trim();
-  const characters = Array.from(text);
-  return characters.length > maxPreviewCharacters
-    ? `${characters.slice(0, maxPreviewCharacters - 1).join('').trimEnd()}…`
-    : text;
-}
 
 export function MainNodeExecutionRecords({
   revision,
@@ -91,8 +70,8 @@ export function MainNodeExecutionRecords({
             }) => {
               const session = target.state === 'available' ? target.session : lastKnown;
               const preview =
-                state === 'available' && target.state === 'available'
-                  ? executionActivityPreview(target.session)
+                state === 'available' && target.state === 'available' && target.session.latestActivity
+                  ? mainNodeExecutionPreview(target.session.latestActivity.text)
                   : '';
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
               const updatedAt = session?.updatedAt ?? 0;

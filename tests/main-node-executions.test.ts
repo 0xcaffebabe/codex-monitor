@@ -172,6 +172,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const targetUpdatedAt = Date.now() - 120_000 + 0.25;
   const parentUpdatedAt = Date.now() - 30_000;
   const targetSummary = { title: '更新任务台布局', project: 'codex-monitor', status: 'running' };
+  const latestActivity = { text: '正在核对目标工作空间。', occurredAt: Date.now() };
   main.state.prepare('UPDATE threads SET cwd=?,updated_at_ms=? WHERE id=?')
     .run(sourceProject, parentUpdatedAt, ids.modern);
   main.hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=?')
@@ -179,6 +180,8 @@ test('Main Node execution API enforces the configured source and obtains a scope
   worker.state
     .prepare('UPDATE threads SET cwd=?,title=?,updated_at_ms=? WHERE id=?')
     .run(path.join(worker.root, 'codex-monitor'), targetSummary.title, targetUpdatedAt, ids.modern);
+  worker.hist.prepare('UPDATE thread_items SET item_json=?,created_at_ms=? WHERE thread_id=? AND item_id=?')
+    .run(JSON.stringify({ type: 'agentMessage', phase: 'commentary', text: latestActivity.text }), latestActivity.occurredAt, ids.modern, 'agent-1');
   const config = {
     ...main.config,
     dataDir: path.join(main.root, 'central'),
@@ -209,9 +212,9 @@ test('Main Node execution API enforces the configured source and obtains a scope
   });
   const from = monitor.gateway.store.create('rt-pc fixture');
   const to = monitor.gateway.store.create('mac-mini fixture');
-  const start = (data: typeof main, registration: typeof from, project: string) =>
+  const start = (data: typeof main, registration: typeof from, project: string, sessionScope: 'all' | 'created' = 'all') =>
     MonitorClient.start({
-      config: { ...data.config, desktopAutoStart: false },
+      config: { ...data.config, desktopAutoStart: false, sessionScope },
       serverUrl: url,
       workspaceId: registration.workspace.id,
       key: registration.key,
@@ -249,6 +252,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const parents = prefix.slice(0, -1);
   const summaryPath = `/api/sessions/${ids.modern}/main-node-execution-target`;
   const activityPath = `${summaryPath}?includeUpdatedAt=1`;
+  const previewPath = `${activityPath}&includeLatestActivity=1`;
   const expectedCounts = {
     state: 'available',
     counts: { [ids.modern]: { count: 1, limited: false } },
@@ -282,7 +286,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
     );
   }
   assert.equal(
-    (await get(activityPath.replace('/api/', `/api/workspaces/${to.workspace.id}/`))).status,
+    (await get(previewPath.replace('/api/', `/api/workspaces/${to.workspace.id}/`))).status,
     404,
   );
 
@@ -306,7 +310,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
         dispatchedAt: firstDispatch,
         target: {
           state: 'available',
-          session: { ...targetSummary, updatedAt: targetUpdatedAt },
+          session: { ...targetSummary, updatedAt: targetUpdatedAt, latestActivity },
         },
       },
     ],
@@ -325,6 +329,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(activityReads.length, 2);
   assert.match(activityReads[0], /execution-counts\?.*includeTargets=1/);
   assert.match(activityReads[1], /\/execution-targets\?ids=/);
+  assert.ok(activityReads.every((path) => !path.includes('includeLatestActivity')));
   readSummary.mock.restore();
 
   const scoped = await (await get(parents + '?status=running')).json();
@@ -372,16 +377,19 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.deepEqual(olderList.sessions[0].executionActivity, active);
   oldSource.mock.restore();
 
-  // Older Clients ignore the query, and an invalid optional time should also leave the summary usable.
+  // Older Clients ignore the new option. An invalid preview or time leaves the summary usable.
   for (const body of [
     oldServerResponse.body,
     { target: { ...targetSummary, updatedAt: 8.64e15 + 1 } },
+    { target: { ...targetSummary, latestActivity: { ...latestActivity, text: ' ' } } },
+    { target: { ...targetSummary, latestActivity: { ...latestActivity, occurredAt: -1 } } },
+    { target: { ...targetSummary, latestActivity: { ...latestActivity, text: 'a'.repeat(1000) } } },
   ]) {
     const responseOverride = t.mock.method(
       monitor.gateway,
       'requestJson',
       (...args: Parameters<typeof forward>) =>
-        args[0] === to.workspace.id && args[3] === activityPath
+        args[0] === to.workspace.id && args[3] === previewPath
           ? Promise.resolve({ status: 200, body })
           : forward(...args),
     );
@@ -421,6 +429,11 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(offline.state === 'available' && offline.records[0]?.target.state, 'offline');
   assert.deepEqual(await (await get(counts)).json(), expectedCounts);
   assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities: {} });
+  workerClient = await start(worker, to, path.join(worker.root, 'codex-monitor'), 'created');
+  await until(() => !!workerClient?.connected);
+  const hidden = (await (await get(executions)).json()) as MainNodeExecutions;
+  assert.equal(hidden.state, 'available');
+  assert.deepEqual(hidden.records[0]?.target, { state: 'missing-session' });
   await mainClient.close();
   mainClient = undefined;
   await until(
