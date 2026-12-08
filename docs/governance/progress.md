@@ -375,6 +375,11 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 合入前修复普通 MCP 调用依赖 Main Node Client 的问题。隔离基线在 Main Node 查询超时和真实连接断开的两种情况下均复现多余查询。修正后两种情况均由实际来源 Client 确认调用，保持显式权限且无需查询 Main Node。实际 Main Node 的伪造来源和旧来源回归继续通过。修正后 50 项定向测试、`npx tsc --noEmit` 和 305 个模块的架构检查通过。
 - Windows 运行时、真实 Lark、系统级托管权限配置和现网待部署验证。目标强制权限的拒绝路径用 App Server 响应替身验证。
 
+## Lark 审批、子会话权限与合并清理快捷操作集成
+
+- 以 `26c990a` 的主线集成 `5ed22a2`、`e1b4c97` 和 `32f6d1c`。保留 Lark 审批、Main Node 权限和执行记录的内部路由拦截，以及上游的执行记录和响应式详情布局。
+- mac-mini 的集成验证使用 `TMPDIR=/private/tmp` 和 `MONITOR_TEST_CODEX_CLI` 指向真实 Codex CLI 0.174.0 运行 `npm run check`。原生回归检查主会话的有效沙箱、网络和审批策略，以及 Main Node 离线和查询超时后的普通 MCP 创建。网页和 Lark 完成卡片回归检查「合并推送清理」共用的提示词。验证使用隔离 Client、模型和 Lark 替身。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。
