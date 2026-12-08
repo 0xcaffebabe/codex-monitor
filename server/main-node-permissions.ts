@@ -1,14 +1,15 @@
 import path from 'node:path';
 import { z } from 'zod';
 import type { InheritedPermissions } from '../src/approval-types.js';
+import { mainNodeResumeRoute } from './turn-waits/managed-protocol.js';
 
 export const mainNodeOriginHeader = 'x-codex-monitor-origin';
 export const mainNodeOriginRoute = '/api/control/main-node-origin';
 export const mainNodeChildRoute = '/api/control/main-node-child';
 
-export function mainNodePermissionRoute(pathname: string) {
+export function mainNodeInternalRoute(pathname: string) {
   const route = pathname.toLowerCase();
-  return route === mainNodeOriginRoute || route === mainNodeChildRoute;
+  return route === mainNodeOriginRoute || route === mainNodeChildRoute || route === mainNodeResumeRoute;
 }
 
 export function projectPathKey(directory: string) {
@@ -26,6 +27,7 @@ export const mainNodeOriginRequest = z.strictObject({
   turnId: z.uuid().optional(),
   callId: z.string().min(1).max(200).optional(),
   key: originKey.optional(),
+  managedWaitFingerprint: z.string().regex(/^[a-f0-9]{64}$/).optional(),
 });
 
 export type MainNodeOriginRequest = z.infer<typeof mainNodeOriginRequest>;

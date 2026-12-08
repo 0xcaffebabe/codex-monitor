@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { AuthStore, passwordHash } from '../auth.js';
 import { admin, fail } from './access.js';
 import { credentials } from './schemas.js';
-import { MCP_OPERATOR_NAME } from '../mcp/credentials.js';
+import { MCP_OPERATOR_NAME } from '../authorization.js';
 
 export function installUserRoutes(app: Express, auth: AuthStore) {
   app.get('/api/users', admin, (_req, res) =>

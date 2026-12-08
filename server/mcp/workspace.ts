@@ -1,11 +1,13 @@
 import { mainNodeChildRoute } from '../main-node-permissions.js';
-import { createMainNodePermissionResolver, type McpCreationOrigin } from './main-node-origin.js';
+import { createMainNodePermissionResolver, createMainNodeWaitOriginResolver, type McpCallOrigin } from './main-node-origin.js';
 import { z } from 'zod';
 import { MAX_UPLOAD_BYTES, attachmentSizeError } from '../../src/attachment-types.js';
 import { hashToken } from '../auth.js';
 import type { Identity } from '../authorization.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
+import { turnIdSchema, turnResultSchema } from '../turn-waits/protocol.js';
+import type { TurnWaits } from '../turn-waits/service.js';
 import type { McpCredentials } from './credentials.js';
 import {
   MAX_MCP_CALLS,
@@ -48,6 +50,8 @@ const sessionPage = z.object({
 const legacyReceipt = z.object({
   state: receiptDetails.shape.state,
   threadId: sessionId.optional(),
+  turnId: turnIdSchema.optional().catch(undefined),
+  turnCandidateId: turnIdSchema.optional().catch(undefined),
   mode: receiptDetails.shape.mode,
   acceptedAt: receiptDetails.shape.acceptedAt,
   goalState: receiptDetails.shape.goalState,
@@ -160,13 +164,16 @@ export function createMcpWorkspace(
     | 'submitLarkReply'
     | 'startLarkSession'
     | 'larkReplyDesktopChannel'
+    | 'turnWaitConnection'
   >,
   credentials: Pick<McpCredentials, 'identity' | 'reserveRequest' | 'bindCreation'>,
+  turnWaits: TurnWaits,
   mainNodeTarget: Parameters<typeof createMainNodePermissionResolver>[1],
 ) {
   const inFlight = new Map<string, number>();
   const sendOnce = createKeyedExecutor();
   const readMainNodePermissions = createMainNodePermissionResolver(gateway, mainNodeTarget);
+  const verifyManagedWait = createMainNodeWaitOriginResolver(gateway, mainNodeTarget);
   const list = () =>
     gateway
       .list(false)
@@ -307,9 +314,9 @@ export function createMcpWorkspace(
     credentialId: string,
     request: McpWorkspaceRequest,
     signal: AbortSignal,
-    origin?: McpCreationOrigin,
+    origin?: McpCallOrigin,
   ): Promise<McpWorkspaceResult> {
-    return withWorkspace<McpWorkspaceResult>(
+    const result = await withWorkspace<McpWorkspaceResult>(
       workspaceId,
       credentialId,
       signal,
@@ -346,6 +353,7 @@ export function createMcpWorkspace(
                 );
               }
               if (request.attachments?.length && !gateway.supportsAttachmentRequests(workspaceId)) return upgrade();
+              turnWaits.begin({ workspaceId, requestId: request.requestId });
               const response = await http('POST', mainNodeChildRoute, {
                 requestId: request.requestId,
                 projectId: request.projectId,
@@ -467,6 +475,7 @@ export function createMcpWorkspace(
               return mcpError('REQUEST_ID_CONFLICT', '请求 ID 已被用于其他操作或参数。');
             if (operation === 'createSession' && !credentials.bindCreation(workspaceId, requestId, ''))
               return creationConflict();
+            turnWaits.begin({ workspaceId, requestId }, operation === 'appendMessage' ? request.sessionId : undefined);
             const settings = {
               ...(attachments?.length && { attachments }),
               model,
@@ -585,7 +594,47 @@ export function createMcpWorkspace(
         return mcpError('OPERATION_FAILED', '工作空间操作无效。');
       },
     );
+    if (result.operation !== 'createSession' && result.operation !== 'appendMessage' && result.operation !== 'getReceipt')
+      return result;
+    const { turnCandidateId, ...data } = result.data as typeof result.data & { turnCandidateId?: string };
+    if (!signal.aborted && credentials.identity(credentialId)) {
+      const target = { workspaceId, requestId: data.requestId };
+      // Old receipts can be recovered only if they describe a message delivery.
+      if (result.operation !== 'getReceipt' ||
+        (
+        data.mode === 'create' || data.mode === 'start' || data.mode === 'append'
+        )) turnWaits.begin(target);
+      if (turnWaits.recordDelivery(workspaceId, { ...data, turnCandidateId })) turnWaits.publish(workspaceId);
+      data.turnId ??= turnWaits.snapshot(target).turnId;
+    }
+    return { ...result, data };
   }
 
-  return { list, call, upload, json, binary, workspaceInfo };
+  async function readTurn(
+    workspaceId: string, credentialId: string, sessionId: string, turnId: string,
+    signal: AbortSignal, includeReply = true,
+  ) {
+    return withWorkspace(workspaceId, credentialId, signal, async (authorize) => {
+      if (gateway.turnWaitConnection(workspaceId) !== 'online')
+        return mcpError('CLIENT_UPGRADE_REQUIRED', '此 Client 版本未提供精确轮次读取。');
+      const response = await gateway.requestJson(
+        workspaceId, authorize, 'GET',
+        `/api/sessions/${sessionId}/turns/${turnId}?reply=${includeReply}`,
+        undefined, signal,
+      );
+      if (response.status === 202) return { state: 'syncing' as const };
+      const parsed = turnResultSchema.safeParse(response.body);
+      if (response.status !== 200 || !parsed.success) return errorFrom(response);
+      const data = parsed.data;
+      const reply = data.reply === undefined ? undefined : clip(data.reply, MAX_MCP_RESULT_BYTES - 1024);
+      return {
+        state: 'available' as const,
+        ...data,
+        reply,
+        truncated: reply === undefined ? undefined : data.truncated || reply !== data.reply,
+      };
+    });
+  }
+
+  return { list, call, upload, json, binary, workspaceInfo, readTurn, verifyManagedWait };
 }

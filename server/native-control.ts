@@ -2,7 +2,7 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import { DesktopBridge, type DesktopControl, type NativeCreationSettings } from './desktop.js';
-import type { Project } from '../src/control-types.js';
+import type { Project, TurnDispatch } from '../src/control-types.js';
 import { ControlError } from './control-error.js';
 import { createKeyedExecutor } from './keyed-executor.js';
 import { logger } from './logger.js';
@@ -75,7 +75,7 @@ export class NativeDesktopControl implements DesktopControl {
   private desktop: Pick<DesktopControl, 'projects' | 'state' | 'send' | 'create' | 'markRead' | 'close'>;
   private runtimes = new Map<string, NativeControl>();
   private pendingRuntimes = new Set<NativeControl>();
-  private turns = new Map<string, { turnId: string; running: boolean; compacting: boolean }>();
+  private turns = new Map<string, Activity & { observed?: true }>();
   private compacting = new Set<string>();
   private closed = false;
   private inLane = createKeyedExecutor();
@@ -278,6 +278,7 @@ export class NativeDesktopControl implements DesktopControl {
                   turnId: params.turn.id,
                   running: method === 'turn/started',
                   compacting: false,
+                  observed: true,
                 });
                 if (method === 'turn/completed') this.compacting.delete(params.threadId);
                 if (method === 'turn/completed')
@@ -525,7 +526,7 @@ export class NativeDesktopControl implements DesktopControl {
     threadId: string,
     prompt: string,
     settings: SessionMessageSettings,
-  ) {
+  ): Promise<TurnDispatch> {
     const permissionMode = settings.permissionMode === 'inherit' ? undefined : settings.permissionMode;
     if (permissionMode && settings.channel === 'desktop')
       throw new ControlError('桌面通道沿用 Codex 桌面端的权限设置。', false, 400);
@@ -555,7 +556,9 @@ export class NativeDesktopControl implements DesktopControl {
         );
         if (typeof receipt.result?.turn?.id !== 'string')
           throw new ControlError('桌面发送回执无效，请检查原请求，勿重复发送。', true, 502);
-        return { threadId };
+        // Older App Servers can return a submission ID when steering. Confirm it
+        // against that exact turn in history or a live observation.
+        return { threadId, turnCandidateId: receipt.result.turn.id };
       } catch (error) {
         if (!noOwner(error)) throw error;
       }
@@ -587,8 +590,11 @@ export class NativeDesktopControl implements DesktopControl {
         approvalsReviewer: 'user',
       } : {}),
     });
-    if (!turn?.id) throw new ControlError('发送回执无效，请检查会话，勿重复发送。', true, 502);
-    if (this.turns.get(threadId)?.turnId !== turn.id)
+    if (typeof turn?.id !== 'string' || !turn.id)
+      throw new ControlError('发送回执无效，请检查会话，勿重复发送。', true, 502);
+    const current = this.turns.get(threadId);
+    const observed = current?.observed && current.turnId === turn.id;
+    if (current?.turnId !== turn.id && !(current?.observed && current.running))
       this.turns.set(threadId, {
         turnId: turn.id,
         running: turn.status === 'inProgress',
@@ -602,7 +608,7 @@ export class NativeDesktopControl implements DesktopControl {
         throw new ControlError('Codex 已接收消息，但保存会话权限失败，请检查会话，勿重复发送。', true, 502);
       }
     }
-    return { threadId };
+    return observed ? { threadId, turnId: turn.id } : { threadId, turnCandidateId: turn.id };
   }
 
   private async nameNewSession(threadId: string, cwd: string, prompt: string, model?: string) {
@@ -720,8 +726,9 @@ export class NativeDesktopControl implements DesktopControl {
     }
     created.register(thread.id);
     this.options.onCreated?.(thread.id);
+    let sent: TurnDispatch;
     try {
-      await this.send(context, thread.id, prompt, { model: settings.model, thinking: settings.thinking });
+      sent = await this.send(context, thread.id, prompt, { model: settings.model, thinking: settings.thinking });
     } catch {
       throw new ControlError(
         `会话 ${thread.id} 已创建，但首条消息结果待确认，请打开此会话检查，勿重复创建。`,
@@ -730,7 +737,8 @@ export class NativeDesktopControl implements DesktopControl {
       );
     }
     void this.nameNewSession(thread.id, project.path, prompt, settings.model);
-    return { threadId: thread.id };
+    // A newly created runtime has no prior turn to steer.
+    return { threadId: thread.id, turnId: sent.turnId ?? sent.turnCandidateId };
   }
 
   async goal(

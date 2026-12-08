@@ -28,6 +28,11 @@ export function installMainNodePermissionOrigin(
       });
     }
     const project = projectPathKey(input.projectPath);
+    if (input.managedWaitFingerprint) {
+      const verified = runtime?.call &&
+        projectPathKey(runtime.cwd) === project && source.allowsSession(input.threadId);
+      return res.json({ state: verified ? 'verified' : 'unverified' });
+    }
     if (!runtime?.bound) {
       await source.refresh(true);
       const session = await source.get(input.threadId);

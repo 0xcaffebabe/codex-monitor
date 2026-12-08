@@ -8,6 +8,9 @@ export type Identity = {
   purpose?: 'lark-approval';
 };
 
+// Reserved operator name. Browser accounts cannot contain '#'.
+export const MCP_OPERATOR_NAME = '#MCP';
+
 export type WorkspaceAuth = {
   db: DatabaseSync;
   authenticate: (token: string) => Identity | null;
@@ -17,6 +20,7 @@ export type WorkspaceAuth = {
 export type ControlAuthorization = {
   device: (identity: Identity) => Promise<boolean>;
   user: (userId: string) => Promise<boolean>;
+  managedResume?: (requestId: string, sessionId: string, userId: string) => Promise<boolean>;
 };
 
 /** A remote check may yield while a local device is revoked or the workspace closes. */

@@ -13,6 +13,8 @@ import {
 import { isTurnEndEvent, notificationKey, type NotificationEvent, type NotificationPolicy, type NotificationReport } from './events.js';
 import { completionCardTitle, notificationMessage } from './messages.js';
 import { CompletionNotifications } from './completions.js';
+import { turnOutcomeSchema } from '../turn-waits/protocol.js';
+import type { TurnWaits } from '../turn-waits/service.js';
 import { LarkApp, LarkReplyAttachmentsTooLarge, LarkReplyDocumentError, type LarkUploadedAttachment } from './lark-app.js';
 import {
   larkCompletionAction,
@@ -105,6 +107,7 @@ export class NotificationService {
   private replyDownloads = 0;
   private monitorErrors = new Map<string, string>();
   onConfigure?: (policy: NotificationPolicy, reset: boolean) => Promise<void>;
+  turnWaits?: Pick<TurnWaits, 'recordDelivery' | 'recordOutcome' | 'recordBlockers' | 'publish'>;
   readAttachment?: (
     workspaceId: string,
     ref: NotificationAttachmentRef,
@@ -714,15 +717,28 @@ export class NotificationService {
     const pending: CompletionNotification[] = [];
     const starting = this.startingWorkspaces.get(workspace.id);
     const earlyCompletions: { key: string; event: ReportedCompletion }[] = [];
+    let turnWaitChanged = false;
     this.db.exec('BEGIN IMMEDIATE');
     try {
       for (const event of [
         ...(report.completions ?? []),
         ...report.events.filter(isTurnEndEvent),
       ]) {
+        const outcome = turnOutcomeSchema.safeParse({
+          sessionId: event.sessionId, turnId: event.turnId, finishedAt: event.occurredAt,
+          status: event.kind === 'session.completed' ? 'completed'
+            : event.kind === 'session.failed' ? 'failed' : 'interrupted',
+        });
+        if (outcome.success && this.turnWaits?.recordOutcome(workspace.id, outcome.data))
+          turnWaitChanged = true;
+        if (event.kind === 'session.interrupted' || ('waitOnly' in event && event.waitOnly)) continue;
         const notification = this.completions.record(workspace, event);
         if (notification) pending.push(notification);
       }
+      for (const receipt of report.turnWait?.receipts ?? [])
+        if (this.turnWaits?.recordDelivery(workspace.id, receipt)) turnWaitChanged = true;
+      if (report.turnWait?.blockers)
+        this.turnWaits?.recordBlockers(workspace.id, report.turnWait.blockers);
       for (const event of report.events) {
         if (!config.enabled) continue;
         const key = `${workspace.id}:${notificationKey(event)}`;
@@ -755,6 +771,8 @@ export class NotificationService {
       while (starting.completions.size > 128) starting.completions.delete(starting.completions.keys().next().value!);
     }
     this.completions.publish(pending);
+    if (turnWaitChanged || report.turnWait?.blockers)
+      this.turnWaits?.publish(workspace.id, report.turnWait?.blockers, turnWaitChanged);
     if (report.monitorError)
       this.monitorErrors.set(workspace.id, `${workspace.name}：${report.monitorError}`);
     else this.monitorErrors.delete(workspace.id);
@@ -766,6 +784,11 @@ export class NotificationService {
     key: string,
     event: Exclude<NotificationEvent, { kind: 'session.input_resolved' }>,
   ) {
+    const projectPath = event.kind === 'session.completed' ? event.projectPath : undefined;
+    const mainNode = projectPath ? this.readMainNode?.().target : undefined;
+    const larkSuccessTemplate = mainNode?.workspaceId === workspace.id && mainNode.projectPath === projectPath
+      ? 'purple'
+      : undefined;
     this.store.enqueue({
       key,
       workspaceId: workspace.id,
@@ -775,7 +798,7 @@ export class NotificationService {
       title: event.title,
       message: notificationMessage(event, workspace, config.publicUrl),
       ...(isTurnEndEvent(event) ? {
-        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event),
+        turnId: event.turnId, occurredAt: event.occurredAt, larkTitle: completionCardTitle(event), larkSuccessTemplate,
       } : {}),
     }, config.revision);
   }
@@ -1018,6 +1041,7 @@ export class NotificationService {
     const completion = completionActions ? 'interactive' : completed ? 'read-only' : failed ? 'failed' : undefined;
     const sendCard = () => sender.card(openId, uuid, {
       markdown: prepared.markdown, title: delivery.larkTitle ?? undefined,
+      successTemplate: delivery.larkSuccessTemplate ?? undefined,
       desktopChannelChecked: prepared.desktopChannelChecked,
     }, completion);
     const { messageId, chatId } = (completed || failed) && delivery.eventKey

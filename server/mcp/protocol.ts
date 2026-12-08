@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { MAX_ATTACHMENTS, MAX_UPLOAD_BYTES } from '../../src/attachment-types.js';
 import { sessionPermissionModes } from '../../src/approval-types.js';
 import { reasoningEfforts, type SessionStatus } from '../../src/types.js';
+import { turnIdSchema } from '../turn-waits/protocol.js';
 
 export const MAX_MCP_CALLS = 4;
 export const MAX_MCP_RESULT_BYTES = 32 * 1024;
@@ -160,6 +161,7 @@ export const messagePage = z.strictObject({
 export const receiptDetails = z.strictObject({
   requestId,
   sessionId: sessionId.optional(),
+  turnId: turnIdSchema.optional(),
   state: z.enum(['queued', 'pending', 'succeeded', 'failed', 'unknown', 'cancelled']),
   mode: z.enum(['create', 'append', 'start', 'interrupt', 'compact', 'help', 'goal']).optional(),
   acceptedAt: z.number().optional(),

@@ -1,7 +1,14 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
-import { mcpCreationOrigin, type McpCreationOrigin } from './main-node-origin.js';
+import { createKeyedExecutor } from '../keyed-executor.js';
+import {
+  turnIdSchema, turnResultSchema, turnWaitInputSchema, turnWaitOutputSchema,
+} from '../turn-waits/protocol.js';
+import type { TurnWaits } from '../turn-waits/service.js';
+import { mcpCallOrigin, type McpCallOrigin } from './main-node-origin.js';
+import { registerManagedWaitTools } from './managed-wait-tools.js';
+import type { ManagedTurnWaits } from '../turn-waits/managed.js';
 import { registerCentralTools, type McpCentralServices } from './central-tools.js';
 import type { McpCredentials } from './credentials.js';
 import { readOnly, toolError, toolResult, write } from './results.js';
@@ -35,6 +42,8 @@ export function createMonitorMcpTools(
   credentials: Pick<McpCredentials, 'identity'>,
   credentialId: string,
   signal: AbortSignal,
+  turnWaits: TurnWaits,
+  managedWaits: ManagedTurnWaits,
   originHeader: string | null = null,
 ) {
   const server = new McpServer({ name: 'codex-monitor', version: '1.0.0' });
@@ -55,7 +64,7 @@ export function createMonitorMcpTools(
   }
 
   async function invoke(
-    id: string, request: McpWorkspaceRequest, cursorScope = '', origin?: McpCreationOrigin,
+    id: string, request: McpWorkspaceRequest, cursorScope = '', origin?: McpCallOrigin,
   ) {
     const result = await workspace.call(id, credentialId, request, signal, origin);
     if (result.operation === 'error') return toolError(result.code, result.message);
@@ -224,7 +233,7 @@ export function createMonitorMcpTools(
         operation: 'createSession',
         ...input,
         ...(attachments?.length && { attachments }),
-      }, '', mcpCreationOrigin(originHeader, ctx.mcpReq._meta)),
+      }, '', mcpCallOrigin(originHeader, ctx.mcpReq._meta)),
   );
 
   server.registerTool(
@@ -256,6 +265,65 @@ export function createMonitorMcpTools(
     },
     ({ workspaceId, requestId }) => invoke(workspaceId, { operation: 'getReceipt', requestId }),
   );
+  server.registerTool(
+    'codex_monitor_wait_for_turns',
+    {
+      description:
+        'Wait on Server for create/append requests across workspaces. Pass their workspaceId and requestId. Default all and 45000 ms. Stops on a turn outcome or an actionable state such as a blocker, offline node or missing turn proof. Use read_turn with the exact returned turnId.',
+      inputSchema: turnWaitInputSchema,
+      outputSchema: turnWaitOutputSchema,
+      annotations: readOnly,
+    },
+    async (input) => {
+      const recoverInWorkspace = createKeyedExecutor();
+      const wait = turnWaits.wait(input, signal, (initial, active) =>
+        recoverInWorkspace(initial.workspaceId, async () => {
+          if (active.aborted) return;
+          const { workspaceId, requestId } = initial;
+          const target = { workspaceId, requestId };
+          let receipt = turnWaits.snapshot(target);
+          if (!receipt.turnId && !turnWaits.getCandidate(target)) {
+            await workspace.call(workspaceId, credentialId, { operation: 'getReceipt', requestId }, active);
+            if (active.aborted) return;
+            receipt = turnWaits.snapshot(target);
+          }
+          if (receipt.status !== 'running' && receipt.status !== 'pending_delivery') return;
+          const { sessionId } = receipt;
+          const turnId = receipt.turnId ?? turnWaits.getCandidate(target);
+          if (!sessionId || !turnId) return;
+          const result = await workspace.readTurn(workspaceId, credentialId, sessionId, turnId, active, false);
+          if (active.aborted || 'operation' in result || result.state !== 'available') return;
+          turnWaits.recordDelivery(workspaceId, { requestId, sessionId, turnId, state: 'succeeded' });
+          if (result.status !== 'running' && result.finishedAt !== undefined)
+            turnWaits.recordOutcome(workspaceId, { sessionId, turnId, status: result.status, finishedAt: result.finishedAt });
+          turnWaits.publish(workspaceId);
+        }),
+      );
+      if (!wait) return toolError('BUSY', '同时等待的 MCP 调用过多，请稍后重试。');
+      const result = await wait;
+      if (!credentials.identity(credentialId)) return toolError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
+      return toolResult(result);
+    },
+  );
+  server.registerTool(
+    'codex_monitor_read_turn',
+    {
+      description:
+        'Read the status and final assistant reply for one exact turn. Use the workspaceId, sessionId and turnId returned by wait_for_turns. A syncing result means the turn is not yet readable.',
+      inputSchema: z.strictObject({ workspaceId, sessionId, turnId: turnIdSchema }),
+      outputSchema: turnResultSchema.partial().extend({
+        workspaceId, sessionId, turnId: turnIdSchema, state: z.enum(['available', 'syncing']),
+      }),
+      annotations: readOnly,
+    },
+    async (target) => {
+      const result = await workspace.readTurn(
+        target.workspaceId, credentialId, target.sessionId, target.turnId, signal,
+      );
+      return 'operation' in result ? toolError(result.code, result.message) : toolResult({ ...target, ...result });
+    },
+  );
+  registerManagedWaitTools(server, workspace, managedWaits, () => credentials.identity(credentialId), signal, originHeader);
   registerWorkspaceTools(server, workspace, credentialId, signal);
   registerCentralTools(server, central, credentials, credentialId, signal);
   return server;

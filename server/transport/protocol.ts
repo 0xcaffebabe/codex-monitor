@@ -145,6 +145,7 @@ export const frameSchema = z.discriminatedUnion('type', [
     buildCommitAt: z.number().int().nonnegative().max(8.64e15).optional(), // Within the Date range.
     capabilities: z.object({
       completionNotifications: z.boolean().optional(),
+      turnWait: z.boolean().optional(),
       notificationAttachments: z.boolean().optional(),
       notificationMarkRead: z.boolean().optional(),
       notificationReplies: z.boolean().optional(),
@@ -169,8 +170,11 @@ export const frameSchema = z.discriminatedUnion('type', [
     capabilities: z.object({
       hostResources: z.boolean().optional(),
       hostUptime: z.boolean().optional(),
+      completionProjectPath: z.boolean().optional(),
       longCompletionReplies: z.boolean().optional(),
       failureNotifications: z.boolean().optional(),
+      turnWait: z.boolean().optional(),
+      managedTurnWaits: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),
   }),
@@ -203,6 +207,7 @@ export const frameSchema = z.discriminatedUnion('type', [
     id,
     grantId: id.optional(),
     userId: z.uuid().optional(),
+    managedResume: z.strictObject({ requestId: id, sessionId: id, userId: id }).optional(),
   }),
   z.object({
     type: z.literal('authorized'),

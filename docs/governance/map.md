@@ -64,6 +64,8 @@ flowchart TD
 | --- | --- | --- |
 | 用户、密码、登录设备、审计 | Server AuthStore / monitor.sqlite | 设备到期、撤销和角色变更必须在执行时复核 |
 | MCP token 和请求指纹 | McpCredentials / Server monitor.sqlite | 管理员换发或撤销，Server 按当前凭据签发工作空间授权。Client 保存执行回执 |
+| MCP 投递与轮次等待 | TurnWaits / Server monitor.sqlite，Client control_requests | 原生回执和精确轮次记录确认归属。上报提交后唤醒订阅，断线时保留已入库事实 |
+| Main Node 托管等待与续跑 | ManagedTurnWaits / Server monitor.sqlite，现有 Client 消息队列 | 登记和去重绑定发起会话。续跑复用同一请求 ID，并在发送前核对配置与凭据 |
 | Main Node 配置 | MainNodeStore / Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。网页任务台和 Lark 默认创建读取同一配置，提交前复核配置版本 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |

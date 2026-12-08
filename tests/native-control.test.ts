@@ -430,7 +430,7 @@ test('native creation uses project identity and preserves permissions when inher
       thinking: 'high',
       permissionMode: 'inherit',
     }),
-    { threadId: 'thread' },
+    { threadId: 'thread', turnId: 'turn' },
   );
   assert.deepEqual(f.calls.find((c) => c.method === 'thread/start')?.params, {
     cwd: '/tmp/project with spaces',
@@ -460,6 +460,7 @@ test('new sessions save a generated native name in the background without adding
   try {
     assert.deepEqual(await f.control.create('', 'project', '排查内存统计', { model: 'model' }), {
       threadId: 'thread',
+      turnId: 'turn',
     });
     assert.equal(inputs[0].prompt, '排查内存统计');
     assert.equal(inputs[0].cwd, '/tmp/project with spaces');

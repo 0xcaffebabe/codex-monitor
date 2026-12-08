@@ -9,6 +9,7 @@ import {
 } from '../main-node-permissions.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
 import { mcpError, requestId, sessionId, workspaceId } from './protocol.js';
+import { managedWaitFingerprint, type ManagedWaitInput } from '../turn-waits/managed-protocol.js';
 
 const codexMeta = z.object({
   threadId: z.unknown().optional(),
@@ -22,7 +23,7 @@ const turnMetadata = z.object({
 const callId = z.string().min(1).max(200);
 const binding = z.tuple([workspaceId, originKey]);
 
-export function mcpCreationOrigin(header: string | null, metadata: unknown) {
+export function mcpCallOrigin(header: string | null, metadata: unknown) {
   const meta = codexMeta.safeParse(metadata).data;
   const turn = turnMetadata.safeParse(meta?.['x-codex-turn-metadata']).data;
   const threadId = sessionId.safeParse(meta?.threadId).data;
@@ -38,7 +39,52 @@ export function mcpCreationOrigin(header: string | null, metadata: unknown) {
   };
 }
 
-export type McpCreationOrigin = NonNullable<ReturnType<typeof mcpCreationOrigin>>;
+export type McpCallOrigin = NonNullable<ReturnType<typeof mcpCallOrigin>>;
+
+type Authorize = Parameters<WorkspaceGateway['requestJson']>[1];
+type Gateway = Pick<WorkspaceGateway, 'requestJson'>;
+
+function lookupOrigin(
+  gateway: Gateway,
+  main: NonNullable<ReturnType<MainNodeStore['target']>>,
+  origin: McpCallOrigin & { threadId: string },
+  destination: Pick<MainNodeOriginRequest, 'workspaceId' | 'requestId' | 'managedWaitFingerprint'>,
+  authorize: Authorize,
+  signal: AbortSignal,
+) {
+  const key = origin.binding?.[0] === main.workspaceId ? origin.binding[1] : undefined;
+  return gateway.requestJson(main.workspaceId, authorize, 'POST', mainNodeOriginRoute, {
+    ...destination, projectPath: main.projectPath, threadId: origin.threadId,
+    turnId: origin.turnId, callId: origin.callId, key,
+  } satisfies MainNodeOriginRequest, signal);
+}
+
+export function createMainNodeWaitOriginResolver(gateway: Gateway, target: MainNodeStore['target']) {
+  return async (origin: McpCallOrigin | undefined, input: ManagedWaitInput, authorize: Authorize, signal: AbortSignal) => {
+    const main = target();
+    if (!main) return mcpError('CONFLICT', '请先设置 Main Node 项目。');
+    const unverifiedWait = () =>
+      mcpError('MAIN_NODE_SOURCE_UNVERIFIED', '托管等待需要从当前 Main Node 的已核验运行轮次登记。');
+    if (!origin?.threadId || !origin.turnId || !origin.callId || origin.conflictingThread ||
+        origin.binding?.[0] !== main.workspaceId) return unverifiedWait();
+    const response = await lookupOrigin(gateway, main, { ...origin, threadId: origin.threadId }, {
+      workspaceId: main.workspaceId, requestId: input.batchId, managedWaitFingerprint: managedWaitFingerprint(input),
+    }, authorize, signal);
+    signal.throwIfAborted();
+    if (!authorize()) return mcpError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
+    if (target()?.revision !== main.revision) return mcpError('CONFLICT', 'Main Node 配置已变更，请重新登记。');
+    if (response.status === 503 || response.status === 504)
+      return mcpError('WORKSPACE_OFFLINE', '暂时无法连接 Main Node Client，请用原批次 ID 重试。');
+    if (response.status === 400 || response.status === 404)
+      return mcpError('CLIENT_UPGRADE_REQUIRED', '请更新 Main Node Client 以核验托管等待来源。');
+    const verified = z.strictObject({ state: z.literal('verified') }).safeParse(response.body);
+    if (response.status !== 200 || !verified.success) return unverifiedWait();
+    return {
+      workspaceId: main.workspaceId, sessionId: origin.threadId, turnId: origin.turnId,
+      projectPath: main.projectPath, revision: main.revision,
+    };
+  };
+}
 
 const unverified = () =>
   mcpError(
@@ -53,7 +99,7 @@ export function createMainNodePermissionResolver(
   target: MainNodeStore['target'],
 ) {
   return async (
-    origin: McpCreationOrigin,
+    origin: McpCallOrigin,
     destination: { workspaceId: string; requestId: z.infer<typeof requestId> },
     authorize: Parameters<WorkspaceGateway['requestJson']>[1],
     signal: AbortSignal,
@@ -88,18 +134,7 @@ export function createMainNodePermissionResolver(
       if (response.status === 200 && mcpOriginAttestation.safeParse(response.body).success) return;
     }
     const key = origin.binding?.[0] === main.workspaceId ? origin.binding[1] : undefined;
-    const response = await gateway.requestJson(
-      main.workspaceId,
-      authorize,
-      'POST',
-      mainNodeOriginRoute,
-      {
-        ...call,
-        projectPath: main.projectPath,
-        key,
-      } satisfies MainNodeOriginRequest,
-      signal,
-    );
+    const response = await lookupOrigin(gateway, main, { ...origin, threadId: origin.threadId }, destination, authorize, signal);
     const error = scopeError();
     if (error) return error;
     if (response.status === 404) {

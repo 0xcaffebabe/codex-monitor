@@ -20,7 +20,10 @@ const cardMessage = z.array(z.object({
 })).nonempty();
 const originalCard = z.object({
   schema: z.literal('2.0'),
-  header: z.object({ title: z.object({ tag: z.literal('plain_text'), content: z.string() }) }).optional().catch(undefined),
+  header: z.object({
+    title: z.object({ tag: z.literal('plain_text'), content: z.string() }),
+    template: z.enum(['green', 'purple']).optional().catch(undefined),
+  }).optional().catch(undefined),
   body: z.object({ elements: z.tuple([
     z.object({ tag: z.literal('markdown'), content: z.string() }),
   ]).rest(z.unknown()) }),
@@ -247,6 +250,7 @@ export class LarkApp {
           if (!original) throw new LarkDeliveryError('飞书/Lark 返回了无效的原通知卡片');
           card = larkCardFromMarkdown({
             markdown: original.body.elements[0].content, title: original.header?.title.content,
+            successTemplate: original.header?.template,
           }, 'interactive', reply);
           if (updateToken) {
             await this.request(origin, 'interactive/v1/card/update', { token: updateToken, card },

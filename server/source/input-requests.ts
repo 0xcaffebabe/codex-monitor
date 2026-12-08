@@ -10,6 +10,7 @@ export type SessionInputRequest = {
   key: string;
   session: Session;
   requestId: string;
+  turnId?: string;
   createdAt: number;
   questions: InputQuestion[];
 };
@@ -70,10 +71,12 @@ export class InputRequestReader {
     const itemType = this.databases.historyColumns.has('item_type')
       ? 'item_type'
       : "json_extract(item_json,'$.type')";
-    const add = (session: InternalSession, id: string, at: number, questions: InputQuestion[]) => {
+    const add = (
+      session: InternalSession, id: string, at: number, questions: InputQuestion[], turnId?: string,
+    ) => {
       if (!questions.length || !Number.isFinite(at) || at < since) return;
       const key = `input:${session.id}:${id}`;
-      requests.set(key, { key, session, requestId: id, createdAt: at, questions });
+      requests.set(key, { key, session, requestId: id, createdAt: at, questions, turnId });
     };
     for (const session of sessions) {
       if (
@@ -87,7 +90,7 @@ export class InputRequestReader {
         // Bound reads to each recent session and filter type before projecting JSON content.
         const rows = history
           .prepare(
-            `SELECT item_id,rollout_ordinal,created_at_ms,
+            `SELECT item_id,turn_id,rollout_ordinal,created_at_ms,
           CASE WHEN lower(replace(${itemType},'_',''))='agentmessage'
             THEN json_object('type','agentMessage','questions',json_extract(item_json,'$.questions'))
             ELSE json_object('type','dynamicToolCall','tool',json_extract(item_json,'$.tool'),
@@ -128,6 +131,7 @@ export class InputRequestReader {
               String(row.item_id),
               Number(row.created_at_ms),
               inputQuestions(JSON.parse(String(row.request_json))),
+              typeof row.turn_id === 'string' ? row.turn_id : undefined,
             );
           } catch {
             /* A malformed question cannot block other sessions. */
@@ -136,7 +140,7 @@ export class InputRequestReader {
         try {
           const live = history
             .prepare(
-              `SELECT item_id,rollout_ordinal,created_at_ms,
+            `SELECT item_id,rollout_ordinal,created_at_ms,json_extract(item_json,'$.turnId') AS turn_id,
             json_object('type',json_extract(item_json,'$.type'),'questions',json_extract(item_json,'$.questions')) AS request_json
             FROM thread_realtime_items WHERE thread_id=? AND created_at_ms>=?
             AND lower(replace(json_extract(item_json,'$.type'),'_',''))='agentmessage'`,
@@ -145,11 +149,13 @@ export class InputRequestReader {
           for (const row of live) {
             if (Number(row.rollout_ordinal) <= lastUser) continue;
             try {
-              add(
+            const previous = requests.get(`input:${session.id}:${row.item_id}`);
+            add(
                 session,
                 String(row.item_id),
                 Number(row.created_at_ms),
                 inputQuestions(JSON.parse(String(row.request_json))),
+              typeof row.turn_id === 'string' ? row.turn_id : previous?.turnId,
               );
             } catch {
               /* Realtime projections are replaced by the persisted item with the same ID. */
@@ -165,11 +171,20 @@ export class InputRequestReader {
       const pending = new Map<string, SessionInputRequest>();
       const asynchronous = new Set<string>();
       let ordinal = 0;
+      let turnId: string | undefined;
       for await (const line of jsonLines(file, 8_000_000)) {
         ordinal++;
         try {
           const record = JSON.parse(line),
             payload = record.payload ?? {};
+          if (record.type === 'event_msg') {
+            if (['task_started', 'turn_started'].includes(payload.type))
+              turnId = typeof payload.turn_id === 'string' ? payload.turn_id : undefined;
+            else if (['turn_aborted', 'task_complete', 'task_completed', 'turn_complete'].includes(payload.type))
+              turnId = undefined;
+          } else if (record.type === 'turn_context' && typeof payload.turn_id === 'string') {
+            turnId = payload.turn_id;
+          }
           if (
             (record.type === 'response_item' &&
               payload.type === 'message' &&
@@ -208,6 +223,7 @@ export class InputRequestReader {
             key: `input:${session.id}:${id}`,
             session,
             requestId: id,
+            turnId: typeof payload.turn_id === 'string' ? payload.turn_id : turnId,
             createdAt,
             questions,
           });

@@ -67,6 +67,7 @@ server/
   config.ts                # 运行配置默认值和范围校验
   server-app.ts            # Server Web、认证和工作空间网关
   mcp/                     # Server MCP 入口、全局 token 和工作空间 API 组合
+  turn-waits/              # Server 持久化轮次、限时订阅与托管续跑，Client 回执与精确轮次读取
   workspaces/              # 持久注册、签名握手、请求路由、背压与连接管理
   transport/protocol.ts    # 固定 AES-256-GCM、本次握手绑定、上传/响应分片与协议校验
   client/                  # 连接配置、主动 ws 与 SSH SOCKS 隧道、本地临时授权与 loopback HTTP

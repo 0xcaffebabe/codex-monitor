@@ -94,8 +94,21 @@ export class CodexSource {
   usageSessions() {
     return this.index.usageSessions();
   }
-  async completions(since: number) {
-    return this.completionReader.read(await this.index.notificationSessions(), since);
+  async completions(since: number, includeInterrupted = false) {
+    return this.completionReader.read(await this.index.notificationSessions(), since, includeInterrupted);
+  }
+  async turnResult(id: string, turnId: string, includeReply: boolean) {
+    const session = await this.get(id);
+    if (!session) return;
+    const event = await this.completionReader.exact(session, turnId);
+    if (!event) return;
+    const { summary, ...result } = 'summary' in event ? event : { ...event, summary: undefined };
+    return {
+      ...result,
+      ...(includeReply && event.status === 'completed' && {
+        reply: this.completionReader.reply({ session, turnId, summary }),
+      }),
+    };
   }
   completionReply(event: SessionCompletion) {
     return this.completionReader.reply(event);
@@ -108,8 +121,12 @@ export class CodexSource {
     if (!event) return null;
     return { cwd: session.cwd, paths: completionFilePaths(this.completionReader.reply(event)) };
   }
-  async inputRequests(since: number) {
-    return this.inputRequestReader.read(await this.index.notificationSessions(), since);
+  async inputRequests(since: number, activeOnly = false) {
+    const sessions = await this.index.notificationSessions();
+    return this.inputRequestReader.read(
+      activeOnly ? sessions.filter(({ status }) => status === 'running' || status === 'waiting') : sessions,
+      since,
+    );
   }
   activity(id: string): { turnId: string; compacting: boolean; running: boolean } | undefined {
     if (!validId(id) || (this.scope && !this.scope.allows(id)) || !this.databases.history) return;

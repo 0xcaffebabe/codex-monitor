@@ -128,6 +128,25 @@ test('architecture keeps the public MCP adapter on the central Server', () => {
   ]);
 });
 
+test('architecture prevents workspace Clients from owning the central turn wait ledger', () => {
+  const violations = inspect({
+    'server/client/connection.ts': "import type { TurnWaits } from '../turn-waits/service.js';",
+    'server/turn-waits/service.ts': 'export type TurnWaits = unknown;',
+  });
+  assert.deepEqual(violations, [
+    'server/client/connection.ts:1: wait subscriptions and their SQLite ledger belong to the central Server',
+  ]);
+});
+
+test('architecture keeps durable managed wait scheduling on the central Server', () => {
+  assert.deepEqual(inspect({
+    'server/client/connection.ts': "import '../turn-waits/managed.js';",
+    'server/turn-waits/managed.ts': 'export const managed = true;',
+  }), [
+    'server/client/connection.ts:1: only the central Server owns managed turn waits and continuations',
+  ]);
+});
+
 test('architecture detects runtime cycles through dynamic imports and require', () => {
   const errors = inspect({
     'server/first.ts': 'export const load = () => import("./second.js");',

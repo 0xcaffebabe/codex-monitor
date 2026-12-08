@@ -8,11 +8,13 @@ import path from 'node:path';
 import os from 'node:os';
 import test, { type TestContext } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
+import { WebSocket } from 'ws';
 import { passwordHash } from '../server/auth.js';
 import { MonitorClient } from '../server/client/connection.js';
 import { ControlError } from '../server/control-error.js';
 import { requestGuard } from '../server/http/security.js';
 import { createMonitorServer } from '../server/server-app.js';
+import { connectionProof, PROTOCOL_VERSION, readFrame, sendFrame, startClientChannel } from '../server/transport/protocol.js';
 import { ApprovalFixtureDesktop } from './approval-fixture.js';
 import { seedComputerUse, screenshot } from './computer-use-fixture.js';
 import { projectId } from './control-fixture.js';
@@ -76,9 +78,11 @@ async function setup(t: TestContext, services?: Parameters<typeof createMonitorS
     params: object = {},
     version = modern,
     headers?: HeadersInit,
+    signal?: AbortSignal,
   ) =>
     fetch(base + '/mcp', {
       method: 'POST',
+      signal,
       headers: {
         Authorization: 'Bearer ' + token,
         Accept: accept,
@@ -162,7 +166,12 @@ async function setup(t: TestContext, services?: Parameters<typeof createMonitorS
     await until(() => client.connected);
     return { local, control, client, project, workspaceId: registered.workspace.id };
   }
-  return { base, service, settings, issue, rpc, result, call, connect, login, viewer };
+  async function closeClient(client: MonitorClient) {
+    const index = clients.indexOf(client);
+    if (index >= 0) clients.splice(index, 1);
+    await client.close();
+  }
+  return { base, service, settings, issue, rpc, result, call, connect, closeClient, login, viewer };
 }
 
 async function until(check: () => boolean | Promise<boolean>) {
@@ -230,6 +239,8 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
     'list_sessions',
     'list_workspaces',
     'read_session_messages',
+    'read_turn',
+    'wait_for_turns',
   ].map((name) => 'codex_monitor_' + name);
   let names: string[] | undefined;
   for (const version of [modern, legacy]) {
@@ -552,6 +563,201 @@ test('MCP reuses existing Client writes, deduplication and receipts across token
     }),
     outcome,
   );
+});
+
+function holdFixtureTurns(target: { local: ReturnType<typeof fixture>; control: ApprovalFixtureDesktop }) {
+  const { hist } = target.local;
+  const latest = (id: string) => String(hist.prepare(
+    'SELECT turn_id FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
+  ).get(id)!.turn_id);
+  const status = (sessionId: string, turnId: string, state: string) =>
+    hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=? AND turn_id=?')
+      .run(state, state === 'inProgress' ? null : Math.floor(Date.now() / 1000), sessionId, turnId);
+  const send = target.control.send.bind(target.control);
+  target.control.send = async (...args) => {
+    const receipt = await send(...args);
+    const turnId = latest(receipt.threadId);
+    status(receipt.threadId, turnId, 'inProgress');
+    return { ...receipt, turnCandidateId: turnId };
+  };
+  const create = target.control.create.bind(target.control);
+  target.control.create = async (...args) => {
+    const receipt = await create(...args);
+    return { ...receipt, turnId: latest(receipt.threadId) };
+  };
+  return { status, latest };
+}
+
+test('MCP batch waits share encrypted terminal reports and bind active input and the next queued turn separately', async (t) => {
+  const app = await setup(t);
+  const a = await app.connect('batch A');
+  const b = await app.connect('batch B');
+  const left = holdFixtureTurns(a);
+  const right = holdFixtureTurns(b);
+  await until(() => !!a.client.notifications.completions.state() && !!b.client.notifications.completions.state());
+  const { token } = await app.issue();
+  const create = { workspaceId: a.workspaceId, requestId: randomUUID(), projectId, prompt: 'first round' };
+  const { sessionId, turnId: firstId } = await app.call(token, 'create_session', create);
+  assert.ok(firstId);
+  const repeat = { workspaceId: a.workspaceId, requestId: randomUUID(), sessionId, prompt: 'active add' };
+  assert.equal((await app.call(token, 'append_message', repeat)).state, 'succeeded');
+  assert.equal(left.latest(sessionId), firstId);
+  const next = { ...repeat, requestId: randomUUID(), nextTurn: true, prompt: 'second round' };
+  assert.equal((await app.call(token, 'append_message', next)).state, 'queued');
+  const interrupt = { workspaceId: b.workspaceId, requestId: randomUUID(), sessionId: ids.modern, prompt: 'right round' };
+  assert.equal((await app.call(token, 'append_message', interrupt)).state, 'succeeded');
+  const rightId = right.latest(ids.modern);
+  const handles = (...inputs: { workspaceId: string; requestId: string }[]) =>
+    inputs.map(({ workspaceId, requestId }) => ({ workspaceId, requestId }));
+  const tracked = new Set<string>();
+  const requestJson = app.service.gateway.requestJson.bind(app.service.gateway);
+  app.service.gateway.requestJson = async (...args) => {
+    const result = await requestJson(...args);
+    tracked.add(args[0] + args[3]);
+    return result;
+  };
+  const any = app.call(token, 'wait_for_turns', { requests: handles(repeat, interrupt), mode: 'any', timeoutMs: 6000 });
+  const all = app.call(token, 'wait_for_turns', { requests: handles(next, interrupt), timeoutMs: 6000 }, legacy);
+  await until(() => tracked.has(a.workspaceId + `/api/sessions/${sessionId}/turns/${firstId}?reply=false`) &&
+    tracked.has(b.workspaceId + `/api/sessions/${ids.modern}/turns/${rightId}?reply=false`) &&
+    tracked.has(a.workspaceId + '/api/control/requests/' + next.requestId));
+  left.status(sessionId, firstId, 'completed');
+  await a.client.notifications.poll();
+  const one = await any;
+  assert.equal(one.reason, 'condition_met');
+  assert.deepEqual(one.results.map((result: { status: string }) => result.status), ['completed', 'running']);
+  assert.equal(one.results[0].turnId, firstId);
+  await until(() => left.latest(sessionId) !== firstId);
+  const secondId = left.latest(sessionId);
+  await a.client.notifications.poll();
+  const pending = await app.call(token, 'wait_for_turns', { requests: handles(next), timeoutMs: 150 });
+  assert.equal(pending.reason, 'timed_out');
+  assert.equal(pending.results[0].turnId, secondId);
+  left.status(sessionId, secondId, 'completed');
+  right.status(ids.modern, rightId, 'interrupted');
+  await Promise.all([a.client.notifications.poll(), b.client.notifications.poll()]);
+  const batch = await all;
+  assert.deepEqual(batch.results.map((result: { status: string }) => result.status), ['completed', 'interrupted']);
+  assert.equal(batch.results[0].turnId, secondId);
+  // The first turn was reported before registration, including for this second request in the turn.
+  const after = await app.call(token, 'wait_for_turns', { requests: handles(create) });
+  assert.equal(after.results[0].turnId, firstId);
+  assert.equal(after.results[0].status, 'completed');
+  assert.match((await app.call(token, 'read_turn', { workspaceId: a.workspaceId, sessionId, turnId: firstId })).reply, /active add/);
+  assert.match((await app.call(token, 'read_turn', { workspaceId: a.workspaceId, sessionId, turnId: secondId })).reply, /second round/);
+  assert.equal(app.service.auth.db.prepare(
+    'SELECT count(*) AS n FROM turn_wait_outcomes WHERE workspace_id=? AND session_id=?',
+  ).get(a.workspaceId, sessionId)!.n, 2);
+});
+
+test('MCP returns actionable approvals, structured input, failed delivery and cancellations without conflating turn failure or disconnect', async (t) => {
+  const app = await setup(t);
+  const a = await app.connect('actionable');
+  const turns = holdFixtureTurns(a);
+  await until(() => !!a.client.notifications.completions.state());
+  const { token } = await app.issue();
+  const workspaceId = a.workspaceId;
+  const sessionId = ids.modern;
+  const send = (requestId: string, nextTurn = false) =>
+    app.call(token, 'append_message', { workspaceId, sessionId, requestId, prompt: 'actionable', nextTurn });
+  const waitFor = (requestId: string, timeoutMs = 3000) =>
+    app.call(token, 'wait_for_turns', { requests: [{ workspaceId, requestId }], timeoutMs });
+  const requestId = randomUUID();
+  await send(requestId);
+  const turnId = turns.latest(sessionId);
+  const approval = new AbortController();
+  t.after(() => approval.abort());
+  const reply = a.control.approvals.request('item/commandExecution/requestApproval', {
+    threadId: sessionId, turnId, itemId: 'cmd', cwd: a.project, command: 'true',
+  }, approval.signal);
+  void reply.catch(() => {});
+  await a.client.notifications.poll();
+  assert.equal((await waitFor(requestId)).results[0].blocker.kind, 'approval');
+  approval.abort();
+  a.local.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)').run(
+    sessionId, turnId, randomUUID(), 1000, Date.now(),
+    JSON.stringify({ type: 'agentMessage', questions: [{ question: 'Which option?', options: [] }] }),
+    null, null,
+  );
+  await a.client.notifications.poll();
+  assert.equal((await waitFor(requestId)).results[0].blocker.kind, 'input');
+  const queued = randomUUID();
+  assert.equal((await send(queued, true)).state, 'queued');
+  assert.equal((await waitFor(queued, 50)).results[0].status, 'pending_delivery');
+  await app.call(token, 'manage_request', { workspaceId, requestId: queued, action: 'cancel' });
+  await a.client.notifications.poll();
+  assert.equal((await waitFor(queued)).results[0].status, 'cancelled');
+  turns.status(sessionId, turnId, 'failed');
+  await a.client.notifications.poll();
+  assert.equal((await waitFor(requestId)).results[0].status, 'failed');
+  const failed = randomUUID();
+  a.control.send = async () => { throw new ControlError('fixture rejected the send'); };
+  assert.equal((await send(failed)).state, 'failed');
+  assert.equal((await waitFor(failed)).results[0].status, 'delivery_failed');
+  const offline = randomUUID();
+  a.control.compacting = true;
+  assert.equal((await send(offline, true)).state, 'queued');
+  const waiting = waitFor(offline);
+  await app.closeClient(a.client);
+  assert.equal((await waiting).results[0].status, 'offline');
+  assert.equal((await waitFor(requestId)).results[0].status, 'failed', 'persisted outcomes work offline');
+});
+
+test('a legacy Client without turn proof stays recoverable and aborting HTTP cancels its tunneled recovery', async (t) => {
+  const app = await setup(t);
+  const { token } = await app.issue();
+  const { key, workspace: { id: workspaceId } } = app.service.gateway.store.create('legacy wait');
+  const proof = connectionProof(key, workspaceId);
+  const socket = new WebSocket(app.base.replace('http:', 'ws:') + '/api/clients/connect?workspace=' + workspaceId, {
+    headers: { Authorization: proof },
+  });
+  t.after(() => socket.terminate());
+  let channel = false;
+  let held: string | undefined;
+  let cancelled = false;
+  const requestId = randomUUID();
+  const dropped = randomUUID();
+  const requests: string[] = [];
+  socket.on('message', (raw) => {
+    if (!channel) {
+      startClientChannel(socket, key, raw.toString(), proof);
+      channel = true;
+      void sendFrame(socket, { type: 'hello', version: PROTOCOL_VERSION, hostname: 'legacy', platform: 'fixture' });
+      return;
+    }
+    const frame = readFrame(socket, raw);
+    if (frame.type === 'cancel' && held === frame.id) cancelled = true;
+    if (frame.type !== 'request') return;
+    requests.push(frame.path);
+    if (frame.path.endsWith(dropped)) {
+      held = frame.id;
+      return;
+    }
+    const receipt = { state: 'succeeded', mode: 'create', threadId: ids.modern, requestId };
+    const id = frame.id;
+    void (async () => {
+      await sendFrame(socket, { type: 'response', id, status: 200, headers: { 'content-type': 'application/json' } });
+      await sendFrame(socket, { type: 'data', id, data: Buffer.from(JSON.stringify(receipt)).toString('base64') });
+      await sendFrame(socket, { type: 'end', id });
+    })();
+  });
+  await until(() => app.service.gateway.turnWaitConnection(workspaceId) === 'legacy');
+  assert.equal((await app.call(token, 'create_session', { workspaceId, requestId, projectId, prompt: 'legacy' })).sessionId, ids.modern);
+  const outcome = await app.call(token, 'wait_for_turns', { requests: [{ workspaceId, requestId }] });
+  assert.equal(outcome.reason, 'condition_met');
+  assert.deepEqual(outcome.results, [{
+    workspaceId, requestId, sessionId: ids.modern, status: 'delivery_unconfirmed', deliveryState: 'succeeded',
+  }]);
+  assert.deepEqual(requests, ['/api/sessions', '/api/control/requests/' + requestId]);
+  const abort = new AbortController();
+  const request = app.rpc(token, 'tools/call', {
+    name: 'codex_monitor_wait_for_turns',
+    arguments: { requests: [{ workspaceId, requestId: dropped }] },
+  }, modern, undefined, abort.signal).then(() => 'response', (error: Error) => error.name);
+  await until(() => !!held);
+  abort.abort();
+  assert.equal(await request, 'AbortError');
+  await until(() => cancelled);
 });
 
 test('MCP control, project, terminal and usage tools use the same workspace APIs as the web', async (t) => {

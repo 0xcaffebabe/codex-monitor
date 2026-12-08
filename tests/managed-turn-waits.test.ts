@@ -1,0 +1,287 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
+import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { ManagedTurnWaits } from '../server/turn-waits/managed.js';
+import {
+  mainNodeResumeRoute,
+  type MainNodeResumeInput,
+} from '../server/turn-waits/managed-protocol.js';
+import { createResumeDelivery } from '../server/turn-waits/resume-delivery.js';
+import { TurnWaits } from '../server/turn-waits/service.js';
+
+async function until<T>(read: () => T | undefined) {
+  const deadline = Date.now() + 7000;
+  do {
+    const value = read();
+    if (value !== undefined) return value;
+    await delay(20);
+  } while (Date.now() < deadline);
+  assert.fail('managed wait fixture timed out');
+}
+
+function fixture(t: TestContext) {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY);
+    INSERT INTO monitor_workspaces VALUES ('main'), ('left'), ('right');`);
+  const main = {
+    workspaceId: 'main',
+    projectId: randomUUID(),
+    projectName: 'main',
+    projectPath: '/test',
+    revision: randomUUID(),
+  };
+  const origin = {
+    ...main,
+    sessionId: randomUUID(),
+    turnId: randomUUID(),
+    credentialId: randomUUID(),
+  };
+  const identity = {
+    user: { id: randomUUID(), role: 'admin' as const, username: '#MCP' },
+    sessionId: origin.credentialId,
+    expiresAt: Number.MAX_SAFE_INTEGER,
+  };
+  const children = ['left', 'right'].map((workspaceId) => ({
+    workspaceId,
+    requestId: randomUUID(),
+    sessionId: randomUUID(),
+    turnId: randomUUID(),
+  }));
+  const requests = children.map(({ workspaceId, requestId }) => ({ workspaceId, requestId }));
+  const input = { batchId: randomUUID(), requests, condition: 'all' as const };
+  const receipts = new Map<string, { requestId: string; threadId: string; state: string }>();
+  const submissions: MainNodeResumeInput[] = [];
+  const applied = new Map<string, MainNodeResumeInput>();
+  const network = {
+    online: true,
+    response: 'sent' as 'sent' | 'queued' | 'lost_before' | 'lost_after' | 'unknown' | 'failed',
+  };
+  let revoked = false;
+  const connection = (id: string) => (id === 'main' && !network.online ? 'offline' : 'online');
+  let waits = new TurnWaits(db, connection);
+  let managed: ManagedTurnWaits;
+  const start = () => {
+    managed = new ManagedTurnWaits(
+      db,
+      waits,
+      {
+        target: () => main,
+        identity: (id) => (!revoked && id === identity.sessionId ? identity : null),
+        reserve: () => true,
+        deliver: createResumeDelivery({
+          turnWaitConnection: connection,
+          async requestJson(_workspaceId, authorize, method, route, json) {
+            const status = (code: number, body: unknown = null) => ({
+              status: code,
+              body,
+              headers: {},
+            });
+            if (!authorize()) return status(401);
+            if (method === 'GET') {
+              const receipt = receipts.get(route.split('/').at(-1)!);
+              return receipt ? status(200, receipt) : status(404);
+            }
+            assert.equal(route, mainNodeResumeRoute);
+            const request = json as MainNodeResumeInput;
+            submissions.push(request);
+            assert.equal(request.nextTurn, true);
+            assert.equal(request.sessionId, origin.sessionId);
+            assert.equal(
+              managed.authorizeResume(
+                'main',
+                request.sessionId,
+                request.requestId,
+                identity.user.id,
+              ),
+              true,
+            );
+            assert.equal(
+              managed.authorizeResume(
+                'right',
+                request.sessionId,
+                request.requestId,
+                identity.user.id,
+              ),
+              false,
+            );
+            assert.equal(
+              managed.authorizeResume('main', randomUUID(), request.requestId, identity.user.id),
+              false,
+            );
+            if (network.response === 'lost_before') return status(503);
+            const state =
+              network.response === 'sent'
+                ? 'succeeded'
+                : network.response === 'lost_after'
+                  ? 'queued'
+                  : network.response;
+            applied.set(request.requestId, request);
+            const receipt = { requestId: request.requestId, threadId: request.sessionId, state };
+            receipts.set(request.requestId, receipt);
+            return network.response === 'lost_after' ? status(503) : status(200, receipt);
+          },
+        }),
+      },
+      500,
+    );
+  };
+  start();
+  const stop = async () => {
+    await managed.close();
+    waits.close();
+  };
+  t.after(async () => {
+    await stop();
+    db.close();
+  });
+  for (const child of children) {
+    waits.begin(child);
+    waits.recordDelivery(child.workspaceId, { ...child, state: 'succeeded' });
+  }
+  const event = (i: number, status: 'completed' | 'failed' | 'interrupted' = 'completed') => {
+    const child = children[i]!;
+    waits.recordOutcome(child.workspaceId, { ...child, status, finishedAt: Date.now() });
+    waits.publish(child.workspaceId);
+  };
+  const block = (id?: string, kind: 'approval' | 'input' = 'approval') => {
+    const child = children[0]!;
+    waits.publish(child.workspaceId, id ? [{ ...child, kind, id }] : []);
+  };
+  const register = (update: Partial<typeof input> = {}) =>
+    managed.register({ ...input, ...update }, origin);
+  const snapshot = () => managed.status(input.batchId)!;
+  return {
+    input,
+    origin,
+    children,
+    network,
+    submissions,
+    applied,
+    receipts,
+    register,
+    snapshot,
+    event,
+    block,
+    main,
+    status: (id: string) => managed.status(id),
+    revoke: () => {
+      revoked = true;
+    },
+    restart: async () => {
+      await stop();
+      waits = new TurnWaits(db, connection);
+      start();
+    },
+  };
+}
+
+test('managed batches latch an all-terminal result once and retry registration with the same targets in any order', async (t) => {
+  const f = fixture(t);
+  f.event(1, 'failed');
+  assert.equal('state' in f.register() && f.snapshot().state, 'waiting');
+  assert.equal(f.submissions.length, 0);
+  f.event(0);
+  const resumed = await until(() => f.snapshot().resumes.find(({ state }) => state === 'sent'));
+  assert.equal(resumed.reason, 'all_terminal');
+  assert.deepEqual(
+    f.snapshot().results.map(({ status }) => status),
+    ['completed', 'failed'],
+  );
+  const payload = JSON.parse(f.submissions[0]!.prompt.split('\n')[0]!);
+  assert.deepEqual(payload.requests, f.input.requests);
+  assert.equal(payload.requestId, resumed.requestId);
+  f.event(0);
+  assert.deepEqual(f.register({ requests: [...f.input.requests].reverse() }), f.snapshot());
+  const conflicting = f.register({ requests: f.input.requests.slice(1) });
+  assert.equal('code' in conflicting && conflicting.code, 'REQUEST_ID_CONFLICT');
+  assert.equal(f.submissions.length, 1);
+});
+
+test('repeated approvals produce one wake per blocker, followed by one terminal summary', async (t) => {
+  const f = fixture(t);
+  f.register();
+  f.block('same-approval');
+  await until(() => f.snapshot().resumes.find(({ state }) => state === 'sent'));
+  f.block();
+  await f.restart();
+  f.block('same-approval');
+  f.block('same-approval');
+  assert.equal(f.snapshot().resumes.length, 1);
+  f.block('new-question', 'input');
+  await until(() => (f.snapshot().resumes[1]?.state === 'sent' ? true : undefined));
+  f.block('new-question', 'input');
+  f.event(0, 'interrupted');
+  f.block('late-stale-blocker');
+  assert.equal(f.snapshot().resumes.length, 2);
+  f.event(1);
+  await until(() =>
+    f.snapshot().resumes.find(({ state, reason }) => state === 'sent' && reason === 'all_terminal'),
+  );
+  assert.deepEqual(
+    f.snapshot().resumes.map(({ reason }) => reason),
+    ['blocked', 'blocked', 'all_terminal'],
+  );
+  assert.equal(f.applied.size, 3);
+});
+
+test('already complete registration and offline parent survive a lost response and restart with the same resume ID', async (t) => {
+  const f = fixture(t);
+  f.event(0);
+  f.event(1);
+  f.network.online = false;
+  assert.ok('state' in f.register() && f.snapshot().state === 'ready');
+  const resumed = f.snapshot().resumes[0]!;
+  await f.restart();
+  assert.equal(f.snapshot().resumes[0]?.requestId, resumed.requestId);
+  f.network.online = true;
+  f.network.response = 'lost_before';
+  await until(() => f.submissions[0]);
+  assert.equal(f.applied.size, 0);
+  f.network.response = 'lost_after';
+  await f.restart();
+  await until(() => f.applied.get(resumed.requestId));
+  const accepted = f.applied.get(resumed.requestId)!;
+  assert.deepEqual(f.submissions, [accepted, accepted]);
+  f.network.online = false;
+  await f.restart();
+  f.network.online = true;
+  const receipt = f.receipts.get(resumed.requestId)!;
+  receipt.state = 'succeeded';
+  assert.equal(
+    (await until(() => f.snapshot().resumes.find(({ state }) => state === 'sent'))).requestId,
+    resumed.requestId,
+  );
+  assert.equal(f.submissions.length, 2);
+});
+
+test('uncertain delivery is retained and a changed Main Node selection or revoked credential stops queued work', async (t) => {
+  const f = fixture(t);
+  f.event(0);
+  f.event(1);
+  f.network.response = 'unknown';
+  f.register();
+  await until(() => f.snapshot().resumes.find(({ state }) => state === 'unknown'));
+  await f.restart();
+  assert.equal(f.snapshot().resumes[0]?.error, 'delivery_unknown');
+  assert.equal(f.applied.size, 1);
+
+  f.network.online = false;
+  const moved = randomUUID();
+  assert.ok('state' in f.register({ batchId: moved }));
+  f.main.revision = randomUUID();
+  f.network.online = true;
+  await until(() => (f.status(moved)?.error === 'main_node_changed' ? true : undefined));
+  assert.equal(f.status(moved)?.state, 'cancelled');
+  assert.equal(f.applied.size, 1);
+  f.main.revision = f.origin.revision;
+  f.network.online = false;
+  const revoked = randomUUID();
+  assert.ok('state' in f.register({ batchId: revoked }));
+  f.revoke();
+  await f.restart();
+  await until(() => (f.status(revoked)?.error === 'credential_revoked' ? true : undefined));
+  assert.equal(f.status(revoked)?.state, 'cancelled');
+  assert.equal(f.applied.size, 1);
+});

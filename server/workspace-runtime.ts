@@ -28,6 +28,7 @@ import { NotificationAttachments } from './notifications/attachments.js';
 import { readHelpSnapshot } from './notifications/help-snapshot.js';
 import { readNowSnapshot } from './notifications/now-snapshot.js';
 import type { LarkNowRead } from '../src/types.js';
+import { installTurnResultRoute } from './turn-waits/workspace.js';
 
 export type WorkspaceServices = {
   control?: DesktopControl;
@@ -99,6 +100,7 @@ export function installWorkspaceRuntime(
     desktop.approvals,
   );
   installWorkspaceExecutionRoutes(app, source);
+  installTurnResultRoute(app, source);
   installUsageRoutes(app, usage);
   const desktopWatchdog = config.desktopAutoStart
     ? new DesktopWatchdog({
@@ -125,6 +127,7 @@ export function installWorkspaceRuntime(
     usage,
     terminals,
     notificationAttachments,
+    pendingTurnApprovals: () => desktop.approvals?.list() ?? [],
     supportsProcessCleanup,
     larkHelpSnapshot: (details: boolean) => readHelpSnapshot(source, desktop.approvals, details),
     larkNowSnapshot: (request: LarkNowRead) => readNowSnapshot(source, request),
