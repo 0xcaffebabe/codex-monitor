@@ -59,7 +59,7 @@ function SessionMessageComposer(props: ComposerProps) {
   const formProps: PromptFormProps = {
     workspaceId,
     storageKey: `codex-monitor.${overview ? 'overview-draft' : 'draft'}.${user.id}.${threadId}`,
-    url: sessionUrl + '/messages',
+    url: props.messageUrl ?? (sessionUrl + '/messages'),
     enabled: !!state?.available && (!overview || (overview.online && !overview.hidden)),
     label: state?.compacting ? '加入队列' : state?.running ? '追加消息' : '发送消息',
     submitOnEnter: true,

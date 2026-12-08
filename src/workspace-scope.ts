@@ -3,6 +3,7 @@ let requests = new AbortController();
 const scopedRoute = /^\/api\/(?:overview|sessions|control|uploads|usage|stream)(?:[/?]|$)/;
 const navigationEvent = 'monitor:navigate';
 const overviewPath = '/overview';
+export const mainNodePath = '/main-node';
 const navigationListeners = new Set<() => void>();
 export const currentWorkspace = () => active;
 const notifyNavigation = () => {
@@ -44,6 +45,13 @@ export function subscribeNavigation(listener: () => void) {
   };
 }
 export const isOverviewRoute = () => location.pathname === overviewPath;
+
+export function navigateMainNode(url: string, replace = false) {
+  if (url === location.pathname + location.search) return;
+  if (replace) history.replaceState(null, '', url);
+  else history.pushState(null, '', url);
+  window.dispatchEvent(new Event(navigationEvent));
+}
 
 export function openOverview() {
   if (isOverviewRoute()) return;

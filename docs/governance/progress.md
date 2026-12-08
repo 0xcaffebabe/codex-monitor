@@ -232,6 +232,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 隔离浏览器回归验证实际剪贴板与预览相同，换发后复制新 token，刷新或撤销后隐藏提示词。
 - Apple Silicon macOS 上 `npm run check` 通过。328 项单元及接口测试和 57 项桌面与移动端 Chromium 测试通过，分别有 3 项和 1 项按现有条件跳过。Windows、Linux、iOS 真机和生产环境的 Agent 配置待验证。
 
+## G50 Main Node 任务台与系统设置
+
+- 新增独立 `/main-node`。管理员配置工作空间和项目，任务台按项目路径读取主会话，沿用原详情、草稿、投递和回执。中心在提交前确认配置版本和会话归属，见 ADR-027。
+- 隔离用例覆盖未设置、配置持久化、跨项目和跨工作空间隔离、创建和续接、权限、离线保留和配置切换期间的旧请求。
+- Apple Silicon macOS、Node 26 上以 `TMPDIR=/private/tmp npm run check` 验证通过。架构检查覆盖 282 个模块，单元及接口测试 329 项通过、3 项跳过，桌面与移动端 Chromium 测试 62 项通过、1 项跳过。Windows、Linux、iOS 真机和实际 rt-pc 节点未验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

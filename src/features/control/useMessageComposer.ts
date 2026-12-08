@@ -10,6 +10,7 @@ export type MessageComposerProps = {
   user: User;
   threadId: string;
   workspaceId?: string;
+  messageUrl?: string;
   control: ReturnType<typeof useSessionControl>;
   context?: SessionContext;
   contextControls?: ReactNode;

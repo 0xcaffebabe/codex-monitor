@@ -24,6 +24,7 @@ export function installSessionRoutes(
   previews = new ImagePreviews(),
   getReconnect?: (id: string) => SessionReconnect | undefined,
   hasProcessCleanup = false,
+  getProjectPath?: (id: string) => Promise<string | undefined>,
 ) {
   app.get('/api/overview', async (_req, res) => res.json(await source.overview()));
   app.get('/api/sessions', async (req, res) => {
@@ -71,6 +72,17 @@ export function installSessionRoutes(
     if (!detail) return fail(res, 404, '找不到此会话');
     const reconnect = getReconnect?.(id);
     res.json({ ...detail, ...(reconnect && { reconnect }), ...(hasProcessCleanup && { hasProcessCleanup }) });
+  });
+  if (getProjectPath) app.get('/api/sessions/projects/:id/status', async (req, res) => {
+    const id = String(req.params.id);
+    const query = z.strictObject({ path: z.string().min(1).max(1000) }).safeParse(req.query);
+    if (!validId(id) || !query.success) return fail(res, 400, '项目参数无效');
+    try {
+      // A reader can verify one known project without receiving the creation catalog.
+      res.json({ available: (await getProjectPath(id)) === query.data.path });
+    } catch {
+      fail(res, 503, '暂时无法检查项目状态。');
+    }
   });
   app.get('/api/sessions/:id/export', async (req, res) => {
     const id = String(req.params.id);
