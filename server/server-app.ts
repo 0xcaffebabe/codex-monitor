@@ -63,7 +63,7 @@ export function createMonitorServer(
         requestUpdate: (actor) => maintenance.requestUpdate(auth, actor),
       },
     }),
-  }, turnWaits);
+  }, turnWaits, () => mainNode.target());
   notifications.readAttachment = (workspaceId, ref, signal) =>
     gateway.readNotificationAttachment(workspaceId, ref, signal);
   notifications.onConfigure = (policy, reset) => gateway.configureNotifications(policy, reset);

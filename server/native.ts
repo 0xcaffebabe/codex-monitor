@@ -22,6 +22,7 @@ const readMethods = new Set([
   'thread/read',
   'thread/loaded/list',
   'config/read',
+  'configRequirements/read',
   'project/list',
   'project/read',
 ]);

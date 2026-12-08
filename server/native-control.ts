@@ -1,7 +1,7 @@
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
-import { DesktopBridge, type DesktopControl } from './desktop.js';
+import { DesktopBridge, type DesktopControl, type NativeCreationSettings } from './desktop.js';
 import type { Project, TurnDispatch } from '../src/control-types.js';
 import { ControlError } from './control-error.js';
 import { createKeyedExecutor } from './keyed-executor.js';
@@ -12,10 +12,17 @@ import {
   interruptOwnedThread,
   compactOwnedThread,
 } from './native.js';
-import type { SessionMessageSettings, SessionCreationSettings, SessionReconnect } from '../src/types.js';
+import type { SessionMessageSettings, SessionReconnect } from '../src/types.js';
 import { sessionPermissionModes, type SessionPermissionMode } from '../src/approval-types.js';
 import { NativeApprovals } from './native-approvals.js';
 import { generateSessionTitle } from './session-title.js';
+import { NativeMcpOrigin } from './native-mcp-origin.js';
+import { hasPortableNetworkRequirements, projectPathKey } from './main-node-permissions.js';
+import {
+  inheritedPermissionLocation,
+  inheritedThreadSettings,
+  verifyInheritedThread,
+} from './native-permissions.js';
 
 type Activity = { turnId: string; running: boolean; compacting: boolean };
 type Options = {
@@ -25,6 +32,8 @@ type Options = {
   onReconnect?: (threadId: string, reconnect: SessionReconnect | null) => void;
   projectPath?: string;
   permissionDb?: DatabaseSync;
+  workspaceId?: string;
+  sessionCwd?: (id: string) => Promise<string | undefined>;
 };
 type ExplicitPermissionMode = Exclude<SessionPermissionMode, 'inherit'>;
 type NativeControl = Pick<NativeRpc, 'request' | 'models' | 'get' | 'set' | 'clear' | 'close'> & {
@@ -37,11 +46,6 @@ function noOwner(error: unknown) {
     !error.uncertain &&
     (error.code === 'no_owner' || error.code === 'owner_unavailable')
   );
-}
-
-function projectPathKey(directory: string) {
-  const resolved = path.resolve(directory);
-  return process.platform === 'win32' ? path.toNamespacedPath(resolved).toLowerCase() : resolved;
 }
 
 function threadPermissionSettings(mode: ExplicitPermissionMode) {
@@ -61,6 +65,8 @@ function threadPermissionSettings(mode: ExplicitPermissionMode) {
 export class NativeDesktopControl implements DesktopControl {
   readonly contextRequired = false;
   readonly creationPermissions = true;
+  readonly inheritedCreationPermissions = true;
+  private origins: NativeMcpOrigin;
   readonly messagePermissions = true;
   readonly desktopChannel = true;
   readonly approvals = new NativeApprovals();
@@ -87,8 +93,12 @@ export class NativeDesktopControl implements DesktopControl {
     } = {},
   ) {
     this.options.permissionDb?.exec(`CREATE TABLE IF NOT EXISTS monitor_session_permissions (
-      thread_id TEXT PRIMARY KEY, mode TEXT NOT NULL
+      thread_id TEXT PRIMARY KEY, mode TEXT NOT NULL, effective_json TEXT
     )`);
+    if (options.permissionDb && !options.permissionDb.prepare(
+      "SELECT 1 FROM pragma_table_info('monitor_session_permissions') WHERE name='effective_json'",
+    ).get()) options.permissionDb.exec('ALTER TABLE monitor_session_permissions ADD COLUMN effective_json TEXT');
+    this.origins = new NativeMcpOrigin(options.workspaceId);
     this.native = dependencies.native ?? new NativeRpc(options.codexHome);
     this.desktop =
       dependencies.desktop ??
@@ -97,9 +107,9 @@ export class NativeDesktopControl implements DesktopControl {
 
   private savedPermission(threadId: string) {
     const row = this.options.permissionDb
-      ?.prepare('SELECT mode FROM monitor_session_permissions WHERE thread_id=?')
+      ?.prepare('SELECT mode, effective_json FROM monitor_session_permissions WHERE thread_id=?')
       .get(threadId);
-    if (!row) return undefined;
+    if (!row || row.effective_json != null) return undefined;
     const mode = sessionPermissionModes.find(
       (candidate) => candidate !== 'inherit' && candidate === row.mode,
     );
@@ -108,13 +118,53 @@ export class NativeDesktopControl implements DesktopControl {
     return mode;
   }
 
-  private resume(runtime: NativeControl, threadId: string) {
-    const mode = this.savedPermission(threadId);
-    return runtime.request('thread/resume', {
+  private async resume(runtime: NativeControl, threadId: string) {
+    const row = this.options.permissionDb
+      ?.prepare('SELECT effective_json FROM monitor_session_permissions WHERE thread_id=?')
+      .get(threadId);
+    const inherited = row?.effective_json == null
+      ? undefined
+      : inheritedPermissionLocation.parse(JSON.parse(String(row.effective_json)));
+    const mode = inherited ? undefined : this.savedPermission(threadId);
+    const cwd = inherited?.cwd ?? (this.options.workspaceId
+      ? await this.options.sessionCwd?.(threadId)
+      : undefined);
+    const prepared = await this.origins.prepare(this.native, cwd);
+    const settings = inherited
+      ? inheritedThreadSettings(inherited.permissions, inherited.cwd)
+      : mode ? threadPermissionSettings(mode) : undefined;
+    if (inherited) await this.verifyTargetNetwork(runtime);
+    const result = await runtime.request('thread/resume', {
       threadId,
       excludeTurns: true,
-      ...(mode ? threadPermissionSettings(mode) : {}),
+      ...(inherited && { cwd: inherited.cwd }),
+      ...settings,
+      ...(prepared && { config: { ...settings?.config, ...prepared.config } }),
     });
+    if (inherited) verifyInheritedThread(
+      result, inherited.cwd, inherited.permissions, settings && 'permissions' in settings ? settings.permissions : undefined,
+    );
+    this.origins.attach(runtime, threadId, result, prepared);
+  }
+
+  mainNodeMcpOrigin: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (request) => {
+    const runtime = this.runtimes.get(request.threadId);
+    const origin = runtime && this.origins.locate(runtime, request);
+    if (!origin) return;
+    const turn = this.turns.get(request.threadId);
+    return turn?.running && turn.turnId === request.turnId
+      ? { ...origin, readNetworkRequirements: () => runtime.request('configRequirements/read', {}) }
+      : { cwd: origin.cwd, bound: origin.bound };
+  };
+
+  private async verifyTargetNetwork(runtime: NativeControl) {
+    const response = await runtime.request('configRequirements/read', {}).catch(() => undefined);
+    if (!hasPortableNetworkRequirements(response))
+      throw new ControlError(
+        '无法确认目标的网络要求与发起轮次等价。请检查目标的强制网络配置和 Codex CLI 版本。',
+        false,
+        409,
+      );
   }
 
   private createRuntime() {
@@ -158,6 +208,7 @@ export class NativeDesktopControl implements DesktopControl {
             notification: (method, params) => {
               const id = identity.id;
               if (id && params?.threadId === id && this.runtimes.get(id) === runtime) {
+                this.origins.notification(runtime, id, method, params);
                 const eventTurnId: unknown = params.turnId;
                 if (method === 'error' && typeof eventTurnId === 'string') {
                   const turn = this.turns.get(id);
@@ -545,7 +596,7 @@ export class NativeDesktopControl implements DesktopControl {
     if (permissionMode) {
       try {
         this.options.permissionDb?.prepare(`INSERT INTO monitor_session_permissions (thread_id, mode)
-          VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET mode=excluded.mode`).run(threadId, permissionMode);
+          VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET mode=excluded.mode, effective_json=NULL`).run(threadId, permissionMode);
       } catch {
         throw new ControlError('Codex 已接收消息，但保存会话权限失败，请检查会话，勿重复发送。', true, 502);
       }
@@ -591,7 +642,7 @@ export class NativeDesktopControl implements DesktopControl {
     context: string,
     projectId: string,
     prompt: string,
-    settings: SessionCreationSettings = {},
+    settings: NativeCreationSettings = {},
   ) {
     if (settings.channel === 'desktop') {
       if (this.closed) throw new ControlError('客户端正在停止，会话未创建。', false, 503);
@@ -626,16 +677,28 @@ export class NativeDesktopControl implements DesktopControl {
     }
     const project = (await this.projects(context)).find((project) => project.id === projectId);
     if (!project) throw new ControlError('项目不可用，请刷新项目列表。', false, 400);
-    const created = this.createRuntime();
+    const inherited = settings.inheritedPermissions;
     const permissionMode = settings.permissionMode ?? 'inherit';
+    const permissions = inherited
+      ? inheritedThreadSettings(inherited, project.path)
+      : permissionMode !== 'inherit' ? threadPermissionSettings(permissionMode) : undefined;
+    const prepared = await this.origins.prepare(this.native, project.path);
+    const created = this.createRuntime();
     let thread: any;
     try {
-      ({ thread } = await created.runtime.request('thread/start', {
+      if (inherited) await this.verifyTargetNetwork(created.runtime);
+      const result = await created.runtime.request('thread/start', {
         cwd: project.path,
         projectId,
-        ...(permissionMode !== 'inherit' ? threadPermissionSettings(permissionMode) : {}),
+        ...permissions,
+        ...(prepared && { config: { ...permissions?.config, ...prepared.config } }),
         ...(settings.model ? { model: settings.model } : {}),
-      }));
+      });
+      thread = result?.thread;
+      if (inherited) verifyInheritedThread(
+        result, project.path, inherited, permissions && 'permissions' in permissions ? permissions.permissions : undefined,
+      );
+      if (typeof thread?.id === 'string') this.origins.attach(created.runtime, thread.id, result, prepared);
     } catch (error) {
       await created.discard();
       throw error;
@@ -643,6 +706,16 @@ export class NativeDesktopControl implements DesktopControl {
     if (!thread?.id) {
       await created.discard();
       throw new ControlError('新建会话回执无效，请检查会话列表，勿重复创建。', true, 502);
+    }
+    if (inherited) {
+      try {
+        this.options.permissionDb?.prepare(`INSERT INTO monitor_session_permissions
+          (thread_id, mode, effective_json) VALUES (?, 'inherit', ?)`)
+          .run(thread.id, JSON.stringify({ cwd: project.path, permissions: inherited }));
+      } catch {
+        await created.discard();
+        throw new ControlError('无法保存子会话的权限，首轮消息未发送。', false, 500);
+      }
     }
     created.register(thread.id);
     this.options.onCreated?.(thread.id);

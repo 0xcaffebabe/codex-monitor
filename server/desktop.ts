@@ -26,10 +26,21 @@ export function hasUnconfirmedWriter(state: DesktopThreadState, historyStatus: S
   return state.status === 'notLoaded' && !state.canAttemptResume && historyStatus === 'running';
 }
 
+export type NativeCreationSettings = SessionCreationSettings & {
+  inheritedPermissions?: import('../src/approval-types.js').InheritedPermissions;
+};
+
 export interface DesktopControl {
   contextRequired?: boolean;
   approvals?: ApprovalControl;
   creationPermissions?: boolean;
+  inheritedCreationPermissions?: boolean;
+  mainNodeMcpOrigin?(request: import('./main-node-permissions.js').MainNodeOriginRequest): {
+    cwd: string;
+    bound: boolean;
+    file?: string;
+    readNetworkRequirements?: () => Promise<unknown>;
+  } | undefined;
   messagePermissions?: boolean;
   desktopChannel?: boolean;
   projects(context: string): Promise<Project[]>;
@@ -50,7 +61,7 @@ export interface DesktopControl {
     context: string,
     projectId: string,
     prompt: string,
-    settings?: SessionCreationSettings,
+    settings?: NativeCreationSettings,
   ): Promise<TurnDispatch>;
   goal(
     threadId: string,

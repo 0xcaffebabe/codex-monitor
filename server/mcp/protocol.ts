@@ -187,6 +187,8 @@ const mcpWorkspaceResult = z.discriminatedUnion('operation', [
       'WORKSPACE_TIMEOUT',
       'BUSY',
       'TOKEN_REVOKED',
+      'MAIN_NODE_SOURCE_UNVERIFIED',
+      'MAIN_NODE_PERMISSIONS_UNSUPPORTED',
       'REQUEST_ID_CONFLICT',
       'INVALID_ARGUMENT',
       'FORBIDDEN',

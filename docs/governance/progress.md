@@ -352,6 +352,14 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - mac-mini（Apple Silicon macOS 27.2.1，Node 26.14.0）通过 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 299 个模块，339 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
 - `6327cd4` Server 与修复后的 Client 在隔离环境通过混合版本验证。10 MiB 的 PNG 内嵌，超过 10 MiB 且至多 20 MiB 的图片原样另发为文件，超过 20 MiB 的文件在上传前拦截。Windows、Linux、Safari、移动真机和生产投递待验证。
 
+## G60 Main Node 跨工作空间继承子会话权限
+
+- 从 `origin/main` 的 `c31618c` 开发。使用当前配置的 Main Node 项目及 App Server 运行时证据确认 `codex_monitor_create_session` 的发起轮次。目标 Client 确认等价权限后提交，回执沿用原请求 ID，见 ADR-033。
+- Apple Silicon Mac mini 上以 Codex CLI 0.174.0、两个隔离 Client 和模型及 Lark 替身验收。Web 和 Lark 并发创建的两个子会话均记录 `danger-full-access / disabled / on-request / user`。在主会话下一轮切换权限后，子会话记录工作区写及网络开启，写根为目标项目目录。定向回归覆盖只读、可联网只读启动、审批人、Monitor 续接、来源或版本不明、目标生效权限不一致、同 ID 重试、普通 MCP 手动权限和内部路由隔离。
+- 定向测试共 48 项通过。复核真实 CLI 路径可在隔离检出运行 `TMPDIR=/private/tmp MONITOR_TEST_CODEX_CLI="$(command -v codex)" npx tsx --test tests/main-node-child-permissions.test.ts`。
+- Mac mini 上以相同的临时目录和 CLI 参数运行 `npm run check` 通过。构建与 305 个生产模块的架构检查通过，342 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。
+- Windows 运行时、真实 Lark、系统级托管权限配置和现网待部署验证。目标强制权限的拒绝路径用 App Server 响应替身验证。
+
 ## G62 Main Node 服务端批量等待轮次
 
 - 以 `c31618c` 为基线在隔离工作树实现第一阶段。MCP 按原投递请求批量等待，默认 45 秒，支持 `any` 和 `all`。Server 沿用通知上报事务，保存投递关联和精确轮次结果。下一阶段复用 ADR-036 的持久化和等待状态。

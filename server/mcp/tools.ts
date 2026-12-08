@@ -6,6 +6,7 @@ import {
   turnIdSchema, turnResultSchema, turnWaitInputSchema, turnWaitOutputSchema,
 } from '../turn-waits/protocol.js';
 import type { TurnWaits } from '../turn-waits/service.js';
+import { mcpCreationOrigin, type McpCreationOrigin } from './main-node-origin.js';
 import { registerCentralTools, type McpCentralServices } from './central-tools.js';
 import type { McpCredentials } from './credentials.js';
 import { readOnly, toolError, toolResult, write } from './results.js';
@@ -40,6 +41,7 @@ export function createMonitorMcpTools(
   credentialId: string,
   signal: AbortSignal,
   turnWaits: TurnWaits,
+  originHeader: string | null = null,
 ) {
   const server = new McpServer({ name: 'codex-monitor', version: '1.0.0' });
   const signCursor = (scope: string, position: number) =>
@@ -58,8 +60,10 @@ export function createMonitorMcpTools(
     if (actual.length === expected.length && timingSafeEqual(actual, expected)) return position;
   }
 
-  async function invoke(id: string, request: McpWorkspaceRequest, cursorScope = '') {
-    const result = await workspace.call(id, credentialId, request, signal);
+  async function invoke(
+    id: string, request: McpWorkspaceRequest, cursorScope = '', origin?: McpCreationOrigin,
+  ) {
+    const result = await workspace.call(id, credentialId, request, signal, origin);
     if (result.operation === 'error') return toolError(result.code, result.message);
     if ('next' in result.data) {
       const { next, ...data } = result.data;
@@ -216,17 +220,17 @@ export function createMonitorMcpTools(
     'codex_monitor_create_session',
     {
       description:
-        'Create a Codex session in a listed project and submit its first message with optional uploaded attachments. Use an empty prompt for an attachment-only message. Reuse the same UUID requestId and arguments for retries.',
+        'Create a Codex session in a listed project and submit its first message with optional uploaded attachments. Use an empty prompt for an attachment-only message. Main Node sessions inherit the verified calling turn’s effective permissions. Reuse the same UUID requestId and arguments for retries.',
       inputSchema: z.strictObject({ workspaceId, ...createFields }).refine(hasMessage),
       outputSchema: receiptOutput,
       annotations: write,
     },
-    ({ workspaceId, attachments, ...input }) =>
+    ({ workspaceId, attachments, ...input }, ctx) =>
       invoke(workspaceId, {
         operation: 'createSession',
         ...input,
         ...(attachments?.length && { attachments }),
-      }),
+      }, '', mcpCreationOrigin(originHeader, ctx.mcpReq._meta)),
   );
 
   server.registerTool(

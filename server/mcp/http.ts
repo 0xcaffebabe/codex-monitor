@@ -3,6 +3,8 @@ import { createMcpHandler } from '@modelcontextprotocol/server';
 import type { Express } from 'express';
 import { MAX_UPLOAD_BYTES } from '../../src/attachment-types.js';
 import { admin } from '../http/access.js';
+import type { MainNodeStore } from '../main-node.js';
+import { mainNodeOriginHeader } from '../main-node-permissions.js';
 import { MAX_JSON_BODY } from '../transport/protocol.js';
 import type { McpCentralServices } from './central-tools.js';
 import type { McpCredentials } from './credentials.js';
@@ -31,6 +33,7 @@ export function installMcp(
   gateway: Parameters<typeof createMcpWorkspace>[0],
   central: McpCentralServices,
   turnWaits: TurnWaits,
+  mainNodeTarget: MainNodeStore['target'],
 ) {
   app.get('/api/mcp/settings', admin, (_req, res) => res.json(credentials.status()));
   app.post('/api/mcp/settings', admin, (req, res) =>
@@ -41,7 +44,7 @@ export function installMcp(
     res.status(204).end();
   });
 
-  const workspace = createMcpWorkspace(gateway, credentials, turnWaits);
+  const workspace = createMcpWorkspace(gateway, credentials, turnWaits, mainNodeTarget);
   const handler = createMcpHandler(
     ({ authInfo, requestInfo }) => {
       if (!authInfo || !requestInfo) throw new Error('Missing authorized MCP request');
@@ -52,6 +55,7 @@ export function installMcp(
         authInfo.clientId,
         requestInfo.signal,
         turnWaits,
+        requestInfo.headers.get(mainNodeOriginHeader),
       );
     },
     { legacy: 'stateless', maxRequestBodySize: maxMcpBody, maxSubscriptions: 0 },

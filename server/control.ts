@@ -3,7 +3,7 @@ import { Readable } from 'node:stream';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Express, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
-import { DesktopBridge, ControlError, hasUnconfirmedWriter, type DesktopControl } from './desktop.js';
+import { DesktopBridge, ControlError, hasUnconfirmedWriter, type DesktopControl, type NativeCreationSettings } from './desktop.js';
 import { validId, type CodexSource } from './source.js';
 import { MessageQueue } from './message-queue.js';
 import { createKeyedExecutor } from './keyed-executor.js';
@@ -15,11 +15,12 @@ import { LARK_REPLY_MAX_ERROR_LENGTH, type LarkReplyAttachment, type LarkReplyRe
 import { reasoningEfforts, type SessionModelSettings } from '../src/types.js';
 import { validateModelSettings } from './model-settings.js';
 import { sessionPermissionModes } from '../src/approval-types.js';
-import type { SessionCreationSettings } from '../src/types.js';
 import { isAuthorizedDevice, type ControlAuthorization } from './authorization.js';
 import { ProjectFiles } from './project-files.js';
 import { installProjectFileRoutes } from './http/project-file-routes.js';
 import { installAttentionRoute } from './http/attention-route.js';
+import { inheritedPermissions, mainNodeChildRoute } from './main-node-permissions.js';
+import { installMainNodePermissionOrigin } from './http/main-node-permission-origin.js';
 import {
   creationReceipt,
   restoreControlRequests,
@@ -45,6 +46,7 @@ export function installControl(
   }),
   uploads?: UploadStore,
   authorization?: ControlAuthorization,
+  internalMainNodePermissions = false,
 ) {
   db.exec(`CREATE TABLE IF NOT EXISTS control_requests (
     id TEXT PRIMARY KEY, user_id TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -216,7 +218,7 @@ export function installControl(
     return job;
   }
   async function createSession(
-    caller: string, projectId: string, objective: string, options: SessionCreationSettings,
+    caller: string, projectId: string, objective: string, options: NativeCreationSettings,
     requestId: string, goalObjective?: string, projectName?: string,
   ) {
     const result = await bridge.create(caller, projectId, objective, options);
@@ -666,7 +668,7 @@ export function installControl(
       attachments?: string[];
       turnId?: string;
       asGoal?: boolean;
-    } & SessionCreationSettings,
+    } & NativeCreationSettings,
     target: string,
     operation: () => Promise<unknown>,
   ) {
@@ -681,6 +683,7 @@ export function installControl(
           ...(input.turnId ? [{ turnId: input.turnId }] : []),
           ...(input.asGoal ? [{ asGoal: true }] : []),
           ...(input.permissionMode ? [{ permissionMode: input.permissionMode }] : []),
+          ...(input.inheritedPermissions ? [{ inheritedPermissions: input.inheritedPermissions }] : []),
         ]),
       )
       .digest('hex');
@@ -869,18 +872,23 @@ export function installControl(
       res.status(error.status).json({ error: error.message });
     }
   });
-  app.post('/api/sessions', admin, async (req, res) => {
-    const parsed = schema
-      .extend({
-        projectId: z.uuid(),
-        asGoal: z.boolean().optional(),
-        literal: z.literal(true).optional(),
-        permissionMode: z.enum(sessionPermissionModes).optional(),
-        ...modelFields,
-        channel: z.literal('desktop').optional(),
-      })
-      .refine(hasModelForThinking)
-      .safeParse(req.body);
+  const creationFields = schema.extend({
+    projectId: z.uuid(),
+    asGoal: z.boolean().optional(),
+    literal: z.literal(true).optional(),
+    ...modelFields,
+  });
+  const regularCreation = creationFields.extend({
+    permissionMode: z.enum(sessionPermissionModes).optional(),
+    channel: z.literal('desktop').optional(),
+  }).refine(hasModelForThinking);
+  const childCreation = creationFields.extend({
+    inheritedPermissions,
+  }).refine(hasModelForThinking);
+  const submitCreation = (inherited: boolean) => async (req: Request, res: Response) => {
+    const parsed = inherited
+      ? childCreation.safeParse(req.body)
+      : regularCreation.safeParse(req.body);
     if (!parsed.success || !hasContent(parsed.data))
       return res.status(400).json({ error: '请选择项目，并输入最多 12000 字符的消息或上传附件。' });
     const goalCommand = !parsed.data.literal && /^\/goal(?:\s|$)/.test(parsed.data.prompt);
@@ -893,7 +901,10 @@ export function installControl(
         (goalCommand && ['status', 'pause', 'resume', 'clear'].includes(prompt)))
     )
       return res.status(400).json({ error: '新会话目标需 1–4000 字符，请填写目标内容。' });
-    const input = { ...parsed.data, prompt, asGoal };
+    const input: z.output<typeof regularCreation> & { inheritedPermissions?: z.output<typeof inheritedPermissions> } =
+      { ...parsed.data, prompt, asGoal };
+    if (inherited && !bridge.inheritedCreationPermissions)
+      return res.status(409).json({ error: '目标 Client 需要支持 App Server 会话权限透传。' });
     if (input.channel && !bridge.desktopChannel)
       return res
         .status(409)
@@ -922,13 +933,19 @@ export function installControl(
           ...(thinking ? { thinking } : {}),
           ...(input.permissionMode ? { permissionMode: input.permissionMode } : {}),
           ...(input.channel ? { channel: input.channel } : {}),
+          ...(input.inheritedPermissions ? { inheritedPermissions: input.inheritedPermissions } : {}),
         },
         input.requestId,
         asGoal ? objective : undefined,
       );
       return asGoal ? saveCreationGoal(bridge, receipt, () => authorize(req)) : receipt;
     });
-  });
+  };
+  app.post('/api/sessions', admin, submitCreation(false));
+  if (internalMainNodePermissions) {
+    app.post(mainNodeChildRoute, admin, submitCreation(true));
+    installMainNodePermissionOrigin(app, admin, source, bridge);
+  }
   const close = () => {
     closed = true;
     messages.close();
