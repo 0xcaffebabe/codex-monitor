@@ -187,6 +187,11 @@ export function checkArchitecture(root = process.cwd()) {
         ['server/workspace-runtime.ts', 'server/control.ts', 'server/message-queue.ts'].includes(module.file)
       ))
         violations.push(`${location}: workspace Clients and their protocol cannot depend on MCP`);
+      if (target === 'server/turn-waits/service.ts' && !(
+        inside(module.file, 'server/mcp') ||
+        ['server/server-app.ts', 'server/notifications/service.ts'].includes(module.file)
+      ))
+        violations.push(`${location}: wait subscriptions and their SQLite ledger belong to the central Server`);
       if (!target) continue;
       if (inside(module.file, 'src') && module.file.endsWith('.tsx') && target === 'src/api.ts')
         violations.push(`${location}: views must use domain hooks instead of the HTTP API`);

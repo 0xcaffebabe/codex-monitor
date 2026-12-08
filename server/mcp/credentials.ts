@@ -3,10 +3,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import type { IssuedMcpToken, McpSettings } from '../../src/control-types.js';
 import { appendAudit } from '../audit.js';
 import { hashToken } from '../auth.js';
-import type { Identity } from '../authorization.js';
-
-// The account routes accept usernames without '#'. This operator exists only for workspace grants.
-export const MCP_OPERATOR_NAME = '#MCP';
+import { MCP_OPERATOR_NAME, type Identity } from '../authorization.js';
 
 export class McpCredentials {
   constructor(private db: DatabaseSync) {

@@ -339,6 +339,13 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - mac-mini（Apple Silicon macOS 27.2.1，Node 26.14.0）通过 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 299 个模块，339 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
 - `6327cd4` Server 与修复后的 Client 在隔离环境通过混合版本验证。10 MiB 的 PNG 内嵌，超过 10 MiB 且至多 20 MiB 的图片原样另发为文件，超过 20 MiB 的文件在上传前拦截。Windows、Linux、Safari、移动真机和生产投递待验证。
 
+## G62 Main Node 服务端批量等待轮次
+
+- 以 `c31618c` 为基线在隔离工作树实现第一阶段。MCP 按原投递请求批量等待，默认 45 秒，支持 `any` 和 `all`。Server 沿用通知上报事务，保存投递关联和精确轮次结果。下一阶段复用 ADR-036 的持久化和等待状态。
+- 隔离双节点覆盖同一活跃轮次追加、排队进入下一轮、登记前已完成、从精确轮次读取回复、重复上报、审批与提问、中断、投递失败、排队取消、超时、节点断连、HTTP 中止及旧 Client。架构守卫覆盖 Server 持久化的依赖方向。
+- 已核对权限透传 `8de81dc`、Lark 审批 `5ed22a2` 和 Lark 完成卡颜色 `0ffcdea`。集成时在继承权限的创建入口登记投递，保留 NativeControl 的权限设置和轮次回执。通知接收保留提交后的等待发布与 Lark 卡片逻辑。
+- Apple Silicon macOS 27.2.1、Node 26.14.0 上 `TMPDIR=/private/tmp npm run check` 通过。架构检查覆盖 302 个模块，346 项单元及接口测试通过、3 项按条件跳过，77 项桌面和移动 Chromium 用例通过、1 项按条件跳过。真实生产节点、真实 Codex 桌面运行、Windows 和 Linux 待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

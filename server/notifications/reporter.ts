@@ -4,17 +4,27 @@ import type { SessionCompletion } from '../source/completions.js';
 import type { SessionInputRequest } from '../source/input-requests.js';
 import {
   fitsCompletionReply,
+  isTurnEndEvent,
+  MAX_TURN_BLOCKS,
+  MAX_TURN_RECEIPTS,
   notificationKey,
+  type BrowserTurnEnd,
   type NotificationEvent,
   type NotificationPolicy,
   type NotificationReport,
-  type TurnEndEvent,
 } from './events.js';
 import { NotificationReportStore } from './report-store.js';
 import { CompletionOutbox } from './completions.js';
 import { limitMarkdown } from './markdown-limit.js';
+import { turnBlockSchema, type TurnBlock } from '../turn-waits/protocol.js';
+import type { TurnReceiptOutbox } from '../turn-waits/workspace.js';
 
 type EventSource = Pick<CodexSource, 'completions' | 'completionReply' | 'inputRequests'>;
+type TurnObservations = {
+  supported: () => boolean;
+  receipts: TurnReceiptOutbox;
+  approvals: () => { threadId: string; turnId: string; id: string }[];
+};
 
 /** Collects Codex events without access to a webhook, signing secret or provider adapter. */
 export class NotificationReporter {
@@ -26,19 +36,21 @@ export class NotificationReporter {
   private applying = false;
   private configuration = Promise.resolve();
   private closed = false;
+  private questionSince = Date.now() - 24 * 60 * 60000;
   constructor(
     db: DatabaseSync,
     private source: EventSource,
     pollMs: number,
     private upload: (report: NotificationReport) => Promise<boolean>,
     private supportsFailureNotifications = () => true,
+    private turnObservations?: TurnObservations,
   ) {
     this.store = new NotificationReportStore(db);
     this.completions = new CompletionOutbox(db);
     this.timer = setInterval(() => void this.poll(), pollMs);
     this.timer.unref();
   }
-  private completion(event: SessionCompletion, includeReply = false): TurnEndEvent {
+  private completion(event: SessionCompletion, includeReply = false): BrowserTurnEnd {
     const turn = {
       sessionId: event.session.id,
       title: event.session.title.slice(0, 500),
@@ -47,6 +59,7 @@ export class NotificationReporter {
       occurredAt: event.completedAt,
     };
     if (event.status === 'failed') return { ...turn, kind: 'session.failed' };
+    if (event.status === 'interrupted') return { ...turn, kind: 'session.interrupted' };
     let summary = '';
     if (includeReply)
       try {
@@ -93,8 +106,10 @@ export class NotificationReporter {
         this.completions.state()?.generation !== policy.completionSince
       ) {
         const at = Date.now();
+        const observeTurns = this.turnObservations?.supported();
         const completions = await this.source.completions(
           Math.max(policy.completionSince, at - 5 * 60000),
+          observeTurns,
         );
         if (this.closed || this.policy !== policy) return;
         this.store.transaction(() =>
@@ -102,6 +117,7 @@ export class NotificationReporter {
             policy.completionSince!,
             at,
             completions.map((event) => this.completion(event)),
+            observeTurns,
           ),
         );
       }
@@ -113,7 +129,7 @@ export class NotificationReporter {
         const inputs = await this.source.inputRequests(Math.max(policy.inputSince, since));
         if (this.closed || this.policy !== policy) return;
         this.store.reset(policy.inputSince, at, [
-          ...completions.map((event) => this.completion(event)),
+          ...completions.map((event) => this.completion(event)).filter(isTurnEndEvent),
           ...inputs.map((event) => this.input(event)),
         ]);
       }
@@ -153,9 +169,13 @@ export class NotificationReporter {
         : Infinity;
     if (!Number.isFinite(Math.min(webhookSince, browserSince))) return;
     const scannedAt = Date.now();
+    const observations = this.turnObservations?.supported() ? this.turnObservations : undefined;
+    let blockers: TurnBlock[] | undefined;
     let monitorError: NotificationReport['monitorError'] = '';
     try {
-      const completions = await this.source.completions(Math.min(webhookSince, browserSince));
+      const completions = await this.source.completions(
+        Math.min(webhookSince, browserSince), !!observations,
+      );
       if (this.closed || this.policy !== policy) return;
       if (Number.isFinite(browserSince))
         this.store.transaction(() => {
@@ -163,19 +183,44 @@ export class NotificationReporter {
             if (event.completedAt >= browserSince) this.completions.enqueue(this.completion(event));
           this.completions.checkpoint(scannedAt);
         });
-      if (Number.isFinite(webhookSince)) {
+      if (Number.isFinite(webhookSince) || observations) {
         const active = this.store.activeInputs();
         // Keep old, unanswered questions in the read window until they are actually resolved.
         const inputSince = Math.max(
           policy.inputSince,
           active.reduce((at, input) => Math.min(at, input.createdAt), webhookSince),
         );
-        const inputs = (await this.source.inputRequests(inputSince)).map((event) =>
-          this.input(event),
+        const questions = await this.source.inputRequests(
+          observations ? Math.min(inputSince, this.questionSince) : inputSince,
+          !Number.isFinite(webhookSince),
         );
         if (this.closed || this.policy !== policy) return;
-        const keys = new Set(inputs.map(notificationKey));
-        this.store.transaction(() => {
+        if (observations) {
+          const pending = questions.filter((event) => event.turnId &&
+            (event.session.status === 'running' || event.session.status === 'waiting'));
+          this.questionSince = pending.reduce(
+            (since, event) => Math.min(since, event.createdAt), scannedAt - 5 * 60000,
+          );
+          const candidates = [
+            ...observations.approvals().map(({ threadId, turnId, id }) =>
+              ({ sessionId: threadId, turnId, id, kind: 'approval' })),
+            ...pending.map(({ session, turnId, requestId }) =>
+              ({ sessionId: session.id, turnId, id: requestId, kind: 'input' })),
+          ];
+          const unique = new Map<string, TurnBlock>();
+          for (const raw of candidates) {
+            const block = turnBlockSchema.safeParse(raw);
+            if (!block.success) continue;
+            const { sessionId, turnId } = block.data;
+            const key = `${sessionId}:${turnId}`;
+            if (!unique.has(key)) unique.set(key, block.data);
+            if (unique.size === MAX_TURN_BLOCKS) break;
+          }
+          blockers = [...unique.values()];
+        }
+        if (Number.isFinite(webhookSince)) this.store.transaction(() => {
+          const inputs = questions.filter((event) => event.createdAt >= inputSince).map((event) => this.input(event));
+          const keys = new Set(inputs.map(notificationKey));
           for (const previous of active)
             if (!keys.has(previous.key))
               this.store.resolveInput({
@@ -187,8 +232,11 @@ export class NotificationReporter {
             this.store.enqueue(input);
             this.store.trackInput(input);
           }
-          for (const event of completions)
-            if (event.completedAt >= webhookSince) this.store.enqueue(this.completion(event, true));
+          for (const event of completions) {
+            if (event.completedAt < webhookSince || event.status === 'interrupted') continue;
+            const completion = this.completion(event, true);
+            if (isTurnEndEvent(completion)) this.store.enqueue(completion);
+          }
           this.store.checkpoint(scannedAt);
         });
       }
@@ -197,7 +245,8 @@ export class NotificationReporter {
     }
     if (this.closed || this.policy !== policy) return;
     const includeFailures = this.supportsFailureNotifications();
-    const browserPending = this.completions.pending(includeFailures);
+    const browserPending = this.completions.pending(includeFailures, !!observations);
+    const receipts = observations?.receipts.pending(MAX_TURN_RECEIPTS) ?? [];
     const pending = policy.enabled
       ? this.store.pending(includeFailures).slice(0, browserPending.length ? 2 : 4)
       : [];
@@ -217,11 +266,13 @@ export class NotificationReporter {
       ...(policy.completionSince === undefined
         ? {}
         : { completions: browserPending.map((row) => row.event) }),
+      ...(observations && { turnWait: { blockers, receipts: receipts.map((row) => row.receipt) } }),
       monitorError,
     });
     if (accepted && !this.closed && this.policy === policy) {
       this.store.acknowledge(pending.map((row) => row.seq));
       this.completions.acknowledge(browserPending.map((row) => row.seq));
+      observations?.receipts.acknowledge(receipts.map((row) => row.seq));
     }
   }
   close() {

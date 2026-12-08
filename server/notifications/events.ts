@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { turnBlockSchema, turnDeliverySchema } from '../turn-waits/protocol.js';
 
 export const COMPLETION_REPLY_BYTES = 12 * 1024;
 export const LEGACY_COMPLETION_SUMMARY_LIMIT = 1000;
@@ -26,6 +27,14 @@ export type CompletionEvent = z.infer<typeof completionEventSchema>;
 const failureEventSchema = turnEventSchema.extend({ kind: z.literal('session.failed') }).strict();
 const turnEndEventSchema = z.discriminatedUnion('kind', [completionEventSchema, failureEventSchema]);
 export type TurnEndEvent = z.infer<typeof turnEndEventSchema>;
+const browserTurnEndSchema = z.discriminatedUnion('kind', [
+  completionEventSchema.extend({ waitOnly: z.literal(true).optional() }),
+  failureEventSchema.extend({ waitOnly: z.literal(true).optional() }),
+  turnEventSchema.extend({ kind: z.literal('session.interrupted') }).strict(),
+]);
+export type BrowserTurnEnd = z.infer<typeof browserTurnEndSchema>;
+export const MAX_TURN_RECEIPTS = 8;
+export const MAX_TURN_BLOCKS = 32;
 
 export const notificationEventSchema = z.discriminatedUnion('kind', [
   turnEndEventSchema,
@@ -73,19 +82,23 @@ export const notificationReportSchema = z
   .object({
     revision: z.number().int().nonnegative(),
     events: z.array(notificationEventSchema).max(4),
-    completions: z.array(turnEndEventSchema).max(4).optional(),
+    completions: z.array(browserTurnEndSchema).max(4).optional(),
+    turnWait: z.strictObject({
+      receipts: z.array(turnDeliverySchema).max(MAX_TURN_RECEIPTS),
+      blockers: z.array(turnBlockSchema).max(MAX_TURN_BLOCKS).optional(),
+    }).optional(),
     monitorError: z.enum(['', '完成事件暂时不可读，后台正在重试']),
   })
   .strict()
   .refine((report) => report.events.length + (report.completions?.length ?? 0) <= 4);
 export type NotificationReport = z.infer<typeof notificationReportSchema>;
 
-export function isTurnEndEvent(event: NotificationEvent): event is TurnEndEvent {
+export function isTurnEndEvent(event: NotificationEvent | BrowserTurnEnd): event is TurnEndEvent {
   return event.kind === 'session.completed' || event.kind === 'session.failed';
 }
 
-export function notificationKey(event: NotificationEvent) {
-  return isTurnEndEvent(event)
+export function notificationKey(event: NotificationEvent | BrowserTurnEnd) {
+  return 'turnId' in event
     ? `${event.sessionId}:${event.turnId}`
     : `input:${event.sessionId}:${event.requestId}`;
 }

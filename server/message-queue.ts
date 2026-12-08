@@ -7,6 +7,7 @@ import { validateModelSettings } from './model-settings.js';
 import { sessionPermissionModes } from '../src/approval-types.js';
 import type { KeyedExecutor } from './keyed-executor.js';
 import { appendAudit } from './audit.js';
+import type { TurnDispatch } from '../src/control-types.js';
 
 const waitingMessage = '消息已排队，等待上下文压缩结束后自动发送。';
 const desktopWaitingMessage = '桌面通道消息已排队，等待当前执行结束后交接桌面。';
@@ -147,7 +148,7 @@ export class MessageQueue {
         .prepare(
           "UPDATE control_requests SET state='cancelled',result_json=? WHERE id=? AND state='queued'",
         )
-        .run(JSON.stringify({ message: '已取消排队，消息未发送。' }), requestId);
+      .run(JSON.stringify({ threadId: result.threadId, message: '已取消排队，消息未发送。' }), requestId);
       this.db.prepare('DELETE FROM control_message_queue WHERE request_id=?').run(requestId);
       this.db.exec('COMMIT');
     } catch (error) {
@@ -367,8 +368,9 @@ export class MessageQueue {
       )
       .run(JSON.stringify({ threadId, message: '正在向 Codex 提交消息…' }), requestId);
     if (!claimed.changes) return;
+    let result: TurnDispatch;
     try {
-      const result = await this.bridge.send(caller, threadId, String(row.prompt), settings);
+      result = await this.bridge.send(caller, threadId, String(row.prompt), settings);
       if (result.threadId !== threadId)
         throw new ControlError('Codex 回执中的会话不匹配，发送结果待确认。', true, 502);
     } catch (error) {
@@ -386,6 +388,7 @@ export class MessageQueue {
           ? error
           : new ControlError('发送结果待确认，请检查会话记录，勿重复发送。', true, 502);
       this.finish(requestId, failure.uncertain ? 'unknown' : 'failed', {
+        threadId,
         error: failure.message,
         httpStatus: failure.status,
       });
@@ -394,6 +397,8 @@ export class MessageQueue {
     if (this.closed) return;
     this.finish(requestId, 'succeeded', {
       threadId,
+      turnId: result.turnId,
+      turnCandidateId: result.turnCandidateId,
       mode: state.status === 'active' ? 'append' : 'start',
       previousTurnId: state.turnId,
       acceptedAt: Date.now(),

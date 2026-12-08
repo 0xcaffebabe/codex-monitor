@@ -13,7 +13,7 @@ export type SessionCompletion = {
   session: Session;
   turnId: string;
   completedAt: number;
-  status: 'completed' | 'failed';
+  status: 'completed' | 'failed' | 'interrupted';
   summary?: string;
 };
 
@@ -24,7 +24,7 @@ export class CompletionReader {
     private rollouts: RolloutStore,
   ) {}
 
-  async read(sessions: InternalSession[], since: number) {
+  async read(sessions: InternalSession[], since: number, includeInterrupted = false) {
     const visible = new Map(
       sessions.filter((s) => !s.subagent && !s.archived).map((s) => [s.id, s]),
     );
@@ -34,7 +34,7 @@ export class CompletionReader {
       const rows = history
         .prepare(
           `SELECT thread_id,turn_id,completed_at,status FROM thread_turns
-           WHERE status IN ('completed','failed') AND completed_at>=?
+           WHERE status IN ('completed','failed'${includeInterrupted ? ",'interrupted'" : ''}) AND completed_at>=?
            ORDER BY completed_at,thread_id,rollout_ordinal,turn_id`,
         )
         .all(Math.floor(since / 1000));
@@ -46,70 +46,112 @@ export class CompletionReader {
           session,
           turnId: String(row.turn_id),
           completedAt: Number(row.completed_at) * 1000,
-          status: row.status === 'failed' ? 'failed' : 'completed',
+          status: row.status as SessionCompletion['status'],
         });
       }
     }
     for (const session of visible.values()) {
       if (session.latestTurn || session.updatedAt < since - 15000) continue;
-      const file = this.rollouts.safeFile(session.file);
-      if (!file) continue;
-      const stat = statSync(file),
-        version = `${stat.size}:${stat.mtimeMs}`;
-      let cached = this.cache.get(session.id);
-      if (cached?.version !== version) {
-        const parsed: SessionCompletion[] = [];
-        let turnId = '',
-          summary = '',
-          ordinal = 0;
-        for await (const line of jsonLines(file, 8_000_000)) {
-          ordinal++;
-          try {
-            const record = JSON.parse(line),
-              payload = record.payload ?? {};
-            if (
-              record.type === 'event_msg' &&
-              ['task_started', 'turn_started'].includes(payload.type)
-            ) {
-              turnId = String(payload.turn_id || payload.id || `legacy-${ordinal}`);
-              summary = '';
-            }
-            if (
-              record.type === 'response_item' &&
-              payload.type === 'message' &&
-              payload.role === 'assistant'
-            )
-              summary = textOf(payload.content, REPLY_LIMIT);
-            const status = record.type === 'event_msg' ? rolloutTurnStatus(payload) : undefined;
-            if (status === 'completed' || status === 'failed') {
-              const id = String(payload.turn_id || turnId || `legacy-${ordinal}`);
-              const completedAt = Date.parse(record.timestamp);
-              if (Number.isFinite(completedAt))
-                parsed.push({
-                  key: `${session.id}:${id}`,
-                  session,
-                  turnId: id,
-                  completedAt,
-                  status,
-                  ...(status === 'completed' && {
-                    summary: textOf(payload.last_agent_message ?? summary, REPLY_LIMIT),
-                  }),
-                });
-            }
-          } catch {
-            /* Partial JSONL lines are retried after the file changes. */
-          }
-        }
-        cached = { version, events: parsed };
-        if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value!);
-        this.cache.set(session.id, cached);
-      }
+      const completions = await this.rolloutEvents(session);
       events.push(
-        ...cached.events
-          .filter((event) => event.completedAt >= since)
-          .map((event) => ({ ...event, session })),
+        ...completions.filter(
+          (event) =>
+            event.completedAt >= since && (includeInterrupted || event.status !== 'interrupted'),
+        ),
       );
     }
+    return events;
+  }
+
+  async exact(session: InternalSession, turnId: string) {
+    const row = this.databases.history
+      ?.prepare(
+        `SELECT status, completed_at FROM thread_turns
+      WHERE thread_id=? AND turn_id=?`,
+      )
+      .get(session.id, turnId);
+    if (row) {
+      const status = row.status;
+      if (status === 'inProgress' || status === 'in_progress')
+        return { status: 'running' } as const;
+      if (
+        (status === 'completed' || status === 'failed' || status === 'interrupted') &&
+        typeof row.completed_at === 'number'
+      )
+        return { status, finishedAt: row.completed_at * 1000 };
+    }
+    const event = (await this.rolloutEvents(session)).find((entry) => entry.turnId === turnId);
+    return (
+      event && {
+        status: event.status,
+        finishedAt: event.completedAt,
+        summary: event.summary,
+      }
+    );
+  }
+
+  private async rolloutEvents(session: InternalSession) {
+    const file = this.rollouts.safeFile(session.file);
+    if (!file) return [];
+    const stat = statSync(file);
+    const version = `${stat.size}:${stat.mtimeMs}`;
+    const cached = this.cache.get(session.id);
+    if (cached?.version === version) return cached.events.map((event) => ({ ...event, session }));
+    const events: SessionCompletion[] = [];
+    let turnId = '';
+    let summary = '';
+    let ordinal = 0;
+    for await (const line of jsonLines(file, 8_000_000)) {
+      ordinal++;
+      try {
+        const record = JSON.parse(line);
+        const payload = record.payload ?? {};
+        if (
+          record.type === 'event_msg' &&
+          ['task_started', 'turn_started'].includes(payload.type)
+        ) {
+          turnId = String(payload.turn_id || payload.id || `legacy-${ordinal}`);
+          summary = '';
+        } else if (
+          record.type === 'turn_context' &&
+          typeof payload.turn_id === 'string' &&
+          !turnId
+        ) {
+          turnId = payload.turn_id;
+        }
+        if (
+          record.type === 'response_item' &&
+          payload.type === 'message' &&
+          payload.role === 'assistant' &&
+          payload.phase !== 'commentary'
+        )
+          summary = textOf(payload.content, REPLY_LIMIT);
+        const status = record.type === 'event_msg' ? rolloutTurnStatus(payload) : undefined;
+        if (!status) continue;
+        const id = String(payload.turn_id || turnId || `legacy-${ordinal}`);
+        const completedAt = Date.parse(record.timestamp);
+        if (Number.isFinite(completedAt))
+          events.push({
+            key: `${session.id}:${id}`,
+            session,
+            turnId: id,
+            completedAt,
+            status,
+            ...(status === 'completed' && {
+              summary: textOf(
+                payload.last_agent_message ?? (turnId === id ? summary : ''),
+                REPLY_LIMIT,
+              ),
+            }),
+          });
+        turnId = '';
+        summary = '';
+      } catch {
+        /* Partial JSONL lines are retried after the file changes. */
+      }
+    }
+    if (this.cache.size >= 64) this.cache.delete(this.cache.keys().next().value!);
+    this.cache.set(session.id, { version, events });
     return events;
   }
 

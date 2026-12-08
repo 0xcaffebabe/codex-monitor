@@ -3,6 +3,9 @@ import type { User } from '../src/types.js';
 
 export type Identity = { user: User; sessionId: string; expiresAt: number };
 
+// Reserved operator name. Browser accounts cannot contain '#'.
+export const MCP_OPERATOR_NAME = '#MCP';
+
 export type WorkspaceAuth = {
   db: DatabaseSync;
   authenticate: (token: string) => Identity | null;

@@ -14,6 +14,7 @@ import { installNotificationRoutes } from './http/notification-routes.js';
 import type { ServerMaintenance } from './maintenance/routes.js';
 import { McpCredentials } from './mcp/credentials.js';
 import { installMcp } from './mcp/http.js';
+import { TurnWaits } from './turn-waits/service.js';
 
 /** Server owns authentication, registration and notification delivery; Codex readers live in clients. */
 export function createMonitorServer(
@@ -25,6 +26,9 @@ export function createMonitorServer(
   const sub2api = installAccountApi(app, auth, config);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport, services.larkReplyListener);
   const gateway = new WorkspaceGateway(auth, notifications);
+  const turnWaits = new TurnWaits(auth.db, (workspaceId) => gateway.turnWaitConnection(workspaceId));
+  notifications.turnWaits = turnWaits;
+  gateway.onWorkspaceDisconnected = (workspaceId) => turnWaits.disconnected(workspaceId);
   const mainNode = new MainNodeStore(auth.db, () => gateway.list(false));
   installMainNodeRoutes(app, auth, gateway, mainNode);
   const mcpCredentials = new McpCredentials(auth.db);
@@ -59,7 +63,7 @@ export function createMonitorServer(
         requestUpdate: (actor) => maintenance.requestUpdate(auth, actor),
       },
     }),
-  });
+  }, turnWaits);
   notifications.readAttachment = (workspaceId, ref, signal) =>
     gateway.readNotificationAttachment(workspaceId, ref, signal);
   notifications.onConfigure = (policy, reset) => gateway.configureNotifications(policy, reset);
@@ -74,6 +78,7 @@ export function createMonitorServer(
     notifications,
     close: () => {
       if (!closing) {
+        turnWaits.close();
         gateway.close();
         closing = Promise.all([closeMcp(), notifications.close()]).then(() => auth.close());
       }

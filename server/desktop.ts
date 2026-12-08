@@ -11,7 +11,7 @@ import type {
   SessionStatus,
 } from '../src/types.js';
 import type { ApprovalControl, SessionPermissionMode } from '../src/approval-types.js';
-import type { Project, SessionGoal } from '../src/control-types.js';
+import type { Project, SessionGoal, TurnDispatch } from '../src/control-types.js';
 export { ControlError } from './control-error.js';
 type DesktopThreadState = {
   status: string;
@@ -45,13 +45,13 @@ export interface DesktopControl {
     threadId: string,
     prompt: string,
     settings?: SessionMessageSettings,
-  ): Promise<{ threadId: string }>;
+  ): Promise<TurnDispatch>;
   create(
     context: string,
     projectId: string,
     prompt: string,
     settings?: SessionCreationSettings,
-  ): Promise<{ threadId: string }>;
+  ): Promise<TurnDispatch>;
   goal(
     threadId: string,
     action: 'get' | 'set' | 'pause' | 'resume' | 'clear',

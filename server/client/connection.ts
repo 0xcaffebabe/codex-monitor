@@ -26,6 +26,7 @@ import { createClientRuntime } from './runtime.js';
 import { clientConnectionUrl, type ClientConnectionConfig } from './config.js';
 import { SshProxy } from './ssh-proxy.js';
 import { NotificationReporter } from '../notifications/reporter.js';
+import { TurnReceiptOutbox } from '../turn-waits/workspace.js';
 import type { LarkReplyAttachment } from '../notifications/lark-replies.js';
 import {
   LEGACY_COMPLETION_SUMMARY_LIMIT,
@@ -74,6 +75,7 @@ export class MonitorClient {
   private updateReporting = false;
   private longCompletionReplies = false;
   private failureNotifications = false;
+  private turnWait = false;
   private stopped = false;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -144,6 +146,11 @@ export class MonitorClient {
       options.config.pollMs,
       (report) => client.reportNotifications(report),
       () => client.failureNotifications,
+      {
+        supported: () => client.turnWait,
+        receipts: new TurnReceiptOutbox(client.runtime.access.db),
+        approvals: client.runtime.pendingTurnApprovals,
+      },
     );
     void client.connect();
     return client;
@@ -160,8 +167,9 @@ export class MonitorClient {
   private reportNotifications(report: NotificationReport): Promise<boolean> {
     if (!this.ready || !this.socket)
       return Promise.reject(new Error('Notification server disconnected'));
+    if (report.turnWait && !this.turnWait) return Promise.resolve(false);
     if (!this.longCompletionReplies) {
-      const shorten = <T extends NotificationReport['events'][number]>(event: T): T =>
+      const shorten = <T extends NotificationReport['events'][number] | NonNullable<NotificationReport['completions']>[number]>(event: T): T =>
         event.kind === 'session.completed'
           ? {
               ...event,
@@ -281,6 +289,7 @@ export class MonitorClient {
             type: 'hello',
             capabilities: {
               completionNotifications: true,
+              turnWait: true,
               notificationAttachments: true,
               notificationMarkRead: true,
               notificationReplies: true,
@@ -310,6 +319,7 @@ export class MonitorClient {
           clearTimeout(handshake);
           this.longCompletionReplies = !!frame.capabilities?.longCompletionReplies;
           this.failureNotifications = !!frame.capabilities?.failureNotifications;
+          this.turnWait = !!frame.capabilities?.turnWait;
           this.ready = true;
           this.updateReporting = !!frame.capabilities?.clientUpdate;
           if (this.options.updates?.status) this.reportUpdate(this.options.updates.status);
@@ -474,6 +484,7 @@ export class MonitorClient {
       clearInterval(this.heartbeat);
       clearInterval(this.resourceTimer);
       this.ready = false;
+      this.turnWait = false;
       this.runtime.access.clear();
       this.runtime.terminals.closeAll();
       for (const active of this.requests.values()) active.abort.abort();

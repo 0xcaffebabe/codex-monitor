@@ -60,10 +60,18 @@ export type SessionGoal = {
   timeUsedSeconds?: number;
 };
 
+export type TurnDispatch = {
+  threadId: string;
+  turnId?: string;
+  turnCandidateId?: string;
+};
+
 export type Receipt = {
   state: string;
   requestId?: string;
   threadId?: string;
+  turnId?: string;
+  turnCandidateId?: string;
   mode?: 'append' | 'start' | 'create' | 'compact' | 'interrupt' | 'goal' | 'help';
   message?: string;
   error?: string;

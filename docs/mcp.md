@@ -18,7 +18,38 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 
 上传重试复用原工作空间、请求 ID、文件名、类型和内容。已保存的上传会返回原附件 ID，复用请求 ID 提交不同内容会报冲突。上传绑定、文件清理和附件重用遵循网页规则。上传、创建和追加分别使用各自的请求 ID。附件随消息受理后，移除接口会拒绝删除。
 
-创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`，默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。创建后可轮询 `codex_monitor_get_session`，`state: "syncing"` 表示本机会话索引正在同步。
+创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`，默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。读取会话时，`codex_monitor_get_session` 的 `state: "syncing"` 表示本机会话索引正在同步。
+
+### 等待提交的轮次
+
+把一次或多次创建、追加的原工作空间与请求 ID 交给 `codex_monitor_wait_for_turns`。每次接收 1–16 个唯一的目标，按传入顺序返回。可跨节点等待，同一轮追加的多个请求也可以一起等待。参数如下。
+
+```json
+{
+  "requests": [
+    { "workspaceId": "workspace-a", "requestId": "e7cd3e02-e56f-4ee0-a779-fdfcb05b81ae" },
+    { "workspaceId": "workspace-b", "requestId": "c30dabc0-95b2-4e0e-9aa2-6c191b88f9ea" }
+  ],
+  "mode": "all",
+  "timeoutMs": 45000
+}
+```
+
+`mode` 默认为 `all`，等每项都已有结果或需要调用方处理。`any` 在任一项达到该条件时返回同一批的快照。`timeoutMs` 为 1–45,000，默认 45,000。返回 `{reason, results}`。满足模式时 `reason` 为 `condition_met`，到时仍未满足时为 `timed_out`。用原 `requests` 可以继续等待。关闭 HTTP 调用会释放服务端等待，已派发的工作继续按其原生命周期运行。
+
+| 每项的 `status` | 含义 |
+| --- | --- |
+| `completed`、`failed`、`interrupted` | 精确轮次的结果，提供 `sessionId`、`turnId`、`finishedAt` |
+| `blocked` | 精确轮次有待处理项，`blocker.kind` 为 `approval` 或 `input`，`blocker.id` 标识当前待处理项 |
+| `delivery_failed`、`cancelled` | 投递回执确认发送失败或排队取消，可用 `get_request_receipt` 读取详情 |
+| `running` | 已证实所绑定的轮次，仍在等待结果 |
+| `pending_delivery` | 等待排队、提交回执或候选轮次的证据，`deliveryState` 表示已知回执状态 |
+| `delivery_unconfirmed` | 交付不明、缺少回执或无法证实对应轮次。已知时仍返回 `sessionId` 和 `deliveryState`，可查询原回执或会话 |
+| `offline`、`workspace_not_found` | 节点断开连接或登记已移除。已入库结果可在节点离线时返回 |
+
+`running` 和 `pending_delivery` 会继续等待。服务端通过已有的 Client 上报唤醒等待。进入时可按原请求补查一次回执或精确轮次。原生回执可能带已证实的 `turnId`。显式桌面 tools 通道和旧 Client 可能只提供会话 ID。旧 App Server 在追加到活跃轮次时还可能返回临时提交 ID，等待会将其视为候选。 [Codex App Server 上游记录](https://github.com/openai/codex/issues/36866)
+
+拿到三元组 `{workspaceId, sessionId, turnId}` 后，调用 `codex_monitor_read_turn`。它读取该轮状态和已同步的最后回复。`state: "syncing"` 时可以稍后重读同一轮。`truncated: true` 表示正文受 MCP 大小限制，回复仍可在对应会话的轮次历史中查看。
 
 ### 可执行示例
 
@@ -112,7 +143,12 @@ if (!workspaceId) {
       attachments: [await upload(followUpPath, plan.followUpUpload)],
     });
     console.log(appended);
-    console.log(await call('get_request_receipt', { workspaceId, requestId: plan.append }));
+    if (['succeeded', 'queued', 'pending', 'unknown'].includes(appended.state)) {
+      const waited = await call('wait_for_turns', {
+        requests: [created, appended].map(({ workspaceId, requestId }) => ({ workspaceId, requestId })),
+      });
+      console.log(waited);
+    }
   }
 }
 ```
@@ -124,7 +160,7 @@ if (!workspaceId) {
 | 功能 | 工具名后缀 |
 | --- | --- |
 | 工作空间与项目 | `list_workspaces`、`get_workspaces_status`、`get_workspace_overview`、`rename_workspace`、`update_workspace_client`、`list_projects`、`get_control_options`、`list_models` |
-| 会话与活动 | `list_sessions`、`get_session`、`read_session_messages`、`read_session_timeline`、`read_session_outline`、`read_computer_use`、`get_attention`、`export_session` |
+| 会话与活动 | `list_sessions`、`get_session`、`read_session_messages`、`wait_for_turns`、`read_turn`、`read_session_timeline`、`read_session_outline`、`read_computer_use`、`get_attention`、`export_session` |
 | 会话控制 | `create_session`、`append_message`、`get_request_receipt`、`manage_request`、`get_session_control`、`get_session_goal`、`run_session_command`、`read_approvals`、`answer_approval` |
 | 附件与文件 | `upload_attachment`、`read_attachment`、`remove_attachment`、`list_project_files`、`read_session_image`、`preview_session_file`、`download_session_file` |
 | Git 和进程 | `read_git`、`list_git_branches`、`switch_git_branch`、`preview_process_cleanup`、`clean_session_processes`、`clean_workspace_processes` |
@@ -143,7 +179,7 @@ if (!workspaceId) {
 | 初始化、登录、退出、密码、登录设备、访问账号和 MCP token 状态及管理 | 这些操作由网页处理。MCP 使用独立服务身份。 |
 | 新注册、移除工作空间，读取或轮换 AES 连接密钥 | 这些操作建立或撤销节点信任，也可能交付连接凭据。由网页管理员管理。MCP 支持状态、改名和独立 Client 在线更新。 |
 | 飞书/Lark 应用区域、应用凭据、Open ID 接收与回复授权 | 既有接收人也可通过飞书获得会话操作权限，授权归属网页管理员。MCP 可查看公开配置、关注会话、切换投递策略、修改目标简称和使用已配置的测试投递。 |
-| 会话、完成通知实时推送 | 网页通过 SSE 持续订阅，MCP 提供快照读取及关闭通知的工具。 |
+| 会话、完成通知实时推送 | 网页通过 SSE 持续订阅。MCP 可读取快照、关闭通知，以及按投递请求批量等待轮次。 |
 | 文件预览、截图和导出 | MCP 返回结构化预览或分段文件字节，浏览器负责渲染、文件保存和沙箱执行可视化页面。 |
 | 草稿、主题、布局、全览分屏、滚动位置、唤醒锁和剪贴板 | 状态或能力位于浏览器标签页、浏览器存储或设备。 |
 | 接手会话、插入文件路径和 Git 审查等编辑器快捷操作 | 网页在本地拼接提示词。MCP 调用方可读取相同的会话、文件和 Git 数据，再提交自己的提示词。 |
