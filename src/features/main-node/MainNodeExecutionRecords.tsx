@@ -4,7 +4,7 @@ import { mainNodeExecutionPreview } from '../../control-types';
 import { date, relative, time } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
-import type { Session, User } from '../../types';
+import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
@@ -23,14 +23,18 @@ const unavailable = {
 export function MainNodeExecutionRecords({
   revision,
   sessionId,
+  sessionTitle,
   online,
+  enabled = true,
   sheet,
   executionCount,
   onOpen,
 }: {
   revision: string;
   sessionId: string;
+  sessionTitle?: string;
   online: boolean;
+  enabled?: boolean;
   sheet?: { open: boolean; onClose: () => void };
   executionCount: ExecutionCountProps;
   onOpen: (execution: ExecutionSelection) => void;
@@ -40,6 +44,7 @@ export function MainNodeExecutionRecords({
     revision,
     sessionId,
     online,
+    enabled && (!sheet || sheet.open),
   );
   const records = snapshot?.records ?? [];
   const messages = {
@@ -84,7 +89,7 @@ export function MainNodeExecutionRecords({
                       aria-haspopup="dialog"
                       onClick={(event) => {
                         event.currentTarget.focus({ preventScroll: true });
-                        onOpen({ workspaceId, sessionId, workspaceName, offset });
+                        onOpen({ workspaceId, sessionId, workspaceName });
                       }}
                     >
                       {title}
@@ -166,6 +171,7 @@ export function MainNodeExecutionRecords({
           <ExecutionDialog
             className="main-node-records-sheet"
             title="执行记录"
+            subtitle={sessionTitle}
             executionCount={executionCount}
             onClose={sheet.onClose}
           >
@@ -191,20 +197,22 @@ export function MainNodeExecutionDetail({
   taskWatches,
   onClose,
   onOpenOverview,
+  suspended = false,
 }: {
   execution: ExecutionSelection;
   workspace?: ManagedWorkspace;
   user: User;
   taskWatches: ReturnType<typeof useTaskWatches>;
   onClose: () => void;
-  onOpenOverview: (session: Session) => void;
+  onOpenOverview?: () => void;
+  suspended?: boolean;
 }) {
   const [notice, setNotice] = useState('');
   const mounted = useRef(false);
   const mobile = useMediaQuery('(max-width: 760px)');
   const name = workspace?.name ?? workspaceName;
   const online = !!workspace?.online;
-  const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online });
+  const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online && !suspended });
   const { page } = detail;
   useLayoutEffect(() => {
     mounted.current = true;
@@ -219,7 +227,7 @@ export function MainNodeExecutionDetail({
     <ExecutionDialog
       className="main-node-execution-detail"
       title="执行会话详情"
-      workspaceName={name}
+      subtitle={name}
       hideHeader={mobile}
       onClose={onClose}
     >
@@ -231,7 +239,7 @@ export function MainNodeExecutionDetail({
         showWorkspaceInHeader
         onBack={mobile ? onClose : undefined}
         backLabel="关闭执行会话详情"
-        onOpenOverview={page && workspace ? () => onOpenOverview(page.session) : undefined}
+        onOpenOverview={page && workspace ? onOpenOverview : undefined}
         taskWatch={taskWatches.forSession(workspaceId, sessionId, page?.session.archived)}
         connected={online}
         offline={!online}
@@ -260,7 +268,7 @@ export function MainNodeExecutionDetail({
 function ExecutionDialog({
   className,
   title,
-  workspaceName,
+  subtitle,
   executionCount,
   hideHeader,
   children,
@@ -268,7 +276,7 @@ function ExecutionDialog({
 }: {
   className: string;
   title: string;
-  workspaceName?: string;
+  subtitle?: string;
   executionCount?: ExecutionCountProps;
   hideHeader?: boolean;
   children: ReactNode;
@@ -298,7 +306,7 @@ function ExecutionDialog({
       {!hideHeader && <header className="main-node-execution-dialog-header">
         <h2 id={heading}>{title}</h2>
         {executionCount && <ExecutionCount {...executionCount} descriptionId={countId} />}
-        {workspaceName && <span title={workspaceName}>{workspaceName}</span>}
+        {subtitle && <span title={subtitle}>{subtitle}</span>}
         <button type="button" className="icon-button" aria-label={`关闭${title}`} onClick={onClose}>
           <X size={18} aria-hidden="true" />
         </button>

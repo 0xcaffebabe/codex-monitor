@@ -11,7 +11,7 @@ import { cx } from '../../shared/format';
 import { Brand } from '../../shared/ui/Brand';
 import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
-import type { Session, User } from '../../types';
+import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { closeMainNodeOverview, mainNodePath, navigateMainNode, openMainNodeOverview } from '../../workspace-scope';
 import { useTaskWatches } from '../attention/useTaskWatches';
@@ -23,9 +23,9 @@ import { TaskDock } from '../workspace/TaskDock';
 import type { WorkspaceAction } from '../workspace/WorkspaceActions';
 import { useDesktopLayout } from '../workspace/useDesktopLayout';
 import { useWorkspaces } from '../workspaces/useWorkspaces';
-import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
+import { ExecutionCount, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { MainNodeExecutionDetail, MainNodeExecutionRecords } from './MainNodeExecutionRecords';
-import { MainNodeOverview, type OverviewExecution } from './MainNodeOverview';
+import { MainNodeOverview } from './MainNodeOverview';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcuts } from './MainNodeShortcuts';
 import {
@@ -38,12 +38,15 @@ import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import type { ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeRunningSessions, useMainNodeSessionList } from './useMainNodeSessionList';
 
-function follow(event: MouseEvent<HTMLAnchorElement>, url: string, onFollow?: () => void) {
+function follow(
+  event: MouseEvent<HTMLAnchorElement>,
+  url: string,
+  navigate: (url: string) => void = navigateMainNode,
+) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
     return;
   event.preventDefault();
-  onFollow?.();
-  navigateMainNode(url);
+  navigate(url);
 }
 
 function returnToMainNodeList() {
@@ -245,45 +248,30 @@ function MainNodeWorkspace({
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
   const list = useMainNodeSessionList(target, workspace, creating && admin);
-  const detail = useSessionDetail(selected, target.workspaceId, { poll: true, enabled: online });
+  const detail = useSessionDetail(selected, target.workspaceId, { poll: true, enabled: online && !overview });
   const page = detail.page && isMainNodeSession(detail.page.session, target.projectPath)
     ? detail.page
     : undefined;
   const listed = list.sessions.find(({ id }) => id === selected);
   const counts = useMainNodeExecutionCounts(target.revision, online, selected && !listed ? [selected] : []);
-  const activities = new Map(list.sessions.map(({ id, executionActivity }) => [id, executionActivity]));
-  if (selected && !listed) activities.set(selected, counts.activities[selected]);
   const [selectedExecution, setSelectedExecution] = useState<{ mainId: string; execution: ExecutionSelection }>();
   const execution = selectedExecution && selectedExecution.mainId === selected ? selectedExecution.execution : undefined;
   const recordsInSheet = useMediaQuery('(max-width: 1100px)');
   const [recordsFor, setRecordsFor] = useState<string>();
   const recordsOpen = !!selected && recordsFor === selected;
-  const [overviewEntry, setOverviewEntry] = useState<{
-    source?: string;
-    main?: Session;
-    execution?: OverviewExecution;
-  }>();
-  const entry = overviewEntry?.source === selected ? overviewEntry : undefined;
   useEffect(() => {
     if (recordsFor && (!recordsInSheet || recordsFor !== selected)) setRecordsFor(undefined);
     if (selectedExecution && selectedExecution.mainId !== selected) setSelectedExecution(undefined);
   }, [recordsFor, recordsInSheet, selected, selectedExecution]);
   const composeUrl = `/api/main-node/${target.revision}/sessions`;
-  const firstMain = list.sessions.find((session) => isMainNodeSession(session, target.projectPath));
   const executionWorkspace = workspaces.find(({ id }) => id === execution?.workspaceId);
 
-  function showOverview(main?: Session, execution?: OverviewExecution) {
-    setOverviewEntry({ source: selected, main, execution });
-    openMainNodeOverview();
-  }
-  function openOverviewSession(mainId: string, nextExecution?: ExecutionSelection) {
-    if (nextExecution) setSelectedExecution({ mainId, execution: nextExecution });
-    else {
-      setSelectedExecution(undefined);
-      setRecordsFor(undefined);
-    }
-    if (mainId === selected) closeMainNodeOverview();
-    else navigateMainNode(link(mainId), true);
+  function openOverviewSession(href: string) {
+    setSelectedExecution(undefined);
+    setRecordsFor(undefined);
+    layout.closeSessionDrawer();
+    if (href === link(selected)) closeMainNodeOverview();
+    else navigateMainNode(href, true);
   }
 
   return (
@@ -315,8 +303,11 @@ function MainNodeWorkspace({
           online={online}
           selected={selected}
           link={link}
-          onFollow={(event, href) => follow(event, href, layout.closeSessionDrawer)}
-          onOpenOverview={() => showOverview(page?.session ?? firstMain)}
+          onFollow={(event, href) => follow(event, href, (url) => {
+            layout.closeSessionDrawer();
+            navigateMainNode(url);
+          })}
+          onOpenOverview={openMainNodeOverview}
         />
         {creating && admin && (
           <MainNodeDraft
@@ -341,18 +332,18 @@ function MainNodeWorkspace({
             page={page}
             taskWatches={taskWatches}
             activeSessions={list.activeSessions}
-            executionCount={listed ? {
-              count: listed.executionCount,
-              state: !online ? 'source-offline' : list.cached ? 'source-unavailable' : listed.executionState,
-            } : { count: counts.counts[selected], state: counts.state }}
-            executionActivity={activities.get(selected)}
+            executionCount={listed
+              ? sessionExecutionCount(listed, online, list.cached)
+              : { count: counts.counts[selected], state: counts.state }}
+            executionActivity={listed ? listed.executionActivity : counts.activities[selected]}
             canSend={canSend}
             composeUrl={composeUrl}
             notify={notify}
             recordsSheet={recordsInSheet ? { open: recordsOpen, onClose: () => setRecordsFor(undefined) } : undefined}
+            readExecutionRecords={!overview}
             onShowRecords={() => setRecordsFor(selected)}
             onOpenExecution={(execution) => setSelectedExecution({ mainId: selected, execution })}
-            onOpenOverview={() => showOverview(page?.session)}
+            onOpenOverview={openMainNodeOverview}
             onMessageSent={() => void list.loadList(false, true)}
           />
         )}
@@ -364,23 +355,24 @@ function MainNodeWorkspace({
           workspace={executionWorkspace}
           user={user}
           taskWatches={taskWatches}
+          suspended={overview}
           onClose={() => setSelectedExecution(undefined)}
-          onOpenOverview={(session) => showOverview(page.session, { selection: execution, session })}
+          onOpenOverview={openMainNodeOverview}
         />
       )}
       {overview && (
         <MainNodeOverview
           user={user}
-          target={target}
-          workspace={workspace}
+          revision={target.revision}
+          targetLabel={`${workspace?.name ?? target.workspaceId} / ${target.projectName}`}
+          online={online}
           workspaces={workspaces}
-          main={selected ? page?.session : entry?.main ?? firstMain}
-          activities={activities}
-          execution={entry?.execution}
-          canSend={canSend}
+          list={list}
+          selected={selected}
           taskWatches={taskWatches}
+          link={link}
+          onFollow={(event, href) => follow(event, href, openOverviewSession)}
           onClose={closeMainNodeOverview}
-          onOpenSession={openOverviewSession}
         />
       )}
     </>
@@ -451,6 +443,7 @@ function MainNodeDetail({
   composeUrl,
   notify,
   recordsSheet,
+  readExecutionRecords,
   onShowRecords,
   onOpenExecution,
   onOpenOverview,
@@ -470,6 +463,7 @@ function MainNodeDetail({
   composeUrl: string;
   notify: (message: string) => void;
   recordsSheet?: { open: boolean; onClose: () => void };
+  readExecutionRecords: boolean;
   onShowRecords: () => void;
   onOpenExecution: (execution: ExecutionSelection) => void;
   onOpenOverview: () => void;
@@ -537,6 +531,7 @@ function MainNodeDetail({
           revision={target.revision}
           sessionId={sessionId}
           online={online}
+          enabled={readExecutionRecords}
           executionCount={executionCount}
           sheet={recordsSheet}
           onOpen={onOpenExecution}

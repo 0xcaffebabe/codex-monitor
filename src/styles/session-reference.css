@@ -24,9 +24,6 @@
   margin: 0;
   min-width: 0;
 }
-.session-reference-filters .search-box:only-child {
-  grid-column: 1 / -1;
-}
 
 .session-reference-filters select {
   min-width: 0;

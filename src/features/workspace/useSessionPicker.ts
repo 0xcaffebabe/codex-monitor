@@ -3,11 +3,7 @@ import { api } from '../../api';
 import type { ManagedWorkspace } from '../../workspaces';
 import { useSessionList } from './useSessionList';
 
-export function useSessionPicker(
-  includeArchived: boolean,
-  providedWorkspaces?: ManagedWorkspace[],
-  project = '',
-) {
+export function useSessionPicker(includeArchived: boolean, providedWorkspaces?: ManagedWorkspace[]) {
   const [loadedWorkspaces, setWorkspaces] = useState<ManagedWorkspace[]>([]);
   const workspaces = providedWorkspaces ?? loadedWorkspaces;
   const fetchWorkspaces = providedWorkspaces === undefined;
@@ -50,9 +46,9 @@ export function useSessionPicker(
   }, [query]);
   const list = useSessionList({
     query: search,
-    project,
+    project: '',
     tab: 'all',
-    subagents: includeArchived && !project,
+    subagents: includeArchived,
     archived: includeArchived ? 'all' : 'false',
     sort: includeArchived ? 'running' : 'recent',
     workspaces: workspaceId

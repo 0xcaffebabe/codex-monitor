@@ -83,7 +83,7 @@ export function Detail(
       resize?: { expanded: boolean; toggle: () => void };
       leading?: ReactNode;
       attention?: ReactNode;
-      onOpen?: () => void;
+      onOpen: () => void;
       onDismiss?: () => void;
     };
   },

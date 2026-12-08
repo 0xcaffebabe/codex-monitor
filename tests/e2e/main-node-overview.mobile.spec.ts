@@ -4,8 +4,12 @@ import path from 'node:path';
 import type { Locator } from '@playwright/test';
 import { appendExecutions, executionEvent } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
-import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
-import { expect, test } from './monitor.js';
+import {
+  captureMainNodeList,
+  observeMainNodeExecutionReads,
+  openMainNodeList,
+} from './main-node-sessions-fixture.js';
+import { expect, localTitle, test } from './monitor.js';
 
 const more = { name: '更多会话操作', exact: true };
 const outlineButton = { name: '展开对话目录', exact: true };
@@ -56,6 +60,76 @@ async function jumpToFirstPrompt(detail: Locator, outline: Locator, prompt: stri
 }
 
 for (const width of [320, 390]) {
+  test(`Main Node overview loads children only for the tapped row at ${width}px`, async ({
+    page,
+    signedIn: _signedIn,
+    local,
+    monitor,
+  }, info) => {
+    await page.setViewportSize({ width, height: width === 320 ? 720 : 844 });
+    const targetTitle = '跨空间执行会话';
+    const target = await monitor.addWorkspace('执行工作空间', targetTitle);
+    target.data.append('跨空间子会话的最新动态。');
+    appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
+    local.data.state
+      .prepare('UPDATE threads SET cwd=? WHERE id=?')
+      .run(path.join(local.data.root, 'other-project'), ids.outside);
+    const reads = observeMainNodeExecutionReads(page);
+    const list = await openMainNodeList(page, local.id);
+    await list.getByRole('button', { name: '全览', exact: true }).tap();
+    const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    const table = overview.getByRole('table', { name: '主会话表格' });
+    const otherTitle = '检查旧版本会话解析';
+    const rowA = table.getByRole('row', { name: new RegExp(localTitle) });
+    const rowB = table.getByRole('row', { name: new RegExp(otherTitle) });
+    const childrenA = rowA.getByRole('button', { name: '子会话', exact: true });
+    const childrenB = rowB.getByRole('button', { name: '子会话', exact: true });
+    await expect(rowA).toHaveCount(1);
+    await expect(rowB).toHaveCount(1);
+    for (const button of [
+      childrenA,
+      childrenB,
+      overview.getByRole('button', { name: '退出全览' }),
+    ]) {
+      await expect(button).toBeInViewport({ ratio: 1 });
+      expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+    }
+    const dimensions = await table.evaluate((element) => ({
+      tableOverflow: element.scrollWidth - element.clientWidth,
+      pageWidth: document.documentElement.scrollWidth,
+    }));
+    expect(dimensions).toEqual({ tableOverflow: 0, pageWidth: width });
+    await expect(table.getByText(targetTitle, { exact: true })).toHaveCount(0);
+    expect(reads).toEqual([]);
+    await captureMainNodeList(page, info, `main-node-overview-table-${width}px`);
+
+    const records = overview.getByRole('dialog', { name: '执行记录', exact: true });
+    await childrenA.tap();
+    const entry = records.getByRole('button', { name: targetTitle, exact: true });
+    await expect(records.getByText('跨空间子会话的最新动态。')).toBeVisible();
+    expect(reads).toEqual([{ parentId: ids.modern, offset: 0 }]);
+    await entry.tap();
+    const execution = overview.getByRole('dialog', { name: '执行会话详情', exact: true });
+    await expect(execution.getByRole('heading', { name: targetTitle })).toBeVisible();
+    await execution.getByRole('button', { name: '关闭执行会话详情' }).tap();
+    await expect(entry).toBeFocused();
+    await records.getByRole('button', { name: '关闭执行记录' }).tap();
+    await expect(childrenA).toBeFocused();
+    const afterA = reads.length;
+
+    await childrenB.tap();
+    await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
+    expect(reads.slice(afterA)).toEqual([{ parentId: ids.legacy, offset: 0 }]);
+    await records.getByRole('button', { name: '关闭执行记录' }).tap();
+    await expect(childrenB).toBeFocused();
+    const afterB = reads.length;
+    await rowB.getByRole('link', { name: otherTitle, exact: true }).tap();
+    await expect(overview).toBeHidden();
+    const detail = page.getByRole('region', { name: '会话详情', exact: true });
+    await expect(detail.getByRole('heading', { name: otherTitle, exact: true })).toBeVisible();
+    expect(reads).toHaveLength(afterB);
+  });
+
   test(`Main Node mobile session headers operate on the active session at ${width}px`, async ({
     page,
     signedIn: _signedIn,
@@ -85,6 +159,7 @@ for (const width of [320, 390]) {
       );
     local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(mainTitle, ids.modern);
     appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
+    const reads = observeMainNodeExecutionReads(page);
 
     const list = await openMainNodeList(page, local.id);
     await list.getByRole('link', { name: mainTitle, exact: true }).tap();
@@ -151,10 +226,17 @@ for (const width of [320, 390]) {
     await execution.getByRole('button', more).tap();
     await execution.getByRole('button', { name: '打开任务全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
-    await expect(overview.getByRole('heading', { name: targetTitle, exact: true })).toBeVisible();
-    const switcher = overview.getByRole('navigation', { name: '全览会话' });
-    await switcher.getByRole('button', { name: new RegExp(mainTitle) }).tap();
-    await expect(overview.getByRole('heading', { name: mainTitle, exact: true })).toBeVisible();
+    const table = overview.getByRole('table', { name: '主会话表格' });
+    await expect(table.getByRole('link', { name: mainTitle, exact: true })).toBeVisible();
+    const readCount = reads.length;
+    await expect(
+      table.getByRole('link', { name: '检查旧版本会话解析', exact: true }),
+    ).toBeVisible();
+    await expect(overview.getByRole('dialog', { name: '执行记录' })).toHaveCount(0);
+    await expect(overview.getByText(targetTitle, { exact: true })).toHaveCount(0);
+    await overview.getByRole('textbox', { name: '搜索主会话' }).fill(mainTitle);
+    await expect(table.getByRole('link')).toHaveCount(1);
+    expect(reads).toHaveLength(readCount);
     const exit = overview.getByRole('button', { name: '退出全览' });
     await expect(exit).toBeInViewport({ ratio: 1 });
     await exit.tap();

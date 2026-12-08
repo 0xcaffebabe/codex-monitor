@@ -21,3 +21,15 @@ export async function captureMainNodeList(page: Page, info: TestInfo, name: stri
   await page.screenshot({ path, animations: 'disabled' });
   await info.attach(name, { path, contentType: 'image/png' });
 }
+
+export function observeMainNodeExecutionReads(page: Page) {
+  const reads: { parentId: string; offset: number }[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    const match = url.pathname.match(/^\/api\/main-node\/[^/]+\/sessions\/([^/]+)\/executions$/u);
+    if (match && request.method() === 'GET') {
+      reads.push({ parentId: match[1], offset: Number(url.searchParams.get('offset')) });
+    }
+  });
+  return reads;
+}

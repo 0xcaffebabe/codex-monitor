@@ -71,7 +71,7 @@ export function DetailHeader({
     leading?: ReactNode;
     attention?: ReactNode;
     composer?: ReactNode;
-    onOpen?: () => void;
+    onOpen: () => void;
     onDismiss?: () => void;
     resize?: { expanded: boolean; toggle: () => void };
   };
@@ -162,7 +162,7 @@ export function DetailHeader({
                       <Info size={16} />
                       会话信息
                     </button>
-                    {overview?.onOpen && (
+                    {overview && (
                       <button onClick={run(overview.onOpen)}>
                         <ArrowUpRight size={16} />
                         打开会话详情

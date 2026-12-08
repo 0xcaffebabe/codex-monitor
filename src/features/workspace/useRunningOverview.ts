@@ -21,8 +21,8 @@ function readTaskOrder(storageKey: string): string[] {
 }
 
 /** Track panes for this visit while preserving only explicit user reordering across visits. */
-export function useRunningOverview(userId: string, active: OverviewTask[], scopeId?: string) {
-  const storageKey = `codex-monitor.overview-order.v1.${userId}${scopeId ? '.' + scopeId : ''}`;
+export function useRunningOverview(userId: string, active: OverviewTask[]) {
+  const storageKey = `codex-monitor.overview-order.v1.${userId}`;
   const layoutKey = `codex-monitor.overview-layout.${userId}`;
   const [layout, setLayout] = useState(() => readLayout(layoutKey));
   const [trackedTasks, setTrackedTasks] = useState(active);
@@ -30,21 +30,18 @@ export function useRunningOverview(userId: string, active: OverviewTask[], scope
   const [sortStatus, setSortStatus] = useState('');
 
   useEffect(() => {
-    if (scopeId) return;
     setTrackedTasks((previous) => {
       const known = new Set(previous.map(taskKey));
       const added = active.filter((task) => !known.has(taskKey(task)));
       return added.length ? [...previous, ...added] : previous;
     });
-  }, [active, scopeId]);
+  }, [active]);
 
-  // Scoped callers supply the current set of permitted panes, including history.
-  const visibleTasks = scopeId ? active : trackedTasks;
   const tasks = useMemo(() => {
     const rank = new Map(preferredOrder.map((key, index) => [key, index]));
     const position = (task: OverviewTask) => rank.get(taskKey(task)) ?? preferredOrder.length;
-    return [...visibleTasks].sort((left, right) => position(left) - position(right));
-  }, [visibleTasks, preferredOrder]);
+    return [...trackedTasks].sort((left, right) => position(left) - position(right));
+  }, [trackedTasks, preferredOrder]);
   const current = new Map(active.map((item) => [taskKey(item), item]));
 
   function changeLayout(next: OverviewLayout) {

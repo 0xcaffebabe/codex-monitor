@@ -12,7 +12,6 @@ export type ExecutionSelection = {
   workspaceId: string;
   sessionId: string;
   workspaceName: string;
-  offset: number;
 };
 
 type Snapshot = {
@@ -28,12 +27,12 @@ export function useMainNodeExecutions(
   revision: string,
   sessionId: string,
   online: boolean,
-  initialOffset = 0,
+  enabled: boolean,
 ) {
-  const [offset, setOffset] = useState(initialOffset);
+  const [offset, setOffset] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
   useEffect(() => {
-    if (!online) return;
+    if (!online || !enabled) return;
     const controller = new AbortController();
     const url = `/api/main-node/${revision}/sessions/${sessionId}/executions?offset=${offset}`;
     let busy = false;
@@ -77,7 +76,7 @@ export function useMainNodeExecutions(
       clearInterval(timer);
       controller.abort();
     };
-  }, [offset, online, revision, sessionId]);
+  }, [enabled, offset, online, revision, sessionId]);
 
   const current = snapshot?.offset === offset ? snapshot : undefined;
   return {

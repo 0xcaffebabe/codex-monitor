@@ -344,17 +344,6 @@
 .main-node-execution-detail > .detail-panel {
   min-height: 0;
 }
-.main-node-overview-footer {
-  display: grid;
-  flex: 0 0 auto;
-  justify-items: center;
-  gap: 6px;
-  color: var(--muted);
-  font-size: var(--font-meta);
-}
-.main-node-overview-footer:empty {
-  display: none;
-}
 @media (min-width: 761px) {
   .main-node {
     --session-list-width: clamp(216px, 20%, 300px);
@@ -477,9 +466,5 @@
   :is(.main-node .content, .main-node-execution-detail) > .detail-panel .detail-actions {
     grid-area: 1 / 3;
     margin-inline-end: 0;
-  }
-  .main-node-overview-footer button {
-    min-width: 44px;
-    min-height: 44px;
   }
 }

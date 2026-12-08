@@ -4,7 +4,7 @@ import path from 'node:path';
 import { projectId } from '../control-fixture.js';
 import { appendExecutions, executionEvent, executionLog } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
-import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
+import { captureMainNodeList, observeMainNodeExecutionReads, openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
@@ -364,17 +364,22 @@ test('Main Node rolls up every execution page before filtering and sorting paren
   await detail.getByRole('button', { name: '更多会话操作' }).click();
   await detail.getByRole('button', { name: '打开任务全览' }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
-  const pane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
-  await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
-  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(completedTime));
+  const row = overview.getByRole('row', { name: new RegExp(localTitle) });
+  await expect(row.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(row.locator('time')).toHaveAttribute('datetime', timestamp(completedTime));
+  const reads = observeMainNodeExecutionReads(page);
+  await overview.getByRole('button', { name: '全部', exact: true }).click();
 
   complete(first, ids.modern, progressTime);
   touch(first, ids.modern, progressTime);
-  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
-  await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
+  await expect(row.locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await expect(row.getByText('进行中', { exact: true })).toBeVisible();
   complete(later, ids.modern, now - 3 * minute);
-  await expect(metadata(pane).getByText('已完成', { exact: true })).toBeVisible();
-  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await expect(row.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(row.locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await overview.getByRole('button', { name: '进行中', exact: true }).click();
+  await expect(row).toHaveCount(0);
+  expect(reads).toEqual([]);
   await overview.getByRole('button', { name: '退出全览' }).click();
   await expect(metadata(detail).getByText('已完成', { exact: true })).toBeVisible();
   await expect(metadata(detail).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));

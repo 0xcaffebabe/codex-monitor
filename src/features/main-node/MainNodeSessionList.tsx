@@ -1,9 +1,10 @@
 import { ChevronDown, LayoutGrid, LoaderCircle, Radio, Search, TriangleAlert } from 'lucide-react';
-import { Fragment, useEffect, type MouseEvent, type RefObject } from 'react';
+import { Fragment, useEffect, useId, type MouseEvent, type RefObject } from 'react';
+import type { MainNodeSession } from '../../control-types';
 import { relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { SessionSearch } from '../workspace/SessionSearch';
-import { ExecutionCount } from './ExecutionCount';
+import { ExecutionCount, sessionExecutionCount } from './ExecutionCount';
 import type { useMainNodeSessionList } from './useMainNodeSessionList';
 
 const filters = [
@@ -20,6 +21,7 @@ export function MainNodeSessionList({
   link,
   onFollow,
   onOpenOverview,
+  table,
 }: {
   searchRef: RefObject<HTMLInputElement | null>;
   list: ReturnType<typeof useMainNodeSessionList>;
@@ -27,7 +29,8 @@ export function MainNodeSessionList({
   selected?: string;
   link: (id: string) => string;
   onFollow: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
-  onOpenOverview: () => void;
+  onOpenOverview?: () => void;
+  table?: { openFor?: string; onOpenChildren: (session: MainNodeSession) => void };
 }) {
   const {
     rows,
@@ -42,6 +45,7 @@ export function MainNodeSessionList({
     cached,
     loadList,
   } = list;
+  const listId = useId();
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       const input = searchRef.current;
@@ -51,10 +55,13 @@ export function MainNodeSessionList({
         setSearch('');
       }
       if (event.key !== '/' || event.ctrlKey || event.altKey || event.metaKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const dialog = input.closest('dialog[open]');
+      if (target?.closest('input, textarea, select, [contenteditable]')) return;
       if (
-        (event.target instanceof HTMLElement &&
-          event.target.closest('input, textarea, select, [contenteditable]')) ||
-        document.querySelector('dialog[open], [aria-modal="true"]')
+        dialog
+          ? target?.closest('dialog[open]') !== dialog
+          : document.querySelector('dialog[open], [aria-modal="true"]')
       )
         return;
       event.preventDefault();
@@ -76,18 +83,115 @@ export function MainNodeSessionList({
           : filter === 'archived'
             ? '此项目暂无已归档的主会话。'
             : '此项目暂无主会话。';
+  const entries = rows.map(({ session, heading }) => {
+    const href = link(session.id);
+    const title = session.title || '未命名会话';
+    const titleId = `${listId}-${session.id}-title`;
+    const metaId = `${titleId}-meta`;
+    const countId = `${titleId}-executions`;
+    const count = sessionExecutionCount(session, online, cached);
+    const updatedAt = session.updatedAt > 0 ? new Date(session.updatedAt) : undefined;
+    const pendingApproval = online && session.hasPendingApproval;
+    const status = (
+      <>
+        <Status status={pendingApproval ? 'pending-approval' : session.status} />
+        {pendingApproval && session.executionActivity?.running && <Status status="running" />}
+        {session.archived && <span className="main-node-archived">已归档</span>}
+      </>
+    );
+    const updated = updatedAt && (
+      <time dateTime={updatedAt.toISOString()} title={updatedAt.toLocaleString('zh-CN')}>
+        {relative(session.updatedAt)}
+      </time>
+    );
+    const sessionLink = {
+      href,
+      'aria-current': session.id === selected ? ('page' as const) : undefined,
+      onClick: (event: MouseEvent<HTMLAnchorElement>) => onFollow(event, href),
+    };
+    if (table) {
+      return (
+        <tr key={session.id}>
+          <th scope="row">
+            <a className="main-node-overview-title" title={title} {...sessionLink}>
+              <span>{title}</span>
+            </a>
+          </th>
+          <td>
+            <div className="main-node-overview-status">{status}</div>
+          </td>
+          <td>{updated ?? '—'}</td>
+          <td>
+            <button
+              type="button"
+              className="main-node-children-trigger"
+              aria-haspopup="dialog"
+              aria-expanded={table.openFor === session.id}
+              aria-describedby={countId}
+              onClick={(event) => {
+                event.currentTarget.focus({ preventScroll: true });
+                table.onOpenChildren(session);
+              }}
+            >
+              子会话
+              <ExecutionCount {...count} descriptionId={countId} />
+            </button>
+          </td>
+        </tr>
+      );
+    }
+    return (
+      <Fragment key={session.id}>
+        {heading && (
+          <h3 className="group-label main-node-group">
+            {heading}
+            {heading === '正在进行' && <Radio size={13} aria-hidden="true" />}
+          </h3>
+        )}
+        <a
+          className="main-node-session-link"
+          aria-labelledby={titleId}
+          aria-describedby={`${metaId} ${countId}`}
+          {...sessionLink}
+        >
+          <span className="main-node-session-title">
+            <strong id={titleId} title={title}>
+              {title}
+            </strong>
+            <ExecutionCount {...count} descriptionId={countId} icon />
+          </span>
+          <span id={metaId} className="main-node-session-meta">
+            {status}
+            {updated}
+          </span>
+        </a>
+      </Fragment>
+    );
+  });
   return (
-    <section id="workspace-sessions" className="session-panel main-node-sessions" aria-label="主会话列表">
+    <section
+      id={table ? undefined : 'workspace-sessions'}
+      className="session-panel main-node-sessions"
+      aria-label="主会话列表"
+    >
       <header className="main-node-list-controls">
         <div className="list-heading main-node-list-heading">
           <h2>主会话</h2>
           <span className="count" aria-live="polite" aria-atomic="true">
             {totalLabel}
           </span>
-          <button type="button" className="running-overview-trigger" title="任务全览" aria-haspopup="dialog" onClick={onOpenOverview}>
-            <LayoutGrid size={15} aria-hidden="true" />
-            全览
-          </button>
+          {onOpenOverview && (
+            <button
+              type="button"
+              className="running-overview-trigger"
+              title="任务全览"
+              aria-haspopup="dialog"
+              onClick={onOpenOverview}
+            >
+              <LayoutGrid size={15} aria-hidden="true" />
+              全览
+            </button>
+          )}
         </div>
         <SessionSearch
           inputRef={searchRef}
@@ -139,60 +243,21 @@ export function MainNodeSessionList({
               </p>
             )
           ))}
-        {rows.map(({ session, heading }) => {
-          const href = link(session.id);
-          const title = session.title || '未命名会话';
-          const titleId = `main-node-session-${session.id}-title`;
-          const metaId = `main-node-session-${session.id}-meta`;
-          const countId = `main-node-session-${session.id}-executions`;
-          const updatedAt = session.updatedAt > 0 ? new Date(session.updatedAt) : undefined;
-          const pendingApproval = online && session.hasPendingApproval;
-          return (
-            <Fragment key={session.id}>
-              {heading && (
-                <h3 className="group-label main-node-group">
-                  {heading}
-                  {heading === '正在进行' && <Radio size={13} aria-hidden="true" />}
-                </h3>
-              )}
-              <a
-                className="main-node-session-link"
-                href={href}
-                aria-labelledby={titleId}
-                aria-describedby={`${metaId} ${countId}`}
-                aria-current={session.id === selected ? 'page' : undefined}
-                onClick={(event) => onFollow(event, href)}
-              >
-                <span className="main-node-session-title">
-                  <strong id={titleId} title={title}>
-                    {title}
-                  </strong>
-                  <ExecutionCount
-                    count={session.executionCount}
-                    state={!online ? 'source-offline' : cached ? 'source-unavailable' : session.executionState}
-                    descriptionId={countId}
-                    icon
-                  />
-                </span>
-                <span id={metaId} className="main-node-session-meta">
-                  <Status
-                    status={pendingApproval ? 'pending-approval' : session.status}
-                  />
-                  {pendingApproval && session.executionActivity?.running && <Status status="running" />}
-                  {session.archived && <span className="main-node-archived">已归档</span>}
-                  {updatedAt && (
-                    <time
-                      dateTime={updatedAt.toISOString()}
-                      title={updatedAt.toLocaleString('zh-CN')}
-                    >
-                      {relative(session.updatedAt)}
-                    </time>
-                  )}
-                </span>
-              </a>
-            </Fragment>
-          );
-        })}
+        {table ? (
+          <table className="main-node-overview-table" aria-label="主会话表格">
+            <thead>
+              <tr>
+                <th scope="col">主会话标题</th>
+                <th scope="col">状态</th>
+                <th scope="col">更新时间</th>
+                <th scope="col">子会话</th>
+              </tr>
+            </thead>
+            <tbody>{entries}</tbody>
+          </table>
+        ) : (
+          entries
+        )}
         {hasMore && (
           <div className="main-node-list-pagination">
             {online && !cached && !error && (

@@ -1,5 +1,5 @@
 import { List } from 'lucide-react';
-import type { MainNodeExecutionCount } from '../../control-types';
+import type { MainNodeExecutionCount, MainNodeSession } from '../../control-types';
 import type { ExecutionCountState } from './useMainNodeExecutionCounts';
 
 const unavailable = {
@@ -12,6 +12,17 @@ const unavailable = {
 };
 
 export type ExecutionCountProps = { count?: MainNodeExecutionCount; state: ExecutionCountState };
+
+export function sessionExecutionCount(
+  session: MainNodeSession,
+  online: boolean,
+  cached: boolean,
+): ExecutionCountProps {
+  return {
+    count: session.executionCount,
+    state: !online ? 'source-offline' : cached ? 'source-unavailable' : session.executionState,
+  };
+}
 
 export function ExecutionCount({
   count,
