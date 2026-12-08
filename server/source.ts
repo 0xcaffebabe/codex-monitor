@@ -22,6 +22,7 @@ import { displayItemSql } from './source/sql.js';
 import { CompletionReader, type SessionCompletion } from './source/completions.js';
 import { InputRequestReader } from './source/input-requests.js';
 import { ComputerUseReader } from './source/computer-use.js';
+import { MainNodeExecutionReader } from './source/main-node-executions.js';
 import type { SessionScope } from './session-scope.js';
 import { historyTurnTiming } from './source/turn-timing.js';
 
@@ -35,6 +36,7 @@ export class CodexSource {
   private completionReader: CompletionReader;
   private inputRequestReader: InputRequestReader;
   private computerUseReader: ComputerUseReader;
+  private executionReader: MainNodeExecutionReader;
   constructor(
     public home: string,
     private scope?: Pick<SessionScope, 'allows' | 'include'>,
@@ -46,6 +48,7 @@ export class CodexSource {
     this.completionReader = new CompletionReader(this.databases, this.rollouts);
     this.inputRequestReader = new InputRequestReader(this.databases, this.rollouts);
     this.computerUseReader = new ComputerUseReader(this.databases, this.rollouts);
+    this.executionReader = new MainNodeExecutionReader(this.rollouts);
   }
   refresh(force = false) {
     return this.index.refresh(force);
@@ -65,6 +68,11 @@ export class CodexSource {
   }
   get(id: string) {
     return this.index.get(id);
+  }
+  async mainNodeExecutions(id: string, project: string, offset: number) {
+    const session = await this.get(id);
+    if (!session || session.cwd !== project || session.subagent) return;
+    return this.executionReader.read(session, offset);
   }
   usageSessions() {
     return this.index.usageSessions();

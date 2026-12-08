@@ -1,9 +1,12 @@
 import { createReadStream } from 'node:fs';
 
-export const COMPUTER_USE_LINE_LIMIT = 32 * 1024 * 1024;
-
-/** Keep byte offsets so a selected screenshot needs only its own record, not another log scan. */
-export async function* computerUseRecords(file: string, start: number, size: number) {
+/** Read complete lines with byte offsets for incremental rollout readers. */
+export async function* completeRolloutLines(
+  file: string,
+  start: number,
+  size: number,
+  maxBytes: number,
+) {
   if (start >= size) return;
   const input = createReadStream(file, { start, end: size - 1 });
   let parts: Buffer[] = [],
@@ -12,7 +15,7 @@ export async function* computerUseRecords(file: string, start: number, size: num
     skipped = false;
   const take = (part: Buffer) => {
     bytes += part.length;
-    if (bytes > COMPUTER_USE_LINE_LIMIT) {
+    if (bytes > maxBytes) {
       parts = [];
       skipped = true;
     } else if (!skipped && part.length) parts.push(part);

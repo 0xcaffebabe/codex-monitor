@@ -207,3 +207,11 @@ MCP 验证凭据后接收限定大小的 Base64 请求，中心 Server 只负责
 发起调用的 Codex 通过原 App Server 连接发出 `mcpServer/elicitation/request`。Client 识别标记为 `mcp_tool_call`、无需输入字段且关联到轮次的表单，交由原网页审批列表。网页按发起方工作空间和会话授权，答复只作用于原请求。主动确认可允许本次或拒绝，轮次取消或超时按取消处理。
 
 审批显示服务、工具和参数。Monitor 附件上传的审批只投影文件信息与大小，原字节由 Codex 保留并在获准后发送。机器测试覆盖大附件、拒绝、取消、非审批表单、跨工作空间与实时角色校验。[Codex App Server 审批协议](https://learn.chatgpt.com/docs/app-server#mcp-server-elicitation-requests)
+
+## ADR-029 Main Node 从来源会话读取 MCP 执行记录
+
+来源 Client 在已授权会话的 rollout 中按完整行增量读取原生 `item_completed` 事件。提取 `codex-monitor` 的创建和续接工具调用，核对来源会话、轮次、请求 ID、目标工作空间及续接会话。成功回执确定目标。同一来源会话已有待确认投递时，匹配的后续回执也可确认。缓存和接口只传递投递标识、时间、次数和目标摘要。
+
+中心 Server 使用当前 Main Node 配置版本和真实项目路径限制来源。沿用登录设备授权和 Client 会话范围。按目标工作空间与会话归并显示，重试按工作空间和请求 ID 去重。目标 Client 通过现有会话索引提供标题、项目和会话状态。原会话链接按工作空间与会话 ID 定位，确切目标轮次关联见 A53。
+
+已有 rollout 可在升级后读取。完整功能需要新版 Server 页面、来源 Client 和目标 Client。旧目标 Client 仍可通过原会话链接查看详情。混合版本缺少接口时，任务台显示对应的升级提示。

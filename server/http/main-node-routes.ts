@@ -5,6 +5,7 @@ import type { MainNodeSettings, MainNodeTarget } from '../../src/control-types.j
 import type { WorkspaceAuth } from '../authorization.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
 import { admin, fail } from './access.js';
+import { installMainNodeExecutionRoute } from './main-node-execution-routes.js';
 
 const selection = z.strictObject({
   workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
@@ -74,6 +75,7 @@ export function installMainNodeRoutes(
   };
 
   app.get('/api/main-node', (_req, res) => res.json(settings()));
+  installMainNodeExecutionRoute(app, auth, gateway, target);
   app.put('/api/main-node', admin, async (req, res) => {
     const input = selection.safeParse(req.body);
     if (!input.success) return fail(res, 400, '请选择有效的工作空间与项目。');

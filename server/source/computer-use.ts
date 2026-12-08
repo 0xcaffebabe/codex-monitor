@@ -11,7 +11,9 @@ import {
   isComputerUseCall,
   screenshotMedia,
 } from './computer-use-parser.js';
-import { COMPUTER_USE_LINE_LIMIT, computerUseRecords } from './computer-use-log.js';
+import { completeRolloutLines } from './rollout-lines.js';
+
+const COMPUTER_USE_LINE_LIMIT = 32 * 1024 * 1024;
 
 type ImageLocation =
   | { kind: 'log'; offset: number; bytes: number; index: number }
@@ -173,7 +175,7 @@ export class ComputerUseReader {
     }
     if (file && stat) {
       try {
-        for await (const row of computerUseRecords(file, snapshot.offset, stat.size)) {
+        for await (const row of completeRolloutLines(file, snapshot.offset, stat.size, COMPUTER_USE_LINE_LIMIT)) {
           snapshot.offset = row.next;
           if (!row.line) {
             snapshot.warnings.add('部分记录过大，已跳过。');

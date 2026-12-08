@@ -7,6 +7,7 @@ import type { DesktopControl } from './desktop.js';
 import { createDesktopControl } from './desktop-control.js';
 import { DesktopWatchdog } from './desktop-watchdog.js';
 import { installSessionRoutes } from './http/session-routes.js';
+import { installWorkspaceExecutionRoutes } from './http/main-node-execution-routes.js';
 import { installSessionProcessRoutes } from './http/session-process-routes.js';
 import { windowsSessionProcesses } from './windows-session-processes.js';
 import { createMacOSSessionProcesses } from './macos-session-processes.js';
@@ -93,6 +94,7 @@ export function installWorkspaceRuntime(
     supportsProcessCleanup,
     control.projectPath,
   );
+  installWorkspaceExecutionRoutes(app, source);
   installUsageRoutes(app, usage);
   const desktopWatchdog = config.desktopAutoStart
     ? new DesktopWatchdog({
