@@ -1,26 +1,54 @@
 import { expect, test } from './monitor.js';
 
-test('an administrator can generate and revoke the global MCP token in settings', async ({ signedIn }) => {
+test('an administrator can copy an agent prompt with the current MCP token', async ({
+  signedIn,
+  context,
+  monitor,
+}) => {
   const { browserPage } = signedIn;
   const entry = browserPage.getByRole('button', { name: '设置与访问管理', exact: true });
   await entry.click();
   const mcp = browserPage.getByRole('region', { name: /^MCP / });
   const token = mcp.getByRole('textbox', { name: 'MCP token', exact: true });
+  const prompt = mcp.getByRole('textbox', { name: 'Agent 配置提示词', exact: true });
+  const copyPrompt = mcp.getByRole('button', { name: '复制提示词', exact: true });
   await expect(mcp.getByRole('heading')).toContainText('未启用');
+  await expect(copyPrompt).toHaveCount(0);
   await mcp.getByRole('button', { name: '生成 token', exact: true }).click();
   await expect(token).toHaveValue(/^cm_mcp_[A-Za-z0-9_-]{43}$/);
   const first = await token.inputValue();
+  const firstPrompt = await prompt.inputValue();
+  expect(firstPrompt).toContain('Streamable HTTP');
+  expect(firstPrompt).toContain(`url = "${monitor.url}/mcp"`);
+  expect(firstPrompt).toContain(`Authorization = "Bearer ${first}"`);
+  await context.grantPermissions(['clipboard-read', 'clipboard-write']);
+  await copyPrompt.click();
+  await expect
+    .poll(() => browserPage.evaluate(() => navigator.clipboard.readText()))
+    .toBe(firstPrompt);
 
   await browserPage.reload();
   await entry.click();
   await expect(mcp.getByRole('heading')).toContainText('已启用');
   await expect(token).toHaveCount(0);
+  await expect(prompt).toHaveCount(0);
+  await expect(copyPrompt).toHaveCount(0);
   await mcp.getByRole('button', { name: '重新生成 token', exact: true }).click();
   await expect(token).toHaveValue(/^cm_mcp_[A-Za-z0-9_-]{43}$/);
-  expect(await token.inputValue()).not.toBe(first);
+  const second = await token.inputValue();
+  expect(second).not.toBe(first);
+  const secondPrompt = await prompt.inputValue();
+  expect(secondPrompt).toContain(`Authorization = "Bearer ${second}"`);
+  expect(secondPrompt).not.toContain(first);
+  await copyPrompt.click();
+  await expect
+    .poll(() => browserPage.evaluate(() => navigator.clipboard.readText()))
+    .toBe(secondPrompt);
   await mcp.getByRole('button', { name: '撤销 token', exact: true }).click();
   await expect(mcp.getByRole('heading')).toContainText('未启用');
   await expect(token).toHaveCount(0);
+  await expect(prompt).toHaveCount(0);
+  await expect(copyPrompt).toHaveCount(0);
 });
 
 test('first-time setup, password login, remembered device and logout use the real account API', async ({

@@ -4,7 +4,9 @@ import { useMcpSettings } from './useMcpSettings';
 
 export function McpSettings({ notify }: { notify?: (message: string) => void }) {
   const titleId = useId();
-  const { url, issuedAt, token, pending, error, update, copy } = useMcpSettings(notify);
+  const promptId = useId();
+  const { url, issuedAt, token, agentPrompt, pending, error, update, copy } =
+    useMcpSettings(notify);
   return (
     <section aria-labelledby={titleId}>
       <h3 id={titleId}>
@@ -47,7 +49,7 @@ export function McpSettings({ notify }: { notify?: (message: string) => void }) 
       </div>
       {token && (
         <>
-          <p className="help">请复制并保存 token。关闭设置后，页面将只显示启用状态。</p>
+          <p className="help">请在关闭设置前复制 token 或配置提示词。</p>
           <div className="mcp-settings-actions">
             <input
               aria-label="MCP token"
@@ -59,6 +61,22 @@ export function McpSettings({ notify }: { notify?: (message: string) => void }) 
             <button type="button" className="secondary" onClick={() => void copy('token')}>
               复制 token
             </button>
+          </div>
+          <div className="mcp-settings-prompt">
+            <div className="mcp-settings-actions">
+              <label htmlFor={promptId}>Agent 配置提示词</label>
+              <button type="button" className="secondary" onClick={() => void copy('agentPrompt')}>
+                复制提示词
+              </button>
+            </div>
+            <textarea
+              id={promptId}
+              rows={6}
+              autoComplete="off"
+              spellCheck={false}
+              readOnly
+              value={agentPrompt}
+            />
           </div>
         </>
       )}

@@ -154,7 +154,9 @@ PM2 应用名为 `server`、工作目录为 Git 项目根目录时，管理员�
 
 ## MCP 接入
 
-管理员在 **设置与访问管理 → MCP** 生成 token，复制页面上的地址和 token。远程调用使用 Server 的 HTTPS 地址，例如 `https://monitor.example.com/mcp`。MCP 客户端选择 Streamable HTTP，每次请求携带 `Authorization: Bearer <token>`。接口支持 `2026-07-28` 和 `2025-11-25` 两个协议版本。
+管理员在 **设置与访问管理 → MCP** 生成 token，点击 **复制提示词** 后粘贴给 Agent。提示词包含当前 MCP 地址、Bearer token 和 Codex 配置示例，请求 Agent 保存配置并验证工具列表。关闭设置前可复制提示词或单独复制地址和 token。
+
+手动配置时，远程调用使用 Server 的 HTTPS 地址，例如 `https://monitor.example.com/mcp`。MCP 客户端选择 Streamable HTTP，每次请求携带 `Authorization: Bearer <token>`。接口支持 `2026-07-28` 和 `2025-11-25` 两个协议版本。
 
 同一个 token 可以调用全部工具并访问所有已注册工作空间。Server 保存 token 哈希，页面在生成后显示一次明文。重新生成即时替换旧 token，撤销后需要重新生成才能访问。启用 MCP 只需更新 Server，工作空间调用沿用既有 v3 加密连接与 Client 接口。工作空间列表显示连接状态。
 

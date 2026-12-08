@@ -226,6 +226,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 隔离环境在基线 `4e83e00` 复现两条渠道漏报失败。新旧 Client 和 Server 交叉连接时，成功事件正常上报。旧 Server 升级后，Client 补传待上报的失败事件，匹配的 Lark 已读回执关闭对应网页卡片。
 - Apple Silicon macOS 上 `npm run check` 通过。328 项单元及接口测试和 57 项桌面与移动端 Chromium 测试通过，分别有 3 项和 1 项按平台条件跳过。Windows、Linux、iOS 真机和真实飞书/Lark 私聊投递待验证。
 
+## G48 MCP 的 Agent 配置提示词
+
+- 签发 token 后，MCP 设置显示可一键复制的配置提示词，填入当前 `/mcp` 地址和 Bearer token，并请 Agent 保存配置后验证工具列表。提示词和 token 共用本次签发后的页面状态。
+- 隔离浏览器回归验证实际剪贴板与预览相同，换发后复制新 token，刷新或撤销后隐藏提示词。
+- Apple Silicon macOS 上 `npm run check` 通过。328 项单元及接口测试和 57 项桌面与移动端 Chromium 测试通过，分别有 3 项和 1 项按现有条件跳过。Windows、Linux、iOS 真机和生产环境的 Agent 配置待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

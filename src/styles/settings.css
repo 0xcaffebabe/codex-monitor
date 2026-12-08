@@ -280,6 +280,27 @@
   flex: 1 1 14rem;
   min-width: 0;
 }
+.mcp-settings-prompt {
+  display: grid;
+  gap: 8px;
+  margin-top: 16px;
+  font-size: var(--font-meta);
+}
+.mcp-settings-prompt .mcp-settings-actions {
+  align-items: center;
+  justify-content: space-between;
+}
+.mcp-settings-prompt textarea {
+  width: 100%;
+  min-width: 0;
+  resize: vertical;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--surface2);
+  color: var(--ink);
+  line-height: 1.6;
+}
 .notification-history {
   margin-top: 22px;
 }
