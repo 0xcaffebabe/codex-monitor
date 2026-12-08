@@ -23,7 +23,7 @@ src/
     control/               # 消息草稿、回执、队列、命令、目标、新建会话
     attachments/           # 上传、移除、缩略图、项目文件树与文件名搜索
     usage/                 # 用量查询、筛选、指标、图表、请求日志
-    settings/              # 设备、密码、访问账户和 私聊通知配置
+    settings/              # 设备、密码、访问账户、MCP 和私聊通知配置
   shared/                  # 通用展示组件、格式化、剪贴板
   api.ts                   # HTTP、认证令牌与 SSE 传输
   workspace-scope.ts       # 文档级工作空间 URL 与草稿范围；切换通过导航取消旧页面请求
@@ -61,6 +61,7 @@ server/
   cli.ts                   # 启动参数、环境变量覆盖、帮助及启动前配置校验
   config.ts                # 运行配置默认值和范围校验
   server-app.ts            # Server Web、认证和工作空间网关
+  mcp/                     # Server MCP 入口、全局 token 和工作空间 API 组合
   workspaces/              # 持久注册、签名握手、请求路由、背压与连接管理
   transport/protocol.ts    # 固定 AES-256-GCM、本次握手绑定、上传/响应分片与协议校验
   client/                  # 连接配置、主动 ws 与 SSH SOCKS 隧道、本地临时授权与 loopback HTTP

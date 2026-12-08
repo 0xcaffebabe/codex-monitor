@@ -10,6 +10,8 @@ import type { LarkTransport } from './notifications/lark.js';
 import type { LarkReplyListener } from './notifications/lark-replies.js';
 import { installNotificationRoutes } from './http/notification-routes.js';
 import type { ServerMaintenance } from './maintenance/routes.js';
+import { McpCredentials } from './mcp/credentials.js';
+import { installMcp } from './mcp/http.js';
 
 /** Server owns authentication, registration and notification delivery; Codex readers live in clients. */
 export function createMonitorServer(
@@ -21,6 +23,8 @@ export function createMonitorServer(
   installAccountApi(app, auth, config);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport, services.larkReplyListener);
   const gateway = new WorkspaceGateway(auth, notifications);
+  const mcpCredentials = new McpCredentials(auth.db);
+  const closeMcp = installMcp(app, mcpCredentials, gateway);
   notifications.startSession = (input, signal) => gateway.startLarkSession(input, signal);
   notifications.workspaceName = (id) => gateway.store.get(id)?.name;
   notifications.workspacesNamed = (name) => gateway.store.list().filter((workspace) => workspace.name === name);
@@ -51,7 +55,7 @@ export function createMonitorServer(
     close: () => {
       if (!closing) {
         gateway.close();
-        closing = notifications.close().then(() => auth.close());
+        closing = Promise.all([closeMcp(), notifications.close()]).then(() => auth.close());
       }
       return closing;
     },

@@ -1,5 +1,28 @@
 import { expect, test } from './monitor.js';
 
+test('an administrator can generate and revoke the global MCP token in settings', async ({ signedIn }) => {
+  const { browserPage } = signedIn;
+  const entry = browserPage.getByRole('button', { name: '设置与访问管理', exact: true });
+  await entry.click();
+  const mcp = browserPage.getByRole('region', { name: /^MCP / });
+  const token = mcp.getByRole('textbox', { name: 'MCP token', exact: true });
+  await expect(mcp.getByRole('heading')).toContainText('未启用');
+  await mcp.getByRole('button', { name: '生成 token', exact: true }).click();
+  await expect(token).toHaveValue(/^cm_mcp_[A-Za-z0-9_-]{43}$/);
+  const first = await token.inputValue();
+
+  await browserPage.reload();
+  await entry.click();
+  await expect(mcp.getByRole('heading')).toContainText('已启用');
+  await expect(token).toHaveCount(0);
+  await mcp.getByRole('button', { name: '重新生成 token', exact: true }).click();
+  await expect(token).toHaveValue(/^cm_mcp_[A-Za-z0-9_-]{43}$/);
+  expect(await token.inputValue()).not.toBe(first);
+  await mcp.getByRole('button', { name: '撤销 token', exact: true }).click();
+  await expect(mcp.getByRole('heading')).toContainText('未启用');
+  await expect(token).toHaveCount(0);
+});
+
 test('first-time setup, password login, remembered device and logout use the real account API', async ({
   app,
   monitor,

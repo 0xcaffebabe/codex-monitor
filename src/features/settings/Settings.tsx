@@ -3,6 +3,7 @@ import { date, relative } from '../../shared/format';
 import { SettingsProps, useSettings } from './useSettings';
 import { Notifications } from './Notifications';
 import { Sub2ApiSettings } from './Sub2ApiSettings';
+import { McpSettings } from './McpSettings';
 
 export function Settings(props: SettingsProps) {
   const { user, overview, onClose } = props;
@@ -58,6 +59,7 @@ export function Settings(props: SettingsProps) {
             <>
               <Sub2ApiSettings notify={props.notify} onChange={props.onSub2ApiChange} />
               <Notifications notify={props.notify} />
+              <McpSettings notify={props.notify} />
             </>
           )}
           {props.workspaceAvailable !== false && (

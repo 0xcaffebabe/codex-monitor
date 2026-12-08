@@ -263,16 +263,22 @@
 .lark-start-targets .secondary {
   justify-self: start;
 }
+.mcp-settings-actions,
 .notification-actions,
 .sub2api-settings-actions {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
 }
+.mcp-settings-actions button,
 .notification-actions button,
 .sub2api-settings-actions button {
   min-height: 35px;
   font-size: var(--font-meta);
+}
+.mcp-settings-actions input {
+  flex: 1 1 14rem;
+  min-width: 0;
 }
 .notification-history {
   margin-top: 22px;

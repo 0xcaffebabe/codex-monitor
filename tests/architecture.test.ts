@@ -100,6 +100,22 @@ test('architecture resolves .js imports and detects cycles through type imports 
   assert.deepEqual(errors, ['dependency cycle: server/query.ts, server/store.ts']);
 });
 
+test('architecture keeps the public MCP adapter on the central Server', () => {
+  const files = {
+    'server/mcp/http.ts': 'import { createMcpHandler } from "@modelcontextprotocol/server";',
+    'server/server-app.ts': 'import "./mcp/http.js";',
+  };
+  assert.deepEqual(inspect(files), []);
+  assert.deepEqual(inspect({
+    ...files,
+    'server/client/runtime.ts': 'import "../mcp/http.js"; import "@modelcontextprotocol/node";',
+  }), [
+    'server/client/runtime.ts:1: only the central Server may mount the MCP adapter',
+    'server/client/runtime.ts:1: the MCP SDK belongs to the Server MCP adapter',
+    'server/client/runtime.ts:1: workspace Clients and their protocol cannot depend on MCP',
+  ]);
+});
+
 test('architecture detects runtime cycles through dynamic imports and require', () => {
   const errors = inspect({
     'server/first.ts': 'export const load = () => import("./second.js");',

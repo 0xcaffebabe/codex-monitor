@@ -1,0 +1,345 @@
+import { z } from 'zod';
+import { hashToken } from '../auth.js';
+import type { WorkspaceGateway } from '../workspaces/gateway.js';
+import type { McpCredentials } from './credentials.js';
+import {
+  MAX_MCP_CALLS,
+  MAX_MCP_RESULT_BYTES,
+  mcpError,
+  projectId,
+  receiptDetails,
+  sessionId,
+  sessionStatus,
+  type McpWorkspaceRequest,
+  type McpWorkspaceResult,
+} from './protocol.js';
+
+const listedProject = z.object({ id: projectId, name: z.string() });
+const listedSession = z.object({
+  id: sessionId,
+  title: z.string(),
+  project: z.string(),
+  status: sessionStatus,
+  updatedAt: z.number(),
+  latestTurn: z.string().nullish(),
+});
+const sessionPage = z.object({
+  session: listedSession,
+  events: z.array(
+    z.object({
+      id: z.string(),
+      kind: z.string(),
+      text: z.string(),
+      timestamp: z.number(),
+      phase: z.string().nullish(),
+    }),
+  ),
+  before: z.number().int().nonnegative().nullable(),
+  turnTiming: z.object({ startedAt: z.number(), finishedAt: z.number().nullable() }).optional(),
+});
+const legacyReceipt = z.object({
+  state: receiptDetails.shape.state,
+  threadId: sessionId.optional(),
+  mode: receiptDetails.shape.mode,
+  acceptedAt: receiptDetails.shape.acceptedAt,
+  message: z.string().optional(),
+  error: z.string().optional(),
+});
+type JsonResponse = Awaited<ReturnType<WorkspaceGateway['requestJson']>>;
+
+function jsonBytes(value: unknown) {
+  return Buffer.byteLength(JSON.stringify(value));
+}
+
+function clip(text: string, bytes: number) {
+  if (text.length <= bytes && jsonBytes(text) <= bytes) return text;
+  let low = 0;
+  let high = Math.min(text.length, bytes);
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (jsonBytes(text.slice(0, middle)) <= bytes) low = middle;
+    else high = middle - 1;
+  }
+  return text.slice(0, low).replace(/[\uD800-\uDBFF]$/, '');
+}
+
+function summarize(session: z.infer<typeof listedSession>) {
+  return {
+    sessionId: session.id,
+    title: clip(session.title.slice(0, 100), 220),
+    project: clip(session.project.slice(0, 40), 120),
+    status: session.status,
+    updatedAt: session.updatedAt,
+  };
+}
+
+function messagesPage(
+  events: z.infer<typeof sessionPage>['events'],
+  limit: number,
+  next: number | null,
+) {
+  const visible = events.filter(
+    (event): event is typeof event & { kind: 'user' | 'assistant' } =>
+      (event.kind === 'user' || event.kind === 'assistant') && !!event.text,
+  );
+  const recent = visible.slice(-limit);
+  const messages = recent.map((event) => ({
+    id: event.id.slice(0, 200),
+    role: event.kind,
+    timestamp: event.timestamp,
+    phase: event.phase?.slice(0, 50),
+    text: '',
+    truncated: false,
+  }));
+  const page = { messages, next, truncated: visible.length > limit };
+  let remaining = MAX_MCP_RESULT_BYTES - jsonBytes(page);
+  for (let index = 0; index < messages.length; index++) {
+    const message = messages[index]!;
+    const text = recent[index]!.text;
+    message.text = clip(text, Math.floor(remaining / (messages.length - index)));
+    remaining -= jsonBytes(message.text) - 2;
+    message.truncated = message.text !== text;
+    page.truncated ||= message.truncated;
+  }
+  return page;
+}
+
+function errorFrom({ status, body }: JsonResponse) {
+  const parsed = z.object({ error: z.string() }).safeParse(body);
+  const message = parsed.success ? parsed.data.error.slice(0, 500) : '工作空间暂时无法完成操作。';
+  if (status === 401) return mcpError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
+  if (status === 404) return mcpError('NOT_FOUND', message);
+  if (status === 429) return mcpError('BUSY', message);
+  if (status === 503) return mcpError('WORKSPACE_OFFLINE', message);
+  if (status === 504) return mcpError('WORKSPACE_TIMEOUT', message);
+  if (status === 409 && message.startsWith('请求 ID 已被使用'))
+    return mcpError('REQUEST_ID_CONFLICT', message);
+  return mcpError('OPERATION_FAILED', message);
+}
+
+function parseReceipt(requestId: string, body: unknown) {
+  const parsed = legacyReceipt.safeParse(body);
+  if (!parsed.success) return;
+  const { threadId, error, message, ...receipt } = parsed.data;
+  // Existing Clients include the known thread in this error when starting its first turn fails.
+  const knownThread = /^会话 ([a-f\d-]{36}) 已创建，但首条消息结果待确认/i.exec(error ?? '')?.[1];
+  const known = sessionId.safeParse(knownThread);
+  return {
+    requestId,
+    ...receipt,
+    sessionId: threadId ?? (known.success ? known.data : undefined),
+    mode: receipt.mode ?? (known.success ? ('create' as const) : undefined),
+    error: error?.slice(0, 500),
+    message: message?.slice(0, 500),
+  };
+}
+
+export function createMcpWorkspace(
+  gateway: Pick<
+    WorkspaceGateway,
+    'list' | 'requestJson' | 'submitLarkReply' | 'startLarkSession' | 'larkReplyDesktopChannel'
+  >,
+  credentials: Pick<McpCredentials, 'identity' | 'reserveRequest'>,
+) {
+  const inFlight = new Map<string, number>();
+  const list = () =>
+    gateway
+      .list(false)
+      .map(({ id, name, online }) => ({ workspaceId: id, name, online, mcpTools: online }));
+  const revoked = () => mcpError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
+
+  async function call(
+    workspaceId: string,
+    credentialId: string,
+    request: McpWorkspaceRequest,
+    signal: AbortSignal,
+  ): Promise<McpWorkspaceResult> {
+    const authorize = () => credentials.identity(credentialId);
+    const identity = authorize();
+    if (!identity) return revoked();
+    const workspace = gateway.list(false).find(({ id }) => id === workspaceId);
+    if (!workspace) return mcpError('NOT_FOUND', '找不到工作空间。');
+    if (!workspace.online) return mcpError('WORKSPACE_OFFLINE', '工作空间已离线。');
+    const count = inFlight.get(workspaceId) ?? 0;
+    if (count >= MAX_MCP_CALLS) return mcpError('BUSY', '工作空间的 MCP 调用过多，请稍后重试。');
+    signal.throwIfAborted();
+    inFlight.set(workspaceId, count + 1);
+    const http = (method: 'GET' | 'POST', path: string, input?: object) =>
+      gateway.requestJson(workspaceId, authorize, method, path, input, signal);
+    const readReceipt = async (id: string) => {
+      const response = await http('GET', '/api/control/requests/' + id);
+      return parseReceipt(id, response.body) ?? errorFrom(response);
+    };
+    const { operation } = request;
+    try {
+      switch (operation) {
+        case 'listProjects': {
+          const response = await http('GET', '/api/control');
+          const projects = z
+            .object({
+              available: z.literal(true),
+              projects: z.array(listedProject),
+            })
+            .safeParse(response.body);
+          if (response.status !== 200 || !projects.success) return errorFrom(response);
+          const { offset, limit } = request;
+          const all = projects.data.projects;
+          return {
+            operation,
+            data: {
+              projects: all
+                .slice(offset, offset + limit)
+                .map(({ id, name }) => ({ projectId: id, name: name.slice(0, 80) })),
+              next: offset + limit < all.length && offset + limit <= 100000 ? offset + limit : null,
+            },
+          };
+        }
+        case 'listSessions': {
+          const { offset, limit, status } = request;
+          const query = new URLSearchParams({
+            offset: String(offset),
+            limit: String(limit),
+            sort: 'recent',
+          });
+          if (status) query.set('status', status);
+          const response = await http('GET', '/api/sessions?' + query);
+          const parsed = z
+            .object({ sessions: z.array(listedSession), hasMore: z.boolean() })
+            .safeParse(response.body);
+          if (response.status !== 200 || !parsed.success) return errorFrom(response);
+          return {
+            operation,
+            data: {
+              sessions: parsed.data.sessions.map(summarize),
+              next: parsed.data.hasMore && offset + limit <= 100000 ? offset + limit : null,
+            },
+          };
+        }
+        case 'getSession':
+        case 'readMessages': {
+          const query = new URLSearchParams({
+            limit: String(operation === 'getSession' ? 1 : request.limit),
+          });
+          if (operation === 'readMessages' && request.before !== undefined)
+            query.set('before', String(request.before));
+          const response = await http('GET', '/api/sessions/' + request.sessionId + '?' + query);
+          if (response.status === 202 && operation === 'getSession')
+            return { operation, data: { state: 'syncing', sessionId: request.sessionId } };
+          const parsed = sessionPage.safeParse(response.body);
+          if (response.status !== 200 || !parsed.success) return errorFrom(response);
+          const page = parsed.data;
+          if (operation === 'readMessages')
+            return { operation, data: messagesPage(page.events, request.limit, page.before) };
+          return {
+            operation,
+            data: {
+              state: 'available',
+              ...summarize(page.session),
+              latestTurnId: page.session.latestTurn?.slice(0, 100),
+              turnTiming: page.turnTiming,
+            },
+          };
+        }
+        case 'getReceipt': {
+          const receipt = await readReceipt(request.requestId);
+          return 'operation' in receipt ? receipt : { operation, data: receipt };
+        }
+        case 'createSession':
+        case 'appendMessage': {
+          const { requestId, prompt } = request;
+          if (
+            !credentials.reserveRequest(workspaceId, requestId, hashToken(JSON.stringify(request)))
+          )
+            return mcpError('REQUEST_ID_CONFLICT', '请求 ID 已被用于其他操作或参数。');
+          if (operation === 'createSession' && !/^\/goal(?:\s|$)/.test(prompt)) {
+            const response = await http('POST', '/api/sessions', {
+              requestId,
+              prompt,
+              projectId: request.projectId,
+            });
+            const data = parseReceipt(requestId, response.body);
+            return data ? { operation, data } : errorFrom(response);
+          }
+
+          // The existing notification reply route sends text literally and supports waiting for the next turn.
+          const submission = {
+            workspaceId,
+            userId: identity.user.id,
+            requestId,
+            prompt,
+            attachments: [],
+          };
+          const desktop =
+            operation === 'appendMessage' &&
+            (await gateway.larkReplyDesktopChannel(workspaceId, request.sessionId, signal));
+          signal.throwIfAborted();
+          if (!authorize()) return revoked();
+          const reply =
+            operation === 'createSession'
+              ? await gateway.startLarkSession(
+                  { ...submission, projectId: request.projectId },
+                  signal,
+                )
+              : await gateway.submitLarkReply(
+                  {
+                    ...submission,
+                    sessionId: request.sessionId,
+                    nextTurn: request.nextTurn,
+                    requireNextTurn: request.nextTurn ? true : undefined,
+                    ...(desktop && { channel: 'desktop' }),
+                  },
+                  signal,
+                );
+          if (
+            reply.result === 'upgrade' &&
+            operation === 'appendMessage' &&
+            !request.nextTurn &&
+            !prompt.startsWith('/')
+          ) {
+            const response = await http(
+              'POST',
+              '/api/sessions/' + request.sessionId + '/messages',
+              { requestId, prompt },
+            );
+            const data = parseReceipt(requestId, response.body);
+            return data ? { operation, data } : errorFrom(response);
+          }
+          if (reply.result === 'upgrade')
+            return mcpError(
+              'CLIENT_UPGRADE_REQUIRED',
+              '此 Client 版本没有提供所需的消息提交能力。',
+            );
+          if (reply.result === 'offline') return mcpError('WORKSPACE_OFFLINE', '工作空间已离线。');
+          if (reply.result === 'busy') return mcpError('BUSY', '工作空间正在处理其他请求。');
+          const receipt = await readReceipt(requestId);
+          if (!('operation' in receipt)) return { operation, data: receipt };
+          if (!authorize()) return revoked();
+          if (reply.result === 'unavailable')
+            return mcpError('NOT_FOUND', '找不到可操作的会话或项目。');
+          const state =
+            reply.result === 'sent'
+              ? 'succeeded'
+              : reply.result === 'queued'
+                ? 'queued'
+                : reply.result === 'unknown'
+                  ? 'unknown'
+                  : 'failed';
+          const id =
+            operation === 'appendMessage'
+              ? request.sessionId
+              : 'sessionId' in reply
+                ? sessionId.safeParse(reply.sessionId).data
+                : undefined;
+          return { operation, data: { requestId, state, sessionId: id, error: reply.error } };
+        }
+      }
+      return mcpError('OPERATION_FAILED', '工作空间操作无效。');
+    } finally {
+      const remaining = (inFlight.get(workspaceId) ?? 1) - 1;
+      if (remaining) inFlight.set(workspaceId, remaining);
+      else inFlight.delete(workspaceId);
+    }
+  }
+
+  return { list, call };
+}

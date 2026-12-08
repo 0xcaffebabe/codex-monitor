@@ -152,6 +152,29 @@ PM2 应用名为 `server`、工作目录为 Git 项目根目录时，管理员�
 
 桌面自动监测只在 Windows 一体模式和独立 client 中运行，与浏览器是否打开、client 是否连接 Server 无关。Client 必须由目标 Windows 用户在其交互式登录会话中运行；它不会跨用户登录或自动完成 Codex 账户登录。`.env` 可设置 `MONITOR_CODEX_AUTOSTART=false` 关闭，`MONITOR_CODEX_CHECK_MS=15000` 调整间隔（1,000–300,000 毫秒），`MONITOR_CODEX_DESKTOP=C:\path\to\app\ChatGPT.exe` 指定非标准安装的桌面 GUI 程序绝对路径。默认从 Windows Store 包及常见安装目录发现，不使用 `MONITOR_CODEX_CLI` 启动桌面。关闭 client 会取消监测，不会关闭 Codex；监测启用期间主动退出桌面后也会被重新拉起。
 
+## MCP 接入
+
+管理员在 **设置与访问管理 → MCP** 生成 token，复制页面上的地址和 token。远程调用使用 Server 的 HTTPS 地址，例如 `https://monitor.example.com/mcp`。MCP 客户端选择 Streamable HTTP，每次请求携带 `Authorization: Bearer <token>`。接口支持 `2026-07-28` 和 `2025-11-25` 两个协议版本。
+
+同一个 token 可以调用全部工具并访问所有已注册工作空间。Server 保存 token 哈希，页面在生成后显示一次明文。重新生成即时替换旧 token，撤销后需要重新生成才能访问。启用 MCP 只需更新 Server，工作空间调用沿用既有 v3 加密连接与 Client 接口。工作空间列表显示连接状态。
+
+| 工具 | 参数 |
+| --- | --- |
+| `codex_monitor_list_workspaces` | 无 |
+| `codex_monitor_list_projects` | `workspaceId`，可选 `cursor`、`limit` |
+| `codex_monitor_list_sessions` | `workspaceId`，可选 `status`、`cursor`、`limit` |
+| `codex_monitor_get_session` | `workspaceId`、`sessionId` |
+| `codex_monitor_read_session_messages` | `workspaceId`、`sessionId`，可选 `cursor`、`limit` |
+| `codex_monitor_create_session` | `workspaceId`、`projectId`、`prompt`、`requestId` |
+| `codex_monitor_append_message` | `workspaceId`、`sessionId`、`prompt`、`requestId`，可选 `nextTurn` |
+| `codex_monitor_get_request_receipt` | `workspaceId`、`requestId` |
+
+项目和会话列表每页最多 50 条。消息从最新一页开始，沿用会话日志的分页位置，每页最多 20 条用户或助手文本。响应提供 `nextCursor` 和正文截断标记。一页可能仅含执行记录等其他事件，调用方可用返回的游标继续读取。会话读取遵守所属 Client 的会话可见范围。
+
+创建和追加各自使用一个调用方生成的 UUID `requestId`。断线后用原工作空间和请求 ID 查回执，重试沿用原参数。`succeeded` 表示操作已提交给 Codex，轮次状态通过会话详情查询。`queued` 表示消息仍在排队，`unknown` 表示提交结果待确认。Client 已收到创建后的会话 ID 时，首条消息结果待确认的回执也会带上该 ID。
+
+创建使用目标机器上的项目和 Codex 配置。追加根据会话当前归属走 Monitor 或桌面通道，处于压缩或交接时进入现有队列。`nextTurn: true` 等当前轮次结束后再提交。换发或撤销 token 会阻止后续调用。Client 已受理的排队消息按原队列规则处理，当前 token 可查询已有 MCP 回执。
+
 ## 固定 AES 密钥和连接认证
 
 - 每个工作空间生成独立 256 位随机 AES 密钥。Server 保存在私有 `monitor.sqlite` 的工作空间表，client 保存在本地配置或密钥文件。重连不派生、不轮换共享密钥。

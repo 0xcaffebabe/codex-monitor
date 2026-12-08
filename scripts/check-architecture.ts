@@ -174,8 +174,20 @@ export function checkArchitecture(root = process.cwd()) {
     }
     for (const dependency of module.dependencies) {
       const target = dependency.target;
-      if (!target) continue;
       const location = `${module.file}:${dependency.line}`;
+      if (
+        dependency.specifier.startsWith('@modelcontextprotocol/') &&
+        module.file !== 'server/mcp/http.ts' && module.file !== 'server/mcp/tools.ts'
+      )
+        violations.push(`${location}: the MCP SDK belongs to the Server MCP adapter`);
+      if (target === 'server/mcp/http.ts' && module.file !== 'server/server-app.ts')
+        violations.push(`${location}: only the central Server may mount the MCP adapter`);
+      if (target && inside(target, 'server/mcp') && (
+        inside(module.file, 'server/client') || inside(module.file, 'server/transport') ||
+        ['server/workspace-runtime.ts', 'server/control.ts', 'server/message-queue.ts'].includes(module.file)
+      ))
+        violations.push(`${location}: workspace Clients and their protocol cannot depend on MCP`);
+      if (!target) continue;
       if (inside(module.file, 'src') && module.file.endsWith('.tsx') && target === 'src/api.ts')
         violations.push(`${location}: views must use domain hooks instead of the HTTP API`);
       if (inside(module.file, 'src') && inside(target, 'server'))

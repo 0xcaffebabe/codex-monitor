@@ -213,6 +213,13 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - macOS 上的 `npm run check` 通过。323 项单元及接口测试和 56 项 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
 - macOS 生产构建使用 OpenSSH 连接隔离的密码认证服务，验证含空格及特殊字符的密码、主机密钥校验、隧道重连、工作空间 API 及后台停止。Windows、Linux 和生产 SSH 主机待验证。
 
+## G46 Server 的 MCP 会话工具
+
+- 管理员在设置页生成、换发和撤销全局 token。中心 Server 通过 `/mcp` 提供八项工作空间、项目、会话读取与控制工具，沿用加密 Client 连接和持久回执，见 ADR-024。
+- MCP 改由 Server 组合已有 Client 接口和消息提交协议。定向联调使用基线 Client 实现，覆盖独立及共享数据库、两代 MCP 协议、跨空间读取、创建和追加去重、首条消息待确认和换发后回执。
+- 使用基线 `1756efb` 的独立生产构建连接隔离的新 Server，并通过 `/mcp` 读取其会话。
+- Apple Silicon macOS 上的最终 `npm run check` 通过。327 项单元及接口测试和 57 项桌面与移动端 Chromium 测试通过，分别有 3 项和 1 项按现有条件跳过。Windows、Linux 和生产部署待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

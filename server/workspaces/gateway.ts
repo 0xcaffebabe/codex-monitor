@@ -4,6 +4,7 @@ import type { Express, Request, Response } from 'express';
 import { WebSocket, WebSocketServer } from 'ws';
 import { z } from 'zod';
 import type { AuthStore } from '../auth.js';
+import type { Identity } from '../authorization.js';
 import type { ServerMaintenance } from '../maintenance/routes.js';
 import { buildCommitAt } from '../build-info.js';
 import { admin, fail } from '../http/access.js';
@@ -11,6 +12,7 @@ import {
   CHUNK_BYTES,
   MAX_BODY,
   MAX_FRAME,
+  MAX_JSON_BODY,
   MAX_REQUESTS,
   PROTOCOL_VERSION,
   readFrame,
@@ -34,13 +36,19 @@ import {
   type HostResourceSample,
 } from '../../src/workspaces.js';
 
+type Grant = () => Identity | null;
+type ResponseSink = {
+  start: (status: number, headers: Record<string, string>) => void;
+  write: (chunk: Buffer) => boolean;
+  finish: (status?: number, error?: string) => void;
+  unauthorized?: () => void;
+};
 type Pending = {
-  res: Response;
-  token: string;
+  sink: ResponseSink;
+  authorize: Grant;
   timer: ReturnType<typeof setTimeout>;
   started: boolean;
   waiting: boolean;
-  stream: boolean;
   bodyAck?: { resolve: () => void; reject: (error: Error) => void };
   drainAck?: () => void;
 };
@@ -74,7 +82,7 @@ type Peer = {
   attachments: Map<string, (frame: Frame) => void>;
   resources: (HostResourceSample & { receivedAt: number }) | null;
   pending: Map<string, Pending>;
-  grants: Map<string, string>;
+  grants: Map<string, Grant>;
   notificationPolicies: Map<
     number,
     {
@@ -121,7 +129,7 @@ export class WorkspaceGateway {
     this.authorizationTimer = setInterval(() => {
       for (const peer of this.peers.values())
         for (const [id, request] of peer.pending)
-          if (!this.auth.authenticate(request.token)) this.unauthorized(peer, id, request);
+          if (!request.authorize()) this.unauthorized(peer, id, request);
     }, 1000);
     this.authorizationTimer.unref();
   }
@@ -394,11 +402,8 @@ export class WorkspaceGateway {
       return;
     }
     if (frame.type === 'authorize') {
-      const token = frame.grantId ? peer.grants.get(frame.grantId) : undefined;
       const result = frame.grantId
-        ? token
-          ? this.auth.authenticate(token)
-          : null
+        ? peer.grants.get(frame.grantId)?.() ?? null
         : !!(
             frame.userId &&
             this.auth.db
@@ -420,8 +425,7 @@ export class WorkspaceGateway {
     }
     const request = peer.pending.get(frame.id);
     if (!request) return; // A canceled browser may still have one chunk in flight.
-    if (!this.auth.authenticate(request.token)) return this.unauthorized(peer, frame.id, request);
-    const { res } = request;
+    if (!request.authorize()) return this.unauthorized(peer, frame.id, request);
     if (frame.type === 'body-ack') {
       if (!request.bodyAck) throw new Error('Unexpected body acknowledgement');
       const ack = request.bodyAck;
@@ -431,11 +435,7 @@ export class WorkspaceGateway {
     } else if (frame.type === 'response') {
       if (request.started) throw new Error('Duplicate response');
       request.started = true;
-      res.status(frame.status);
-      for (const name of ['content-type', 'content-disposition', 'retry-after'])
-        if (frame.headers[name]) res.setHeader(name, frame.headers[name]);
-      if (request.stream) res.setHeader('X-Accel-Buffering', 'no');
-      res.flushHeaders();
+      request.sink.start(frame.status, frame.headers);
     } else if (frame.type === 'data') {
       if (!request.started || request.waiting) throw new Error('Invalid chunk sequence');
       const buffer = Buffer.from(frame.data, 'base64');
@@ -448,7 +448,7 @@ export class WorkspaceGateway {
             peer.socket.terminate(),
           );
       };
-      if (res.write(buffer)) ack();
+      if (request.sink.write(buffer)) ack();
       else request.drainAck = ack;
       request.timer.refresh();
     } else if (frame.type === 'end') {
@@ -696,7 +696,7 @@ export class WorkspaceGateway {
     });
   }
   private unauthorized(peer: Peer, id: string, request: Pending) {
-    if (request.stream && request.started) request.res.write('event: unauthorized\ndata: {}\n\n');
+    if (request.started) request.sink.unauthorized?.();
     this.finish(peer, id, request, 401, '登录已过期，请重新登录');
     void sendFrame(peer.socket, { type: 'cancel', id }).catch(() => {});
   }
@@ -707,10 +707,100 @@ export class WorkspaceGateway {
     request.bodyAck?.reject(new Error('Request finished'));
     request.bodyAck = undefined;
     request.drainAck = undefined;
-    if (request.res.destroyed) return;
-    if (status && !request.res.headersSent) fail(request.res, status, error!);
-    else if (status && !request.stream) request.res.destroy();
-    else request.res.end();
+    request.sink.finish(status, error);
+  }
+
+  private openRequest(peer: Peer, authorize: Grant, sink: ResponseSink, timeout: number) {
+    const identity = authorize();
+    if (!identity) {
+      sink.finish(401, '登录已过期，请重新登录');
+      return;
+    }
+    if (this.closed || this.peers.get(peer.workspaceId) !== peer || !peer.ready) {
+      sink.finish(503, '工作空间连接已中断');
+      return;
+    }
+    if (peer.pending.size >= MAX_REQUESTS) {
+      sink.finish(429, '工作空间请求过多，请稍后重试');
+      return;
+    }
+    const grantId = identity.sessionId;
+    if (peer.grants.size >= 500 && !peer.grants.has(grantId)) {
+      for (const [key, grant] of peer.grants) if (!grant()) peer.grants.delete(key);
+      if (peer.grants.size >= 500) {
+        sink.finish(429, '连接设备过多');
+        return;
+      }
+    }
+    const id = randomUUID();
+    const cancel = (status?: number, error?: string) => {
+      if (peer.pending.get(id) !== request) return;
+      this.finish(peer, id, request, status, error);
+      void sendFrame(peer.socket, { type: 'cancel', id }).catch(() => {});
+    };
+    const request: Pending = {
+      sink, authorize, started: false, waiting: false,
+      timer: setTimeout(() => cancel(504, '工作空间响应超时，请查询原操作回执'), timeout),
+    };
+    request.timer.unref();
+    peer.pending.set(id, request);
+    // The client receives an opaque device ID. Its authority stays on this server.
+    peer.grants.set(grantId, authorize);
+    return { id, grantId, request, cancel };
+  }
+
+  /** Call a workspace's existing JSON API over the same tunnel used by the browser. */
+  requestJson(
+    workspaceId: string, authorize: Grant, method: 'GET' | 'POST', route: string,
+    input: object | undefined, signal: AbortSignal,
+  ): Promise<{ status: number; body: unknown }> {
+    const peer = this.peers.get(workspaceId);
+    if (!this.store.get(workspaceId))
+      return Promise.resolve({ status: 404, body: { error: '找不到工作空间' } });
+    if (!peer?.ready)
+      return Promise.resolve({ status: 503, body: { error: '工作空间已离线' } });
+    if (!workspacePath(method, route))
+      return Promise.resolve({ status: 404, body: { error: '工作空间接口不存在' } });
+    const body = input === undefined ? Buffer.alloc(0) : Buffer.from(JSON.stringify(input));
+    if (body.length > MAX_JSON_BODY)
+      return Promise.resolve({ status: 413, body: { error: '工作空间请求内容过大' } });
+    signal.throwIfAborted();
+    return new Promise((resolve) => {
+      const chunks: Buffer[] = [];
+      let size = 0;
+      let responseStatus = 502;
+      let connection: ReturnType<WorkspaceGateway['openRequest']>;
+      const abort = () => connection?.cancel(503, '工作空间请求已结束');
+      const sink: ResponseSink = {
+        start: (status) => { responseStatus = status; },
+        write: (chunk) => {
+          size += chunk.length;
+          if (size > 4 * 1024 * 1024)
+            connection?.cancel(502, '工作空间响应超出大小限制');
+          else chunks.push(chunk);
+          return true;
+        },
+        finish: (status, error) => {
+          signal.removeEventListener('abort', abort);
+          if (status) return resolve({ status, body: { error } });
+          try {
+            const text = Buffer.concat(chunks, size).toString('utf8');
+            resolve({ status: responseStatus, body: text ? JSON.parse(text) : undefined });
+          } catch {
+            resolve({ status: 502, body: { error: '工作空间返回了无效的 JSON' } });
+          }
+        },
+      };
+      connection = this.openRequest(peer, authorize, sink, 30000);
+      if (!connection) return;
+      const { id, grantId, request } = connection;
+      signal.addEventListener('abort', abort, { once: true });
+      void sendFrame(peer.socket, {
+        type: 'request', id, grantId, method, path: route,
+        headers: input === undefined ? {} : { 'content-type': 'application/json' },
+        body: body.toString('base64'),
+      }).catch(() => this.finish(peer, id, request, 503, '工作空间连接已中断，请查询原操作回执'));
+    });
   }
   install(app: Express, maintenance?: ServerMaintenance['snapshot']) {
     app.get('/api/workspaces', (req, res) =>
@@ -830,24 +920,29 @@ export class WorkspaceGateway {
         }
         body = Buffer.concat(chunks);
       } else if (req.body !== undefined) body = Buffer.from(JSON.stringify(req.body));
-      if (!this.auth.authenticate(req.token!)) return fail(res, 401, '登录已过期，请重新登录');
-      if (res.destroyed || this.peers.get(id) !== peer || !peer.ready)
-        return fail(res, 503, '工作空间连接已中断');
-      if (peer.pending.size >= MAX_REQUESTS) return fail(res, 429, '工作空间请求过多，请稍后重试');
-      const requestId = randomUUID();
-      const request: Pending = {
-        res,
-        token: req.token!,
-        started: false,
-        waiting: false,
-        stream: route.split('?')[0] === '/api/stream',
-        timer: setTimeout(() => {
-          this.finish(peer, requestId, request, 504, '工作空间响应超时，请查询原操作回执');
-          void sendFrame(peer.socket, { type: 'cancel', id: requestId }).catch(() => {});
-        }, 120000),
+      if (res.destroyed) return;
+      const stream = route.split('?')[0] === '/api/stream';
+      const sink: ResponseSink = {
+        start: (status, headers) => {
+          res.status(status);
+          for (const name of ['content-type', 'content-disposition', 'retry-after'])
+            if (headers[name]) res.setHeader(name, headers[name]);
+          if (stream) res.setHeader('X-Accel-Buffering', 'no');
+          res.flushHeaders();
+        },
+        write: (chunk) => res.write(chunk),
+        finish: (status, error) => {
+          if (res.destroyed) return;
+          if (status && !res.headersSent) fail(res, status, error!);
+          else if (status && !stream) res.destroy();
+          else res.end();
+        },
+        unauthorized: stream ? () => res.write('event: unauthorized\ndata: {}\n\n') : undefined,
       };
-      request.timer.unref();
-      peer.pending.set(requestId, request);
+      const token = req.token!;
+      const connection = this.openRequest(peer, () => this.auth.authenticate(token), sink, 120000);
+      if (!connection) return;
+      const { id: requestId, grantId, request, cancel } = connection;
       // compression forwards drain listeners to Gzip; res.once cannot remove them there.
       // One listener per response also prevents repeated chunks retaining old callbacks.
       res.on('drain', () => {
@@ -855,19 +950,7 @@ export class WorkspaceGateway {
         request.drainAck = undefined;
         ack?.();
       });
-      // The client receives an opaque device ID; browser bearer credentials stay here.
-      if (peer.grants.size >= 500 && !peer.grants.has(req.identity!.sessionId)) {
-        for (const [key, token] of peer.grants)
-          if (!this.auth.authenticate(token)) peer.grants.delete(key);
-        if (peer.grants.size >= 500)
-          return this.finish(peer, requestId, request, 429, '连接设备过多');
-      }
-      peer.grants.set(req.identity!.sessionId, req.token!);
-      res.on('close', () => {
-        if (!peer.pending.has(requestId)) return;
-        this.finish(peer, requestId, request);
-        void sendFrame(peer.socket, { type: 'cancel', id: requestId }).catch(() => {});
-      });
+      res.on('close', () => cancel());
       const headers: Record<string, string> = {};
       for (const name of ['content-type', 'x-upload-type'])
         if (typeof req.headers[name] === 'string') headers[name] = req.headers[name];
@@ -875,7 +958,7 @@ export class WorkspaceGateway {
         await sendFrame(peer.socket, {
           type: 'request',
           id: requestId,
-          grantId: req.identity!.sessionId,
+          grantId,
           method: req.method as 'GET',
           path: route,
           headers,

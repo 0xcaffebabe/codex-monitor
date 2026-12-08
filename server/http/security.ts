@@ -82,7 +82,8 @@ export function installHttpSecurity(app: Express, config: Config) {
     const pageNavigation =
       req.method === 'GET' &&
       req.headers['sec-fetch-mode'] === 'navigate' &&
-      !req.path.startsWith('/api');
+      !req.path.startsWith('/api') &&
+      req.path.toLowerCase().replace(/\/$/, '') !== '/mcp';
     const error = rejection(req, pageNavigation);
     if (error) return fail(res, 403, error);
     if (req.path.startsWith('/api')) res.setHeader('Cache-Control', 'no-store');

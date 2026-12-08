@@ -9,6 +9,7 @@
 ```mermaid
 flowchart TD
   Browser[React 浏览器] -->|HTTP / SSE| Server[server-app: 认证与中心路由]
+  Mcp[MCP 调用方] -->|Streamable HTTP| Server
   Server --> Gateway[workspaces: 注册与网关]
   Gateway <-->|签名握手 / AES-GCM WebSocket| Client[client: 连接与临时身份]
   Client --> Runtime[workspace-runtime: 本机装配]
@@ -38,6 +39,7 @@ flowchart TD
 | 控制表单 | `features/control` | 草稿/请求 ID/回执在 hooks；共享请求/结果类型在顶层 |
 | 设计与布局 | `styles.css` 有序导入、`styles/*`、`shared/ui` | 保留 CSS 覆盖顺序；通用展示不反向依赖业务 feature |
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
+| MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts` | Server 校验全局 token 并组合既有工作空间 API 和消息提交能力 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
 | Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
 | 本机能力装配 | `workspace-runtime.ts` | 创建依赖并负责 close；不把业务继续堆进入口 |
@@ -57,6 +59,7 @@ flowchart TD
 | 状态 | 唯一拥有者/存储 | 生命周期与一致性 |
 | --- | --- | --- |
 | 用户、密码、登录设备、审计 | Server AuthStore / monitor.sqlite | 设备到期、撤销和角色变更必须在执行时复核 |
+| MCP token 和请求指纹 | McpCredentials / Server monitor.sqlite | 管理员换发或撤销，Server 按当前凭据签发工作空间授权。Client 保存执行回执 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |
