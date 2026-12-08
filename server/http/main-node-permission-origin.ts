@@ -17,13 +17,16 @@ export function installMainNodePermissionOrigin(
   bridge: Pick<DesktopControl, 'mainNodeMcpOrigin'>,
 ) {
   app.post(mainNodeOriginRoute, admin, async (req, res) => {
-    const parsed = mainNodeOriginRequest.safeParse(req.body);
-    if (!parsed.success || !path.isAbsolute(parsed.data.projectPath))
+    const input = mainNodeOriginRequest.safeParse(req.body).data;
+    if (!input || (input.projectPath !== undefined && !path.isAbsolute(input.projectPath)))
       return res.status(400).json({ error: 'Main Node 调用来源参数无效。' });
-    const input = parsed.data;
-    const signal = new AbortController();
-    res.once('close', () => signal.abort());
     const runtime = bridge.mainNodeMcpOrigin?.(input);
+    if (input.projectPath === undefined) {
+      // A call on another workspace only needs proof from its active runtime.
+      return res.json({
+        state: runtime?.call && source.allowsSession(input.threadId) ? 'attested' : 'unverified',
+      });
+    }
     const project = projectPathKey(input.projectPath);
     if (!runtime?.bound) {
       await source.refresh(true);
@@ -34,21 +37,24 @@ export function installMainNodePermissionOrigin(
       return res.json({ state: input.key || inProject ? 'unverified' : 'other' });
     }
     if (projectPathKey(runtime.cwd) !== project) return res.json({ state: 'other' });
-    if (!runtime.file || !input.turnId || !source.allowsSession(input.threadId))
+    const call = runtime.call;
+    if (!call?.file || !input.turnId || !source.allowsSession(input.threadId))
       return res.json({ state: 'unverified' });
+    const signal = new AbortController();
+    res.once('close', () => signal.abort());
     const [permissions, sourceRequirements] = await Promise.all([
       readTurnPermissions(
         source.home,
-        runtime.file,
+        call.file,
         input.threadId,
         input.turnId,
         input.projectPath,
         signal.signal,
       ).catch(() => 'unverified' as const),
-      runtime.readNetworkRequirements?.().catch(() => undefined),
+      call.readNetworkRequirements().catch(() => undefined),
     ]);
     if (signal.signal.aborted) return;
-    if (bridge.mainNodeMcpOrigin?.(input)?.file !== runtime.file)
+    if (bridge.mainNodeMcpOrigin?.(input)?.call?.file !== call.file)
       return res.json({ state: 'unverified' });
     if (typeof permissions === 'string') return res.json({ state: permissions });
     if (!hasPortableNetworkRequirements(sourceRequirements))

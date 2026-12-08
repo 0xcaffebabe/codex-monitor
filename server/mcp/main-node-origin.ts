@@ -3,6 +3,7 @@ import type { MainNodeStore } from '../main-node.js';
 import {
   mainNodeOriginResult,
   mainNodeOriginRoute,
+  mcpOriginAttestation,
   originKey,
   type MainNodeOriginRequest,
 } from '../main-node-permissions.js';
@@ -61,6 +62,31 @@ export function createMainNodePermissionResolver(
     if (!main) return;
     if ((origin.hasHeader && !origin.binding) || !origin.threadId || origin.conflictingThread)
       return unverified();
+    const call = {
+      ...destination,
+      threadId: origin.threadId,
+      turnId: origin.turnId,
+      callId: origin.callId,
+    };
+    const scopeError = () => {
+      if (!authorize()) return mcpError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
+      if (target()?.revision !== main.revision)
+        return mcpError('CONFLICT', 'Main Node 配置已变更，请重试创建。');
+    };
+    if (origin.binding && origin.binding[0] !== main.workspaceId && call.turnId && call.callId) {
+      const [sourceWorkspace, key] = origin.binding;
+      const response = await gateway.requestJson(
+        sourceWorkspace,
+        authorize,
+        'POST',
+        mainNodeOriginRoute,
+        { ...call, key } satisfies MainNodeOriginRequest,
+        signal,
+      );
+      const error = scopeError();
+      if (error) return error;
+      if (response.status === 200 && mcpOriginAttestation.safeParse(response.body).success) return;
+    }
     const key = origin.binding?.[0] === main.workspaceId ? origin.binding[1] : undefined;
     const response = await gateway.requestJson(
       main.workspaceId,
@@ -68,18 +94,14 @@ export function createMainNodePermissionResolver(
       'POST',
       mainNodeOriginRoute,
       {
-        ...destination,
+        ...call,
         projectPath: main.projectPath,
-        threadId: origin.threadId,
-        turnId: origin.turnId,
-        callId: origin.callId,
         key,
       } satisfies MainNodeOriginRequest,
       signal,
     );
-    if (!authorize()) return mcpError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
-    if (target()?.revision !== main.revision)
-      return mcpError('CONFLICT', 'Main Node 配置已变更，请重试创建。');
+    const error = scopeError();
+    if (error) return error;
     if (response.status === 404) {
       // An old Client cannot attest any new call. Its session metadata can identify
       // likely Main Node traffic so an upgrade is requested before dispatch.
@@ -92,9 +114,8 @@ export function createMainNodePermissionResolver(
         undefined,
         signal,
       );
-      if (!authorize()) return mcpError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
-      if (target()?.revision !== main.revision)
-        return mcpError('CONFLICT', 'Main Node 配置已变更，请重试创建。');
+      const error = scopeError();
+      if (error) return error;
       if (legacy.status === 404) return;
       if (legacy.status === 200) {
         const session = z.object({ session: z.object({ cwd: z.string() }) }).safeParse(legacy.body);

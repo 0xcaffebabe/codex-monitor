@@ -344,7 +344,8 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 从 `origin/main` 的 `c31618c` 开发。使用当前配置的 Main Node 项目及 App Server 运行时证据确认 `codex_monitor_create_session` 的发起轮次。目标 Client 确认等价权限后提交，回执沿用原请求 ID，见 ADR-033。
 - Apple Silicon Mac mini 上以 Codex CLI 0.174.0、两个隔离 Client 和模型及 Lark 替身验收。Web 和 Lark 并发创建的两个子会话均记录 `danger-full-access / disabled / on-request / user`。在主会话下一轮切换权限后，子会话记录工作区写及网络开启，写根为目标项目目录。定向回归覆盖只读、可联网只读启动、审批人、Monitor 续接、来源或版本不明、目标生效权限不一致、同 ID 重试、普通 MCP 手动权限和内部路由隔离。
 - 定向测试共 48 项通过。复核真实 CLI 路径可在隔离检出运行 `TMPDIR=/private/tmp MONITOR_TEST_CODEX_CLI="$(command -v codex)" npx tsx --test tests/main-node-child-permissions.test.ts`。
-- Mac mini 上以相同的临时目录和 CLI 参数运行 `npm run check` 通过。构建与 305 个生产模块的架构检查通过，342 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。
+- Mac mini 上以相同的临时目录和 CLI 参数在 `8de81dc` 运行 `npm run check` 通过。构建与 305 个生产模块的架构检查通过，342 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。
+- 合入前修复普通 MCP 调用依赖 Main Node Client 的问题。隔离基线在 Main Node 查询超时和真实连接断开的两种情况下均复现多余查询。修正后两种情况均由实际来源 Client 确认调用，保持显式权限且无需查询 Main Node。实际 Main Node 的伪造来源和旧来源回归继续通过。修正后 50 项定向测试、`npx tsc --noEmit` 和 305 个模块的架构检查通过。
 - Windows 运行时、真实 Lark、系统级托管权限配置和现网待部署验证。目标强制权限的拒绝路径用 App Server 响应替身验证。
 
 ## 执行约束

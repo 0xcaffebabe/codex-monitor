@@ -78,16 +78,15 @@ export class NativeMcpOrigin {
     const key = request.key;
     const bound = !!key && timingSafeEqual(Buffer.from(key), Buffer.from(origin.key));
     const call = bound && origin.calls.get(request.callId ?? '');
+    const matches =
+      call &&
+      call.turnId === request.turnId &&
+      call.requestId === request.requestId &&
+      call.workspaceId === request.workspaceId;
     return {
       cwd: origin.cwd,
       bound,
-      file:
-        call &&
-        call.turnId === request.turnId &&
-        call.requestId === request.requestId &&
-        call.workspaceId === request.workspaceId
-          ? origin.file
-          : undefined,
+      call: matches ? { file: origin.file } : undefined,
     };
   }
 }

@@ -151,10 +151,17 @@ export class NativeDesktopControl implements DesktopControl {
     const runtime = this.runtimes.get(request.threadId);
     const origin = runtime && this.origins.locate(runtime, request);
     if (!origin) return;
+    const { call, cwd, bound } = origin;
     const turn = this.turns.get(request.threadId);
-    return turn?.running && turn.turnId === request.turnId
-      ? { ...origin, readNetworkRequirements: () => runtime.request('configRequirements/read', {}) }
-      : { cwd: origin.cwd, bound: origin.bound };
+    if (!call || !turn?.running || turn.turnId !== request.turnId) return { cwd, bound };
+    return {
+      cwd,
+      bound,
+      call: {
+        ...call,
+        readNetworkRequirements: () => runtime.request('configRequirements/read', {}),
+      },
+    };
   };
 
   private async verifyTargetNetwork(runtime: NativeControl) {
