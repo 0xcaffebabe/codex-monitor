@@ -5,8 +5,7 @@ import { cx } from '../../shared/format';
 import { markdownExcerpt } from '../../shared/ui/markdown-excerpt';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import { MessageComposer } from '../control/MessageComposer';
-import { NewSessionComposer } from '../control/NewSessionComposer';
-import type { NewSessionProps } from '../control/useNewSession';
+import { NewSessionComposer, type NewSessionOptions } from '../control/NewSessionComposer';
 import { useSessionControl } from '../control/useSessionControl';
 import { SessionBranchDialog } from '../git/GitBranchSelector';
 import GitDiff from '../git/GitDiff';
@@ -20,13 +19,45 @@ import { useSessionActions } from './useSessionActions';
 import { DetailProps, useTimeline } from './useTimeline';
 import { ComputerUseTimeline } from './ComputerUseTimeline';
 import type { AttentionRequest, AttentionSession } from '../../attention-types';
+import type { User } from '../../types';
 import { TurnResult } from './TurnResult';
 import { useScreenWakeLock } from './useScreenWakeLock';
 const ProjectTerminal = lazy(() => import('../terminal/ProjectTerminal'));
 
+export function NewSessionDetail({
+  user,
+  options,
+  onBack,
+  activeSessions,
+  title = '新建会话',
+}: {
+  user: User;
+  options: NewSessionOptions;
+  onBack: () => void;
+  activeSessions?: AttentionSession[];
+  title?: string;
+}) {
+  const mobile = useMediaQuery('(max-width: 760px)');
+  return (
+    <section className="detail-panel new-session-detail" aria-label={title}>
+      <DetailHeader creationTitle={title} onBack={onBack} mobile={mobile} />
+      <div className="detail-layout">
+        <div className={cx('timeline-column', user.role === 'admin' && 'with-composer')}>
+          {user.role === 'admin' ? (
+            <NewSessionComposer user={user} {...options} activeSessions={activeSessions} />
+          ) : (
+            <div className="timeline-scroll new-session-projects" role="status">
+              新建会话需要管理员权限。
+            </div>
+          )}
+        </div>
+      </div>
+    </section>
+  );
+}
+
 export function Detail(
   props: DetailProps & {
-    newSession?: Omit<NewSessionProps, 'user'>;
     result?: { turn: string | null; observed: number };
     linkedQuestion?: { workspaceName: string; observed: boolean; current?: AttentionRequest };
     workspaceName?: string;
@@ -35,6 +66,7 @@ export function Detail(
     canSend?: boolean;
     messageUrl?: string;
     draftKey?: string;
+    headerActions?: ReactNode;
     activeSessions?: AttentionSession[];
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
     overview?: {
@@ -65,7 +97,6 @@ export function Detail(
     onRetry,
     notify,
     connected,
-    newSession,
     workspaceId,
     overview,
   } = props;
@@ -76,12 +107,12 @@ export function Detail(
     embedded: !!overview,
     historyEnabled: !offline,
   });
-  useScreenWakeLock(!newSession && !overview);
+  useScreenWakeLock(!overview);
   const mobile = useMediaQuery('(max-width: 760px)');
   const { setFollow, session } = model;
   const threadId = overview?.sessionId ?? session?.id;
   const control = useSessionControl(
-    !newSession && !overview?.hidden && !offline && props.canSend !== false && user.role === 'admin'
+    !overview?.hidden && !offline && props.canSend !== false && user.role === 'admin'
       ? threadId
       : undefined,
     session?.status,
@@ -106,16 +137,13 @@ export function Detail(
     if (session?.id) setFilePreview({ sessionId: session.id, itemId, link });
   }, [session?.id]);
   return (
-    <section
-      className={cx('detail-panel', !!newSession && 'new-session-detail')}
-      aria-label={overview ? undefined : newSession ? '新建会话' : '会话详情'}
-    >
+    <section className="detail-panel" aria-label={overview ? undefined : '会话详情'}>
       <DetailHeader
         key={session?.id ?? 'empty'}
-        creating={!!newSession}
         page={page}
         onBack={onBack}
         mobile={mobile}
+        actions={props.headerActions}
         workspaceName={props.workspaceName}
         workspaceId={workspaceId}
         overview={overview && {
@@ -127,7 +155,7 @@ export function Detail(
         offline={offline}
         session={session}
         desktopOwned={control.state?.owner === 'desktop'}
-        mobileOutline={mobile && !newSession && session ? (closeMenu) => (
+        mobileOutline={mobile && session ? (closeMenu) => (
           <MobileOutline
             key={session.id}
             outlineData={outlineData}
@@ -243,39 +271,31 @@ export function Detail(
       </section>}
       <div className="detail-layout">
         <div className={cx('timeline-column', user.role === 'admin' && 'with-composer')}>
-          {newSession ? (
-            user.role === 'admin' ? (
-              <NewSessionComposer user={user} {...newSession} activeSessions={props.activeSessions} />
-            ) : (
-              <div className="timeline-scroll new-session-projects" role="status">新建会话需要管理员权限。</div>
-            )
-          ) : (
-            <Timeline
-              page={page}
-              loading={loading}
-              syncing={syncing}
-              error={error}
-              connected={connected}
-              workspaceId={workspaceId}
-              historyEnabled={!offline}
-              embedded={!!overview}
-              reconnect={props.reconnect}
-              model={model}
-              copied={actions.copied}
-              onOpenFile={user.role === 'admin' ? openFile : undefined}
-            >
-              {!mobile && (
-                <Outline
-                  key={session?.id}
-                  outlineData={outlineData}
-                  outlineError={outlineError}
-                  page={page}
-                  model={model}
-                />
-              )}
-            </Timeline>
-          )}
-          {!newSession && threadId && (
+          <Timeline
+            page={page}
+            loading={loading}
+            syncing={syncing}
+            error={error}
+            connected={connected}
+            workspaceId={workspaceId}
+            historyEnabled={!offline}
+            embedded={!!overview}
+            reconnect={props.reconnect}
+            model={model}
+            copied={actions.copied}
+            onOpenFile={user.role === 'admin' ? openFile : undefined}
+          >
+            {!mobile && (
+              <Outline
+                key={session?.id}
+                outlineData={outlineData}
+                outlineError={outlineError}
+                page={page}
+                model={model}
+              />
+            )}
+          </Timeline>
+          {threadId && (
             <MessageComposer
               key={threadId}
               user={user}

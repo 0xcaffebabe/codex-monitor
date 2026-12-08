@@ -1,32 +1,45 @@
-import { ArrowLeft, List, Plus } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type MouseEvent } from 'react';
+import { Plus } from 'lucide-react';
+import { useEffect, useId, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import type { AttentionSession } from '../../attention-types';
 import type { MainNodeSettings, MainNodeTarget } from '../../control-types';
+import { cx } from '../../shared/format';
 import { Brand } from '../../shared/ui/Brand';
 import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { mainNodePath, navigateMainNode } from '../../workspace-scope';
-import { NewSessionComposer } from '../control/NewSessionComposer';
-import { Detail } from '../session/SessionDetail';
+import { Detail, NewSessionDetail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
+import { SessionListToggle, SessionPanes } from '../workspace/SessionPanes';
+import { TaskDock } from '../workspace/TaskDock';
 import type { WorkspaceAction } from '../workspace/WorkspaceActions';
+import { useDesktopLayout } from '../workspace/useDesktopLayout';
 import { useWorkspaces } from '../workspaces/useWorkspaces';
 import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcuts } from './MainNodeShortcuts';
-import { useMainNode, useMainNodeProject, useMainNodeSelection } from './useMainNode';
+import {
+  useMainNode,
+  useMainNodeProject,
+  useMainNodeRunningSessions,
+  useMainNodeSelection,
+} from './useMainNode';
 import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import { useMainNodeSessionList } from './useMainNodeSessionList';
 
-function follow(event: MouseEvent<HTMLAnchorElement>, url: string) {
+function follow(event: MouseEvent<HTMLAnchorElement>, url: string, onFollow?: () => void) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
     return;
   event.preventDefault();
+  onFollow?.();
   navigateMainNode(url);
+}
+
+function returnToMainNodeList() {
+  navigateMainNode(mainNodePath);
 }
 
 export default function MainNodePage({ user, onLogout }: { user: User; onLogout: () => void }) {
@@ -41,6 +54,13 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
   const workspace = settings?.workspace ?? null;
   const selection = useMainNodeSelection(target);
   const showPane = !!selection.selected || (selection.creating && admin);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const layout = useDesktopLayout(
+    showPane ? selection.selected ?? 'new' : undefined,
+    searchRef,
+    'codex-monitor.main-node-layout.v1',
+  );
+  const runningList = useMainNodeRunningSessions(target, workspace, mobile);
   const createLink = selection.link(undefined, true);
   const targetLabel = target && `${workspace?.name ?? target.workspaceId} / ${target.projectName}`;
   const toast = notice && (
@@ -50,9 +70,16 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
   );
   return (
     <>
-      <main className="main-node">
-        <div className="main-node-body" data-detail={showPane}>
+      <div className={cx(
+        'app-shell main-node',
+        showPane && 'has-detail',
+        !layout.sessionsVisible && 'sessions-collapsed',
+      )}>
+        <main className="main">
           <header className="main-node-header">
+            {showPane && (
+              <SessionListToggle visible={layout.sessionsVisible} onToggle={layout.toggleSessions} />
+            )}
             <a className="main-node-brand" href="/" aria-label="返回监控首页">
               <Brand />
               <h1>Main Node 任务台</h1>
@@ -143,12 +170,27 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
               user={user}
               selection={selection}
               showPane={showPane}
+              searchRef={searchRef}
+              layout={layout}
               settingsAvailable={!error}
               notify={setNotice}
             />
           )}
-        </div>
-      </main>
+        </main>
+        {mobile && target && (
+          <TaskDock
+            key={target.revision}
+            mobile
+            runningList={runningList}
+            workspaceId={target.workspaceId}
+            selected={selection.selected}
+            onSessions={returnToMainNodeList}
+            sessions={!showPane}
+            onSelectSession={({ id }) => navigateMainNode(selection.link(id))}
+            scopeLabel={target.projectName}
+          />
+        )}
+      </div>
       {settingsOpen ? (
         <Settings
           user={user}
@@ -172,6 +214,8 @@ function MainNodeWorkspace({
   user,
   selection,
   showPane,
+  searchRef,
+  layout,
   settingsAvailable,
   notify,
 }: {
@@ -181,6 +225,8 @@ function MainNodeWorkspace({
   user: User;
   selection: ReturnType<typeof useMainNodeSelection>;
   showPane: boolean;
+  searchRef: RefObject<HTMLInputElement | null>;
+  layout: ReturnType<typeof useDesktopLayout>;
   settingsAvailable: boolean;
   notify: (message: string) => void;
 }) {
@@ -214,14 +260,18 @@ function MainNodeWorkspace({
           此链接的会话或目标与当前 Main Node 配置不符。
         </p>
       )}
-      <div className="main-node-content" data-detail={showPane}>
+      <SessionPanes
+        split={showPane}
+        onCloseDrawer={showPane && layout.sessionDrawerOpen ? layout.closeSessionDrawer : undefined}
+      >
         <MainNodeSessionList
+          searchRef={searchRef}
           list={list}
           executions={executions}
           online={online}
           selected={selected}
           link={link}
-          onFollow={follow}
+          onFollow={(event, href) => follow(event, href, layout.closeSessionDrawer)}
         />
         {creating && admin && (
           <MainNodeDraft
@@ -251,7 +301,7 @@ function MainNodeWorkspace({
             onMessageSent={() => void list.loadList(false, true)}
           />
         )}
-      </div>
+      </SessionPanes>
     </>
   );
 }
@@ -283,33 +333,25 @@ function MainNodeDraft({
     };
   }, []);
   return (
-    <section className="main-node-compose" aria-label="新建主会话">
-      <div className="main-node-pane-header">
-        <a
-          href={mainNodePath}
-          onClick={(event) => follow(event, mainNodePath)}
-          aria-label="返回主会话列表"
-        >
-          <ArrowLeft size={18} />
-        </a>
-        <h2>新建主会话</h2>
-      </div>
-      <NewSessionComposer
-        user={user}
-        workspaceId={target.workspaceId}
-        workspace={workspace}
-        fixedProject={{ id: target.projectId, path: target.projectPath }}
-        activeSessions={activeSessions}
-        draftKey={`codex-monitor.main-node-draft.${user.id}.${target.projectId}`}
-        url={composeUrl}
-        enabled={canSend}
-        onCreated={(threadId) => {
+    <NewSessionDetail
+      user={user}
+      title="新建主会话"
+      activeSessions={activeSessions}
+      onBack={returnToMainNodeList}
+      options={{
+        workspaceId: target.workspaceId,
+        workspace,
+        fixedProject: { id: target.projectId, path: target.projectPath },
+        draftKey: `codex-monitor.main-node-draft.${user.id}.${target.projectId}`,
+        url: composeUrl,
+        enabled: canSend,
+        onCreated: (threadId) => {
           if (!mounted.current) return;
           onCreated();
           navigateMainNode(link(threadId));
-        }}
-      />
-    </section>
+        },
+      }}
+    />
   );
 }
 
@@ -339,8 +381,11 @@ function MainNodeDetail({
   const online = !!workspace?.online;
   const countId = useId();
   const detail = useSessionDetail(sessionId, target.workspaceId, { poll: true, enabled: online });
-  const { page } = detail;
-  const matches = page?.session.cwd === target.projectPath && !page.session.parentId;
+  const current = detail.page;
+  const page = current?.session.cwd === target.projectPath && !current.session.parentId
+    ? current
+    : undefined;
+  const scopeError = current && !page ? '此会话不属于当前 Main Node 项目。' : '';
   const recordsInSheet = useMediaQuery('(max-width: 1100px)');
   const [recordsOpen, setRecordsOpen] = useState(false);
   useEffect(() => {
@@ -350,13 +395,37 @@ function MainNodeDetail({
     if (online) void detail.loadDetail(sessionId);
   };
   return (
-    <section className="main-node-reader" aria-label="主会话详情">
-      <div className="main-node-reader-toolbar">
-        <a href={mainNodePath} onClick={(event) => follow(event, mainNodePath)}>
-          <ArrowLeft size={18} aria-hidden="true" /> 返回主会话列表
-        </a>
-        {recordsInSheet && matches && (
+    <>
+      <Detail
+        user={user}
+        page={page}
+        workspaceId={target.workspaceId}
+        workspaceName={workspace?.name ?? target.workspaceId}
+        connected={online}
+        offline={!online}
+        canSend={canSend}
+        messageUrl={`${composeUrl}/${sessionId}/messages`}
+        loading={online && detail.detailBusy && !scopeError}
+        syncing={detail.detailSyncing}
+        error={scopeError || detail.detailError}
+        outlineData={page ? detail.outlineData : undefined}
+        outlineError={page && online ? detail.outlineError : ''}
+        onOutlineEntry={detail.loadOutlineEntry}
+        onBack={returnToMainNodeList}
+        onRetry={refresh}
+        onOlder={() =>
+          online && page
+            ? detail.loadDetail(sessionId, true, page.before ?? undefined)
+            : Promise.resolve()
+        }
+        onMessageSent={() => {
+          refresh();
+          onMessageSent();
+        }}
+        notify={notify}
+        headerActions={recordsInSheet && page && (
           <button
+            className="main-node-children-trigger"
             type="button"
             aria-haspopup="dialog"
             aria-expanded={recordsOpen}
@@ -366,64 +435,22 @@ function MainNodeDetail({
               setRecordsOpen(true);
             }}
           >
-            <List size={16} aria-hidden="true" /> 执行记录
+            子会话
             <ExecutionCount {...executionCount} descriptionId={countId} />
           </button>
         )}
-      </div>
-      {!matches && (
-        <p className="main-node-table-note" role="status">
-          {page
-            ? '此会话不属于当前 Main Node 项目。'
-            : !online
-              ? '等待节点连接以读取此会话。'
-              : detail.detailError || '正在读取会话…'}
-        </p>
+      />
+      {page && (
+        <MainNodeExecutionRecords
+          revision={target.revision}
+          sessionId={sessionId}
+          online={online}
+          user={user}
+          workspaces={workspaces}
+          executionCount={executionCount}
+          sheet={recordsInSheet ? { open: recordsOpen, onClose: () => setRecordsOpen(false) } : undefined}
+        />
       )}
-      {matches && (
-        <div className="main-node-reader-content">
-          <Detail
-            user={user}
-            page={page}
-            workspaceId={target.workspaceId}
-            workspaceName={workspace?.name ?? target.workspaceId}
-            connected={online}
-            offline={!online}
-            canSend={canSend}
-            messageUrl={`${composeUrl}/${sessionId}/messages`}
-            loading={detail.detailBusy}
-            syncing={detail.detailSyncing}
-            error={online ? detail.detailError : ''}
-            outlineData={detail.outlineData}
-            outlineError={online ? detail.outlineError : ''}
-            onOutlineEntry={detail.loadOutlineEntry}
-            onRetry={refresh}
-            onOlder={() =>
-              online
-                ? detail.loadDetail(sessionId, true, page.before ?? undefined)
-                : Promise.resolve()
-            }
-            onMessageSent={() => {
-              refresh();
-              onMessageSent();
-            }}
-            notify={notify}
-          />
-          <MainNodeExecutionRecords
-            revision={target.revision}
-            sessionId={sessionId}
-            online={online}
-            user={user}
-            workspaces={workspaces}
-            executionCount={executionCount}
-            sheet={
-              recordsInSheet
-                ? { open: recordsOpen, onClose: () => setRecordsOpen(false) }
-                : undefined
-            }
-          />
-        </div>
-      )}
-    </section>
+    </>
   );
 }

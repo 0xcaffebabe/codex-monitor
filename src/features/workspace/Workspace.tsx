@@ -5,7 +5,6 @@ import {
   Monitor,
   PanelLeftClose,
   PanelLeftOpen,
-  PanelsLeftBottom,
   RefreshCw,
   RotateCcw,
   SquarePen,
@@ -13,19 +12,20 @@ import {
 } from 'lucide-react';
 import { cx } from '../../shared/format';
 import { useMediaQuery } from '../../shared/useMediaQuery';
-import { Detail } from '../session/SessionDetail';
+import { Detail, NewSessionDetail } from '../session/SessionDetail';
 import { Settings } from '../settings/Settings';
 import { UsageDashboard } from '../usage/UsageDashboard';
 import { AttentionBoard } from '../attention/AttentionBoard';
 import { MainNodeShortcut } from '../main-node/MainNodeShortcut';
 import { SessionPanel } from './SessionPanel';
+import { SessionListToggle, SessionPanes } from './SessionPanes';
 import { TaskDock } from './TaskDock';
 import { Sidebar } from './Sidebar';
 import { useWorkspace, WorkspaceProps } from './useWorkspace';
 import { useDesktopLayout } from './useDesktopLayout';
 import type { useAttention } from '../attention/useAttention';
 import type { useTaskWatches } from '../attention/useTaskWatches';
-import { navigateWorkspace } from '../../workspace-scope';
+import { navigateWorkspace, openOverview } from '../../workspace-scope';
 import type { ManagedWorkspace } from '../../workspaces';
 
 export function Workspace(
@@ -84,6 +84,7 @@ export function Workspace(
   const sessionsTab = tab !== 'attention' && tab !== 'usage';
   const mobile = useMediaQuery('(max-width: 760px)');
   const activeObservation = props.attention.groups.find(({ workspace, fresh }) => fresh && workspace.id === props.workspaceId)?.snapshot;
+  const activeSessions = activeObservation && [...activeObservation.running, ...activeObservation.waiting];
   const watched = props.taskWatches.watches.some((item) => item.workspaceId === props.workspaceId && item.sessionId === selected);
   const layout = useDesktopLayout(creating ? 'new' : selected, model.searchRef);
   const toastMessage = toast && (
@@ -118,16 +119,7 @@ export function Workspace(
               {layout.navigationCollapsed ? <PanelLeftOpen size={18} /> : <PanelLeftClose size={18} />}
             </button>
             {hasDetail && (
-              <button
-                className={cx('icon-button', layout.sessionsVisible && 'active')}
-                title={layout.sessionsVisible ? '收起会话列表' : '展开会话列表'}
-                aria-label="切换会话列表"
-                aria-expanded={layout.sessionsVisible}
-                aria-controls="workspace-sessions"
-                onClick={layout.toggleSessions}
-              >
-                <PanelsLeftBottom size={18} />
-              </button>
+              <SessionListToggle visible={layout.sessionsVisible} onToggle={layout.toggleSessions} />
             )}
           </div>
           <div className="mobile-topbar-actions mobile-only">
@@ -209,14 +201,11 @@ export function Workspace(
                 {w}
               </div>
             ))}
-            <div className={cx('content', hasDetail && 'split', tab === 'attention' && 'attention-content')}>
-              {hasDetail && layout.sessionDrawerOpen && (
-                <button
-                  className="session-list-backdrop desktop-only"
-                  aria-label="关闭会话列表"
-                  onClick={layout.closeSessionDrawer}
-                />
-              )}
+            <SessionPanes
+              split={hasDetail}
+              className={tab === 'attention' ? 'attention-content' : undefined}
+              onCloseDrawer={hasDetail && layout.sessionDrawerOpen ? layout.closeSessionDrawer : undefined}
+            >
               {tab === 'attention' && !hasDetail ? (
                 <AttentionBoard {...props.attention} watches={props.taskWatches.watches} user={user} startSession={startSession} />
               ) : (
@@ -228,31 +217,34 @@ export function Workspace(
                   onSessionSelected={layout.closeSessionDrawer}
                 />
               )}
-              {hasDetail && (
-                <Detail
-                  key={`${props.workspaceId}:${creating ? 'new' : 'session'}`}
+              {creating ? (
+                <NewSessionDetail
+                  key={props.workspaceId}
                   user={user}
-                  newSession={
-                    creating
-                      ? {
-                          workspaceId: props.workspaceId,
-                          workspaces: props.workspaces,
-                          onWorkspaceChange: (id) =>
-                            navigateWorkspace(id, undefined, new URLSearchParams({ view: 'new' })),
-                          initialPath: project,
-                          onCreated: (id) => {
-                            select(id);
-                            setTab('all');
-                            setQ('');
-                            setQuery('');
-                            setProject('');
-                            refreshSessionLists();
-                            void loadOverview();
-                            notify('新会话已创建并发送');
-                          },
-                        }
-                      : undefined
-                  }
+                  activeSessions={activeSessions}
+                  onBack={closeDetail}
+                  options={{
+                    workspaceId: props.workspaceId,
+                    workspaces: props.workspaces,
+                    onWorkspaceChange: (id) =>
+                      navigateWorkspace(id, undefined, new URLSearchParams({ view: 'new' })),
+                    initialPath: project,
+                    onCreated: (id) => {
+                      select(id);
+                      setTab('all');
+                      setQ('');
+                      setQuery('');
+                      setProject('');
+                      refreshSessionLists();
+                      void loadOverview();
+                      notify('新会话已创建并发送');
+                    },
+                  }}
+                />
+              ) : selected && (
+                <Detail
+                  key={props.workspaceId}
+                  user={user}
                   onMessageSent={() => {
                     refreshSessionLists();
                     void loadOverview();
@@ -261,13 +253,13 @@ export function Workspace(
                       void loadOutline(selected);
                     }
                   }}
-                  page={creating ? undefined : page}
-                  outlineData={creating ? undefined : outlineData}
-                  outlineError={creating ? '' : outlineError}
+                  page={page}
+                  outlineData={outlineData}
+                  outlineError={outlineError}
                   onOutlineEntry={loadOutlineEntry}
-                  loading={!creating && detailBusy}
-                  syncing={!creating && detailSyncing}
-                  error={creating ? '' : detailError}
+                  loading={detailBusy}
+                  syncing={detailSyncing}
+                  error={detailError}
                   onBack={closeDetail}
                   onRetry={() => {
                     if (selected) void loadDetail(selected);
@@ -287,14 +279,14 @@ export function Workspace(
                     observed: Array.isArray(activeObservation?.questions),
                   } : undefined}
                   workspaceName={props.workspaceName}
-                  activeSessions={activeObservation && [...activeObservation.running, ...activeObservation.waiting]}
+                  activeSessions={activeSessions}
                   taskWatch={selected && props.taskWatches.available && (!page?.session.archived || watched) ? {
                     watched,
                     toggle: () => props.taskWatches.toggle(props.workspaceId, selected, !watched),
                   } : undefined}
                 />
               )}
-            </div>
+            </SessionPanes>
             {!hasDetail && tab !== 'attention' && (
               <footer className="workspace-footer">
                 <span>
@@ -316,6 +308,10 @@ export function Workspace(
         selected={selected}
         onHome={() => changeTab('attention')}
         home={tab === 'attention' && !hasDetail}
+        onOpenOverview={openOverview}
+        onSelectSession={(session) =>
+          navigateWorkspace(session.workspaceId, session.id, new URLSearchParams({ view: 'all' }))
+        }
         onSessions={() => {
           if (sessionsTab) closeDetail();
           else changeTab('all');

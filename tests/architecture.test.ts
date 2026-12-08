@@ -92,6 +92,18 @@ test('architecture catches global-object HTTP and storage access without confusi
   );
 });
 
+test('architecture keeps workspace and Main Node routes out of shared session navigation', () => {
+  const errors = inspect({
+    'src/main.tsx': 'import "./features/workspace/TaskDock.js"; import "./features/workspace/SessionPanes.js";',
+    'src/features/workspace/TaskDock.tsx': 'import "../../workspace-scope.js";',
+    'src/features/workspace/SessionPanes.tsx': 'import "../main-node/useMainNode.js";',
+    'src/features/main-node/useMainNode.ts': 'export const link = "/main-node";',
+    'src/workspace-scope.ts': 'export const link = "/";',
+  });
+  assert.equal(errors.length, 2);
+  assert.ok(errors.every((error) => error.endsWith('shared session navigation must receive routes from its caller')));
+});
+
 test('architecture resolves .js imports and detects cycles through type imports and re-exports', () => {
   const errors = inspect({
     'server/store.ts': 'export type { Query } from "./query.js";',

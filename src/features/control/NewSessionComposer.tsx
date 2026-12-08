@@ -8,11 +8,12 @@ import { writeNewSessionPreference } from './new-session-preferences';
 import type { SessionPermissionMode } from '../../approval-types';
 import type { AttentionSession } from '../../attention-types';
 import type { Project } from '../../control-types';
+import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { GitBranchSelector } from '../git/GitBranchSelector';
 import { workspaceUrl } from '../../workspace-scope';
 
-type FixedProjectProps = Pick<NewSessionProps, 'user' | 'workspaceId' | 'onCreated'> & {
+type FixedProjectProps = Pick<NewSessionProps, 'workspaceId' | 'onCreated'> & {
   fixedProject: Pick<Project, 'id' | 'path'>;
   workspace: ManagedWorkspace | null;
   enabled: boolean;
@@ -20,9 +21,13 @@ type FixedProjectProps = Pick<NewSessionProps, 'user' | 'workspaceId' | 'onCreat
   draftKey: string;
 };
 
-export function NewSessionComposer(props: (NewSessionProps | FixedProjectProps) & {
-  activeSessions?: AttentionSession[];
+export type NewSessionOptions = (Omit<NewSessionProps, 'user'> | FixedProjectProps) & {
   draftKey?: string;
+};
+
+export function NewSessionComposer(props: NewSessionOptions & {
+  user: User;
+  activeSessions?: AttentionSession[];
 }) {
   const { user, workspaceId, onCreated } = props;
   const hasPicker = 'workspaces' in props;

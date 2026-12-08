@@ -35,7 +35,7 @@ test('Main Node search, long titles and keyboard navigation fit a 320-pixel view
   await expect(page.getByRole('region', { name: '会话详情', exact: true })).toBeVisible();
   await expect(page.getByRole('button', { name: '新建会话', exact: true })).toBeHidden();
   await page.keyboard.press('Tab');
-  await expect(page.getByRole('link', { name: '返回主会话列表' })).toBeFocused();
+  await expect(page.getByRole('button', { name: '返回会话列表' })).toBeFocused();
   await page.keyboard.press('Enter');
   await expect(search).toHaveValue('结果确认');
   await expect(row).toBeVisible();

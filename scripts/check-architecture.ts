@@ -10,6 +10,10 @@ const slash = (value: string) => value.replaceAll('\\', '/');
 const inside = (file: string, directory: string) => file.startsWith(`${directory}/`);
 // This shared product vocabulary is also used by Lark. It must remain platform independent.
 const sharedProductModule = 'src/shared/git-commit-shortcuts.ts';
+const sessionNavigationViews = new Set([
+  'src/features/workspace/SessionPanes.tsx',
+  'src/features/workspace/TaskDock.tsx',
+]);
 const pureModels = new Set([
   'src/features/session/session-model.ts',
   'src/features/workspace/session-list-model.ts',
@@ -190,6 +194,10 @@ export function checkArchitecture(root = process.cwd()) {
       if (!target) continue;
       if (inside(module.file, 'src') && module.file.endsWith('.tsx') && target === 'src/api.ts')
         violations.push(`${location}: views must use domain hooks instead of the HTTP API`);
+      if (sessionNavigationViews.has(module.file) && (
+        target === 'src/workspace-scope.ts' || inside(target, 'src/features/main-node')
+      ))
+        violations.push(`${location}: shared session navigation must receive routes from its caller`);
       if (inside(module.file, 'src') && inside(target, 'server'))
         violations.push(`${location}: browser source cannot depend on server: ${target}`);
       if (

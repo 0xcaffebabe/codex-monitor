@@ -1,5 +1,5 @@
 import { ChevronDown, LoaderCircle, Radio, Search, TriangleAlert } from 'lucide-react';
-import { Fragment, useEffect, useRef, type MouseEvent } from 'react';
+import { Fragment, useEffect, type MouseEvent, type RefObject } from 'react';
 import { relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { SessionSearch } from '../workspace/SessionSearch';
@@ -14,6 +14,7 @@ const filters = [
 ] as const;
 
 export function MainNodeSessionList({
+  searchRef,
   list,
   executions,
   online,
@@ -21,6 +22,7 @@ export function MainNodeSessionList({
   link,
   onFollow,
 }: {
+  searchRef: RefObject<HTMLInputElement | null>;
   list: ReturnType<typeof useMainNodeSessionList>;
   executions: ReturnType<typeof useMainNodeExecutionCounts>;
   online: boolean;
@@ -41,7 +43,6 @@ export function MainNodeSessionList({
     cached,
     loadList,
   } = list;
-  const searchRef = useRef<HTMLInputElement>(null);
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       const input = searchRef.current;
@@ -62,7 +63,7 @@ export function MainNodeSessionList({
     }
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
-  }, [setSearch]);
+  }, [searchRef, setSearch]);
 
   const totalLabel = total === undefined ? '—' : `${total.toLocaleString('zh-CN')} 条`;
   const hasMore = total !== undefined && rows.length < total;
@@ -77,7 +78,7 @@ export function MainNodeSessionList({
             ? '此项目暂无已归档的主会话。'
             : '此项目暂无主会话。';
   return (
-    <section className="main-node-sessions" aria-label="主会话列表">
+    <section id="workspace-sessions" className="session-panel main-node-sessions" aria-label="主会话列表">
       <header className="main-node-list-controls">
         <div className="list-heading main-node-list-heading">
           <h2>主会话</h2>
