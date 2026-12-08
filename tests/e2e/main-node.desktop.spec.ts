@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { Page, TestInfo } from '@playwright/test';
 import { projectId } from '../control-fixture.js';
@@ -45,6 +46,14 @@ test('Main Node persists a fixed project and creates and continues only on that 
   local,
 }, info) => {
   const target = await monitor.addWorkspace('调度节点', targetTitle);
+  const project = path.join(target.data.root, 'project');
+  const git = (...args: string[]) =>
+    execFileSync('git', ['-C', project, ...args], { encoding: 'utf8' }).trim();
+  git('init', '-b', 'main');
+  git('config', 'user.name', 'Fixture');
+  git('config', 'user.email', 'fixture@example.test');
+  git('commit', '--no-gpg-sign', '--allow-empty', '-m', 'Initial');
+  git('branch', 'release');
   target.data.state
     .prepare('UPDATE threads SET cwd=? WHERE id=?')
     .run(path.join(target.data.root, 'other-project'), ids.legacy);
@@ -66,17 +75,69 @@ test('Main Node persists a fixed project and creates and continues only on that 
   await expect(page.getByText('此会话不属于当前 Main Node 项目。')).toBeVisible();
   await expect(page.getByRole('textbox', { name: '发送给 Codex 的消息' })).toHaveCount(0);
   await page.getByRole('link', { name: '新建主会话' }).click();
+  const composer = page.getByRole('region', { name: '新建主会话' });
   const editor = page.getByRole('textbox', { name: '发送给 Codex 的消息' });
   await expect(page.getByText('调度节点 / work', { exact: true })).toBeVisible();
   await expect(page.getByRole('tab', { name: '本机工作空间' })).toHaveCount(0);
+  await composer.getByLabel('新会话权限').selectOption('workspace-write-network');
+  await composer.getByRole('button', { name: '当前分支：main' }).click();
+  const branches = page.getByRole('dialog', { name: '切换 Git 分支' });
+  await branches.getByLabel('目标分支').selectOption('release');
+  await branches.getByRole('button', { name: '切换分支', exact: true }).click();
+  await expect(composer.getByRole('button', { name: '当前分支：release' })).toBeVisible();
+  expect(git('branch', '--show-current')).toBe('release');
+
+  await composer.getByRole('button', { name: '发送设置', exact: true }).click();
+  await composer.getByLabel('新会话模型').selectOption('gpt-6.1-sol');
+  await composer.getByLabel('新会话思考级别').selectOption('high');
+  await composer.getByRole('button', { name: '关闭发送设置', exact: true }).click();
   const first = '验证发布前检查任务';
   await editor.fill(first);
-  await page.getByRole('button', { name: '创建并发送' }).click();
+
+  const uploads = `/api/workspaces/${target.id}/uploads`;
+  const waitForUpload = () =>
+    page.waitForResponse(
+      (response) => new URL(response.url()).pathname === uploads && response.request().method() === 'POST',
+    );
+  const fileUpload = waitForUpload();
+  await composer.getByLabel('上传图片或文件').setInputFiles({
+    name: 'release.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('release checklist'),
+  });
+  const fileResponse = await fileUpload;
+  expect(fileResponse.status()).toBe(201);
+  const file = await fileResponse.json();
+  const attachments = composer.getByRole('list', { name: '待发送附件' });
+  await expect(attachments).toContainText('release.txt');
+  await composer.getByRole('button', { name: '添加内容', exact: true }).click();
+  await composer.getByRole('button', { name: '引用会话', exact: true }).click();
+  const reference = page.getByRole('dialog', { name: '引用会话' });
+  const referenceUpload = waitForUpload();
+  await reference.getByRole('button', { name: `引用会话 ${localTitle}（本机工作空间）` }).click();
+  const referenceResponse = await referenceUpload;
+  expect(referenceResponse.status()).toBe(201);
+  const exported = await referenceResponse.json();
+  await expect(reference).toBeHidden();
+  await expect(attachments).toContainText(`会话-本机工作空间-${localTitle}.md`);
+
+  const submission = page.waitForRequest(
+    (request) =>
+      /^\/api\/main-node\/[^/]+\/sessions$/.test(new URL(request.url()).pathname) &&
+      request.method() === 'POST',
+  );
+  await composer.getByRole('button', { name: '创建并发送' }).click();
+  expect((await submission).postDataJSON().attachments).toEqual([file.id, exported.id]);
   await expect(page.getByText('测试回复：' + first)).toBeVisible();
   const createdId = new URL(page.url()).searchParams.get('session')!;
   expect(createdId).not.toBe(ids.modern);
   expect(new URL(page.url()).searchParams.get('workspace')).toBe(target.id);
   expect(target.control.creates).toBe(1);
+  expect(target.control.lastCreation).toEqual({
+    permissionMode: 'workspace-write-network',
+    model: 'gpt-6.1-sol',
+    thinking: 'high',
+  });
   expect(local.control.creates).toBe(0);
 
   await editor.fill('更新检查结果');

@@ -171,6 +171,12 @@
   min-height: 0;
   border-left: 1px solid var(--line);
 }
+.main-node-compose > .new-session-composer {
+  --new-session-gutter: 16px;
+  flex: 0 1 auto;
+  max-height: none;
+  border-top: 0;
+}
 .main-node-pane-header {
   padding: 12px 15px;
   border-bottom: 1px solid var(--line);

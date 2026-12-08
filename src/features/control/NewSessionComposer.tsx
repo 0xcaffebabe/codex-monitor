@@ -1,22 +1,37 @@
 import { RefreshCw } from 'lucide-react';
 import { useId } from 'react';
 import { PromptForm } from './PromptForm';
-import { NewSessionProps, useNewSession } from './useNewSession';
+import { useNewSession, type NewSessionProps } from './useNewSession';
 import { NewSessionPicker } from './NewSessionPicker';
 import { ModelSettings } from './ModelSettings';
 import { writeNewSessionPreference } from './new-session-preferences';
 import type { SessionPermissionMode } from '../../approval-types';
 import type { AttentionSession } from '../../attention-types';
+import type { Project } from '../../control-types';
+import type { ManagedWorkspace } from '../../workspaces';
 import { GitBranchSelector } from '../git/GitBranchSelector';
 import { workspaceUrl } from '../../workspace-scope';
 
-export function NewSessionComposer(props: NewSessionProps & {
+type FixedProjectProps = Pick<NewSessionProps, 'user' | 'workspaceId' | 'onCreated'> & {
+  fixedProject: Pick<Project, 'id' | 'path'>;
+  workspace: ManagedWorkspace | null;
+  enabled: boolean;
+  url: string;
+  draftKey: string;
+};
+
+export function NewSessionComposer(props: (NewSessionProps | FixedProjectProps) & {
   activeSessions?: AttentionSession[];
   draftKey?: string;
 }) {
-  const { user, workspaceId, workspaces, onWorkspaceChange, onCreated } = props;
-  const workspace = workspaces.find((item) => item.id === workspaceId);
+  const { user, workspaceId, onCreated } = props;
+  const hasPicker = 'workspaces' in props;
+  const fixed = hasPicker ? undefined : props;
+  const workspace = hasPicker
+    ? props.workspaces.find((item) => item.id === workspaceId)
+    : props.workspace;
   const online = !!workspace?.online;
+  const available = online && (fixed?.enabled ?? true);
   const permissionHintId = useId();
   const {
     projects,
@@ -29,26 +44,36 @@ export function NewSessionComposer(props: NewSessionProps & {
     creationPermissions,
     permissionMode,
     setPermissionMode,
-  } = useNewSession(props);
-  const project = projects.find((item) => item.id === selected);
+  } = useNewSession({
+    user,
+    workspaceId,
+    online,
+    initialPath: hasPicker ? props.initialPath : undefined,
+    fixedProjectId: fixed?.fixedProject.id,
+  });
+  const project = projects.find(
+    (item) => item.id === selected && (!fixed || item.path === fixed.fixedProject.path),
+  );
   const refresh = () => setRefresh((value) => value + 1);
   return (
     <>
-      <NewSessionPicker
-        workspaceId={workspaceId}
-        workspaces={workspaces}
-        onWorkspaceChange={(id) => {
-          writeNewSessionPreference(id, 'workspace', user.id);
-          onWorkspaceChange(id);
-        }}
-        online={online}
-        projects={projects}
-        selected={selected}
-        onProjectChange={selectProject}
-        loading={loading}
-        error={error}
-        onRetry={refresh}
-      />
+      {hasPicker && (
+        <NewSessionPicker
+          workspaceId={workspaceId}
+          workspaces={props.workspaces}
+          onWorkspaceChange={(id) => {
+            writeNewSessionPreference(id, 'workspace', user.id);
+            props.onWorkspaceChange(id);
+          }}
+          online={online}
+          projects={projects}
+          selected={selected}
+          onProjectChange={selectProject}
+          loading={loading}
+          error={error}
+          onRetry={refresh}
+        />
+      )}
       <div className="message-composer new-session-composer" aria-label="编写新会话">
         <div className="composer-heading">
           <strong>首条消息</strong>
@@ -56,6 +81,11 @@ export function NewSessionComposer(props: NewSessionProps & {
             <RefreshCw size={13} />
           </button>
         </div>
+        {fixed && online && error && (
+          <p className="control-error" role="alert">
+            {error}
+          </p>
+        )}
         {creationPermissions && (
           <label className="prompt-label new-session-permission">
             <span>会话权限</span>
@@ -63,7 +93,7 @@ export function NewSessionComposer(props: NewSessionProps & {
               aria-label="新会话权限"
               aria-describedby={permissionHintId}
               value={permissionMode}
-              disabled={loading || !online}
+              disabled={loading || !available}
               onChange={(event) => setPermissionMode(event.target.value as SessionPermissionMode)}
             >
               <option value="inherit">沿用本机配置（默认）</option>
@@ -86,13 +116,13 @@ export function NewSessionComposer(props: NewSessionProps & {
             模型列表暂不可用，可使用默认设置创建。{modelSettings.error}
           </p>
         )}
-        {online && project && (
+        {available && project && (
           <GitBranchSelector
             key={project.id}
             projectId={project.id}
             workspaceId={workspaceId}
             projectPath={project.path}
-            workspaceName={workspace.name}
+            workspaceName={workspace?.name}
             activeSessions={props.activeSessions}
           />
         )}
@@ -104,19 +134,21 @@ export function NewSessionComposer(props: NewSessionProps & {
           projectFilesUrl={
             selected ? workspaceUrl(`/api/control/projects/${selected}/files`, workspaceId) : undefined
           }
-          allowGoal
+          allowGoal={!fixed}
           attachmentControls={
             <ModelSettings compact settings={modelSettings} prefix="新会话" onRetry={refresh} />
           }
-          url="/api/sessions"
+          url={fixed?.url ?? '/api/sessions'}
           extra={{
             projectId: selected,
             ...modelSettings.overrides,
-            ...(creationPermissions && permissionMode ? { permissionMode } : {}),
+            ...(creationPermissions ? { permissionMode } : {}),
           }}
-          enabled={online && !loading && !!selected && !error}
+          enabled={available && !loading && !!project && !error}
           label="创建并发送"
-          onAccepted={(receipt) => onCreated(receipt.threadId!)}
+          onAccepted={({ threadId }) => {
+            if (threadId) onCreated(threadId);
+          }}
         />
       </div>
     </>

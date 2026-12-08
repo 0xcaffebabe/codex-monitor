@@ -24,4 +24,17 @@ test('Main Node supports reading and returning to the task list at 320 pixels', 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
   await page.getByRole('link', { name: '返回主会话列表' }).tap();
   await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
+
+  await page.getByRole('link', { name: '新建主会话' }).tap();
+  const composer = page.getByRole('region', { name: '新建主会话' });
+  await expect(composer.getByLabel('新会话权限')).toBeEnabled();
+  await expect(composer.getByRole('button', { name: /^当前分支：/ })).toBeVisible();
+  await composer.getByRole('button', { name: '发送设置', exact: true }).tap();
+  await expect(composer.getByLabel('新会话模型')).toBeVisible();
+  await composer.getByRole('button', { name: '关闭发送设置', exact: true }).tap();
+  await composer.getByRole('button', { name: '添加内容', exact: true }).tap();
+  await expect(composer.getByRole('button', { name: '添加附件', exact: true })).toBeVisible();
+  await composer.getByRole('button', { name: '引用会话', exact: true }).tap();
+  await expect(page.getByRole('dialog', { name: '引用会话' })).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
 });

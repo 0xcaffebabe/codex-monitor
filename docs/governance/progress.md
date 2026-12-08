@@ -254,6 +254,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - Client 将 Codex 的工具调用审批接入发起会话的现有审批列表。隔离联调按次允许后，上传、建会话及投递回执成功。支持范围与回调绑定见 ADR-028。
 - Apple Silicon macOS 上 `TMPDIR=/private/tmp npm run check` 通过，334 项单元及接口测试和 62 项 Chromium 测试通过，分别有 3 项和 1 项按既有条件跳过。Windows、Linux 及实际 rt-pc 节点待验证。
 
+## G52 Main Node 新建会话编辑器
+
+- 新建主会话复用普通编辑器中的会话权限、Git 分支、模型与思考级别、附件和引用会话。工作空间和项目由 Main Node 配置固定，首条消息沿用带配置版本的提交入口，草稿按用户和目标保留。
+- 桌面定向回归验证目标项目的实际 Git 分支切换、送达的权限和模型、文件上传与跨工作空间引用。320 像素移动端覆盖控件可达性。
+- 两批改动合并后，在 Apple Silicon macOS 上通过 `TMPDIR=/private/tmp npm run check`。334 项单元及接口测试通过、3 项按条件跳过，62 项桌面和移动端 Chromium 测试通过、1 项按条件跳过。Windows、Linux 和生产节点待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

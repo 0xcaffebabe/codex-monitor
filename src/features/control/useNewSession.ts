@@ -17,10 +17,15 @@ export type NewSessionProps = {
   onCreated: (id: string) => void;
 };
 export function useNewSession({
+  fixedProjectId,
   initialPath,
+  online,
   user,
   workspaceId,
-}: Pick<NewSessionProps, 'initialPath' | 'user' | 'workspaceId'>) {
+}: Pick<NewSessionProps, 'initialPath' | 'user' | 'workspaceId'> & {
+  fixedProjectId?: string;
+  online: boolean;
+}) {
   const [projects, setProjects] = useState<Project[]>([]),
     [projectChoice, setProjectChoice] = useState(''),
     [error, setError] = useState(''),
@@ -30,11 +35,12 @@ export function useNewSession({
   const [savedProject] = useState(() => readNewSessionPreference('project', user.id, workspaceId));
   const preferredProject = projects.find((project) => project.id === (projectChoice || savedProject));
   const selected =
-    (projectChoice && preferredProject?.id) ||
-    projects.find((project) => project.path === initialPath)?.id ||
-    preferredProject?.id ||
-    projects[0]?.id ||
-    '';
+    fixedProjectId ??
+    ((projectChoice && preferredProject?.id) ||
+      projects.find((project) => project.path === initialPath)?.id ||
+      preferredProject?.id ||
+      projects[0]?.id ||
+      '');
   const [permissionMode, setPermission] = useState<SessionPermissionMode>(() => {
     const saved = readNewSessionPreference('permission', user.id, workspaceId);
     return sessionPermissionModes.find((mode) => mode === saved) ?? 'inherit';
@@ -47,10 +53,11 @@ export function useNewSession({
   function setPermissionMode(mode: SessionPermissionMode) {
     setPermission(mode);
     writeNewSessionPreference(mode, 'permission', user.id, workspaceId);
-    writeNewSessionPreference(workspaceId, 'workspace', user.id);
+    if (!fixedProjectId) writeNewSessionPreference(workspaceId, 'workspace', user.id);
   }
-  const modelSettings = useModelSettings(true, 'new', refresh, workspaceId);
+  const modelSettings = useModelSettings(online, 'new', refresh, workspaceId);
   useEffect(() => {
+    if (!online) return;
     let stopped = false;
     const controller = new AbortController();
     setLoading(true);
@@ -77,7 +84,7 @@ export function useNewSession({
       stopped = true;
       controller.abort();
     };
-  }, [refresh, workspaceId]);
+  }, [online, refresh, workspaceId]);
   return {
     projects,
     selected,

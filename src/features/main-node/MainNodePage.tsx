@@ -1,12 +1,13 @@
 import { ArrowLeft, Plus, Settings2 } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent } from 'react';
+import type { AttentionSession } from '../../attention-types';
 import type { MainNodeSettings, MainNodeTarget } from '../../control-types';
 import { date, time } from '../../shared/format';
 import { Brand } from '../../shared/ui/Brand';
 import { Status } from '../../shared/ui/Status';
 import type { User } from '../../types';
-import { mainNodePath, navigateMainNode, workspaceUrl } from '../../workspace-scope';
-import { PromptForm } from '../control/PromptForm';
+import { mainNodePath, navigateMainNode } from '../../workspace-scope';
+import { NewSessionComposer } from '../control/NewSessionComposer';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
@@ -232,6 +233,10 @@ function MainNodeWorkspace({
           <MainNodeDraft
             key={search}
             target={target}
+            workspace={workspace}
+            activeSessions={list.sessions.filter(
+              ({ status }) => status === 'running' || status === 'waiting',
+            )}
             user={user}
             canSend={canSend}
             composeUrl={composeUrl}
@@ -259,6 +264,8 @@ function MainNodeWorkspace({
 
 function MainNodeDraft({
   target,
+  workspace,
+  activeSessions,
   user,
   canSend,
   composeUrl,
@@ -266,6 +273,8 @@ function MainNodeDraft({
   onCreated,
 }: {
   target: MainNodeTarget;
+  workspace: MainNodeSettings['workspace'];
+  activeSessions: AttentionSession[];
   user: User;
   canSend: boolean;
   composeUrl: string;
@@ -291,26 +300,21 @@ function MainNodeDraft({
         </a>
         <h2>新建主会话</h2>
       </div>
-      <div className="message-composer new-session-composer">
-        <PromptForm
-          workspaceId={target.workspaceId}
-          storageKey={`codex-monitor.main-node-draft.${user.id}.${target.projectId}`}
-          url={composeUrl}
-          label="创建并发送"
-          enabled={canSend}
-          submitOnEnter
-          allowAttachments
-          projectFilesUrl={workspaceUrl(
-            `/api/control/projects/${target.projectId}/files`,
-            target.workspaceId,
-          )}
-          onAccepted={({ threadId }) => {
-            if (!mounted.current || !threadId) return;
-            onCreated();
-            navigateMainNode(link(threadId));
-          }}
-        />
-      </div>
+      <NewSessionComposer
+        user={user}
+        workspaceId={target.workspaceId}
+        workspace={workspace}
+        fixedProject={{ id: target.projectId, path: target.projectPath }}
+        activeSessions={activeSessions}
+        draftKey={`codex-monitor.main-node-draft.${user.id}.${target.projectId}`}
+        url={composeUrl}
+        enabled={canSend}
+        onCreated={(threadId) => {
+          if (!mounted.current) return;
+          onCreated();
+          navigateMainNode(link(threadId));
+        }}
+      />
     </section>
   );
 }
