@@ -21,7 +21,7 @@ function clientCommand(id: string, key: string) {
   return `npm run client -- --server-url "${serverUrl}" --workspace-id "${id}" --client-key "${key}"`;
 }
 
-export function useWorkspaces(userId: string) {
+export function useWorkspaces(userId: string, { syncSelection = true } = {}) {
   const [
     { workspaces, serverBuildCommitAt, serverUpdateSupported, serverUpdate },
     setWorkspaceList,
@@ -30,7 +30,9 @@ export function useWorkspaces(userId: string) {
   });
   const [loading, setLoading] = useState(true),
     [error, setError] = useState('');
-  const selected = useRef(new URLSearchParams(location.search).get('workspace') || '');
+  const selected = useRef(
+    syncSelection ? new URLSearchParams(location.search).get('workspace') || '' : '',
+  );
   const [activeId, setActiveId] = useState(selected.current);
   const [managing, setManaging] = useState(false),
     [name, setName] = useState(''),
@@ -43,7 +45,7 @@ export function useWorkspaces(userId: string) {
     try {
       const result = await api<WorkspaceList>('/api/workspaces', { signal });
       if (signal?.aborted) return;
-      if (!selected.current && result.workspaces.length) {
+      if (syncSelection && !selected.current && result.workspaces.length) {
         const params = new URLSearchParams(location.search);
         const defaultWorkspace =
           params.get('view') === 'new' && !params.get('session') && !params.get('project')
@@ -54,7 +56,7 @@ export function useWorkspaces(userId: string) {
         history.replaceState(history.state, '', location.pathname + '?' + params.toString());
         setActiveId(selected.current);
       }
-      if (selected.current) initializeWorkspace(selected.current);
+      if (syncSelection && selected.current) initializeWorkspace(selected.current);
       setWorkspaceList(result);
       setError('');
     } catch (error) {
@@ -62,7 +64,7 @@ export function useWorkspaces(userId: string) {
     } finally {
       if (!signal?.aborted) setLoading(false);
     }
-  }, [userId]);
+  }, [syncSelection, userId]);
   useEffect(() => {
     const abort = new AbortController();
     let busy = false;
@@ -77,20 +79,22 @@ export function useWorkspaces(userId: string) {
     };
     void refresh();
     const timer = setInterval(() => void refresh(), 3000);
-    const unsubscribe = subscribeNavigation(() => {
-      const id = new URLSearchParams(location.search).get('workspace') || '';
-      selected.current = id;
-      initializeWorkspace(id);
-      setActiveId(id);
-      if (!id) void refresh();
-    });
+    const unsubscribe = syncSelection
+      ? subscribeNavigation(() => {
+          const id = new URLSearchParams(location.search).get('workspace') || '';
+          selected.current = id;
+          initializeWorkspace(id);
+          setActiveId(id);
+          if (!id) void refresh();
+        })
+      : undefined;
     return () => {
       abort.abort();
       copyRequest.current?.abort();
       clearInterval(timer);
-      unsubscribe();
+      unsubscribe?.();
     };
-  }, [load]);
+  }, [load, syncSelection]);
   const showCommand = (id: string, key: string) => {
     setConnectionCommand(clientCommand(id, key));
     setCopied(false);

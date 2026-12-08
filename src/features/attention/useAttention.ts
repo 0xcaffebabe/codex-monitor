@@ -15,7 +15,7 @@ function readCache(key: string): Record<string, AttentionObservation> {
   }
 }
 
-export function useAttention(workspaces: ManagedWorkspace[], userId: string) {
+export function useAttention(workspaces: ManagedWorkspace[], userId: string, enabled = true) {
   const key = `codex-monitor.attention.${userId}`;
   const [observations, setObservations] = useState(() => readCache(key));
   const current = useRef(observations);
@@ -24,7 +24,7 @@ export function useAttention(workspaces: ManagedWorkspace[], userId: string) {
   const workspaceKey = JSON.stringify(workspaces.map(({ id, online }) => [id, online]).sort());
   useEffect(() => {
     const workspaces: [string, boolean][] = JSON.parse(workspaceKey);
-    if (!workspaces.length) return;
+    if (!enabled || !workspaces.length) return;
     const controllers = new Map<string, AbortController>();
     const online = workspaces.filter(([, connected]) => connected);
     const commit = (next: Record<string, AttentionObservation>) => {
@@ -92,17 +92,18 @@ export function useAttention(workspaces: ManagedWorkspace[], userId: string) {
     }, 5000);
     document.addEventListener('visibilitychange', update);
     return () => {
+      refreshRef.current = () => {};
       clearInterval(timer);
       document.removeEventListener('visibilitychange', update);
       controllers.forEach((controller) => controller.abort());
     };
-  }, [workspaceKey, key]);
+  }, [workspaceKey, key, enabled]);
   const groups: AttentionWorkspace[] = workspaces.map((workspace) => {
     const observation = observations[workspace.id];
     return {
       workspace,
       ...observation,
-      fresh: workspace.online && !!observation?.snapshot && !observation.error,
+      fresh: enabled && workspace.online && !!observation?.snapshot && !observation.error,
     };
   });
   return { groups, refresh };

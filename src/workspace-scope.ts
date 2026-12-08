@@ -69,6 +69,10 @@ export function closeOverview() {
   window.dispatchEvent(new Event(navigationEvent));
 }
 
+export function openWorkspaceSession(id: string, sessionId: string) {
+  navigateWorkspace(id, sessionId, new URLSearchParams({ view: 'all' }));
+}
+
 export function navigateWorkspace(id: string, sessionId?: string, search?: URLSearchParams) {
   const params = new URLSearchParams(search);
   params.set('workspace', id);
@@ -76,7 +80,12 @@ export function navigateWorkspace(id: string, sessionId?: string, search?: URLSe
     params.set('session', sessionId);
     if (params.get('view') === 'new') params.delete('view');
   } else params.delete('session');
-  const url = (isOverviewRoute() ? '/' : location.pathname) + '?' + params.toString();
+  const query = '?' + params.toString();
+  if (location.pathname === mainNodePath) {
+    location.assign('/' + query);
+    return;
+  }
+  const url = (isOverviewRoute() ? '/' : location.pathname) + query;
   if (url !== location.pathname + location.search) history.pushState(null, '', url);
   window.dispatchEvent(new Event(navigationEvent));
 }

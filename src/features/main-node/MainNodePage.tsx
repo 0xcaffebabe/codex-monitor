@@ -17,6 +17,7 @@ import {
   useMainNodeSelection,
   useMainNodeSessions,
 } from './useMainNode';
+import { MainNodeShortcuts } from './MainNodeShortcuts';
 
 function follow(event: MouseEvent<HTMLAnchorElement>, url: string) {
   if (event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey)
@@ -51,6 +52,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
         <div className="main-node-body">
           <div className="main-node-title">
             <h1>Main Node 任务台</h1>
+            <MainNodeShortcuts user={user} workspaceId={settings?.target?.workspaceId ?? ''} />
           </div>
           {error && (
             <div className="main-node-notice alert error" role="alert">

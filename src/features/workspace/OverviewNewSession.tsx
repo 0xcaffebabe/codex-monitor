@@ -17,7 +17,7 @@ export function OverviewNewSession({
   workspaceId: string;
   groups: AttentionWorkspace[];
   onClose: () => void;
-  onCreated: (workspace: ManagedWorkspace, sessionId: string) => void;
+  onCreated: (workspace: ManagedWorkspace, sessionId: string, foreground: boolean) => void;
 }) {
   const workspaces = groups.map(({ workspace }) => workspace);
   const [selectedId, setSelectedId] = useState(
@@ -69,8 +69,9 @@ export function OverviewNewSession({
         }}
         onCreated={(sessionId) => {
           if (!group) return;
-          if (dialog.current?.open && selected.current === selectedId) onClose();
-          onCreated(group.workspace, sessionId);
+          const foreground = !!dialog.current?.open && selected.current === selectedId;
+          if (foreground) onClose();
+          onCreated(group.workspace, sessionId, foreground);
         }}
       />
     </dialog>

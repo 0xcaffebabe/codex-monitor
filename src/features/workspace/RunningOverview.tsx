@@ -1,15 +1,10 @@
 import {
-  Activity,
   ChevronLeft,
   ChevronRight,
   Columns2,
-  Ellipsis,
   GripVertical,
-  History,
   LayoutGrid,
-  Monitor,
   MessageCircleQuestion,
-  SquarePen,
   WifiOff,
   X,
 } from 'lucide-react';
@@ -23,17 +18,14 @@ import {
 } from 'react';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
-import { closeOverview, navigateWorkspace } from '../../workspace-scope';
+import { closeOverview, openWorkspaceSession } from '../../workspace-scope';
 import type { AttentionSession, AttentionWorkspace } from '../../attention-types';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
-import { UsageDialog } from '../usage/UsageDialog';
-import { OverviewNewSession } from './OverviewNewSession';
-import { SessionPickerDialog } from './SessionPickerDialog';
-import type { WorkspaceSession } from './session-list-model';
+import { WorkspaceActions, WorkspaceActionDialogs, type WorkspaceAction } from './WorkspaceActions';
 import { overviewTasks, runningTasks, taskKey, type OverviewTask, type RunningTask } from './running-overview-model';
 import { useRunningOverview } from './useRunningOverview';
 
@@ -87,7 +79,7 @@ export function RunningOverviewDialog({
           if (workspaceId === targetWorkspaceId && params.get('session') === sessionId) {
             closeOverview();
           } else {
-            navigateWorkspace(targetWorkspaceId, sessionId, new URLSearchParams({ view: 'all' }));
+            openWorkspaceSession(targetWorkspaceId, sessionId);
           }
         }}
       />
@@ -152,7 +144,7 @@ function RunningOverview({
   const [expanded, setExpanded] = useState<string>();
   const [selected, setSelected] = useState<string>();
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
-  const [overlay, setOverlay] = useState<'new' | 'history' | 'usage'>();
+  const [overlay, setOverlay] = useState<WorkspaceAction>();
   const [size, setSize] = useState({ width: 0, height: 0 });
   const [notice, setNotice] = useState('');
   const [dragging, setDragging] = useState<{ source: string; target?: string }>();
@@ -267,13 +259,6 @@ function RunningOverview({
     onRefresh();
   }
 
-  function showHistorySession(session: WorkspaceSession) {
-    const workspace = observations.get(session.workspaceId)?.workspace;
-    if (!workspace?.online) return;
-    showTask({ workspace, session });
-    setOverlay(undefined);
-  }
-
   return (
     <div
       className="running-overview"
@@ -329,52 +314,13 @@ function RunningOverview({
             {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
             <span>{focusMode ? '分屏' : '主会话'}</span>
           </button>
-          {onManageWorkspaces && (
-            <button
-              type="button"
-              className="secondary"
-              aria-label="工作空间"
-              aria-haspopup="dialog"
-              onClick={onManageWorkspaces}
-            >
-              <Monitor size={16} aria-hidden="true" />
-              <span>工作空间</span>
-            </button>
-          )}
-          <Popover label="更多全览操作" displayLabel="" placement="below"
-            className="running-overview-more" icon={<Ellipsis size={17} aria-hidden="true" />}
-          >
-            {(close) => (
-              <div className="session-action-options">
-                <button type="button" aria-haspopup="dialog" disabled={!groups.length}
-                  onClick={() => { close(); setOverlay('usage'); }}
-                >
-                  <Activity size={16} aria-hidden="true" />
-                  用量统计
-                </button>
-                {user.role === 'admin' && (
-                  <button type="button" aria-haspopup="dialog"
-                    onClick={() => { close(); setOverlay('history'); }}
-                  >
-                    <History size={16} aria-hidden="true" />
-                    继续历史会话
-                  </button>
-                )}
-              </div>
-            )}
-          </Popover>
-          {user.role === 'admin' && (
-              <button
-                type="button"
-                className="primary"
-                aria-label="新建会话"
-                aria-haspopup="dialog"
-                onClick={() => setOverlay('new')}
-              >
-                <SquarePen size={16} aria-hidden="true" />
-                <span>新建会话</span>
-              </button>
-          )}
+          <WorkspaceActions
+            admin={user.role === 'admin'}
+            hasWorkspaces={groups.length > 0}
+            inOverview
+            onManageWorkspaces={onManageWorkspaces}
+            onOpen={setOverlay}
+          />
           <button autoFocus type="button" className="secondary" aria-label="退出全览" onClick={onClose}>
             <X size={16} aria-hidden="true" />
             <span>退出全览</span>
@@ -558,33 +504,17 @@ function RunningOverview({
           {notice}
         </div>
       )}
-      {overlay === 'usage' && groups.length > 0 && (
-        <UsageDialog
-          workspaceId={workspaceId}
-          workspaces={groups.map(({ workspace }) => workspace)}
-          showSub2Api={user.role === 'admin'}
-          onClose={() => setOverlay(undefined)}
-          onSession={onOpenSession}
-        />
-      )}
-      {overlay === 'new' && (
-        <OverviewNewSession
-          user={user}
-          workspaceId={workspaceId}
-          groups={groups}
-          onClose={() => setOverlay(undefined)}
-          onCreated={showCreatedSession}
-        />
-      )}
-      {overlay === 'history' && (
-        <SessionPickerDialog
-          mode="history"
-          workspaces={groups.map(({ workspace }) => workspace)}
-          portalContainer={area.current?.closest('dialog') ?? undefined}
-          onSelect={showHistorySession}
-          onClose={() => setOverlay(undefined)}
-        />
-      )}
+      <WorkspaceActionDialogs
+        action={overlay}
+        user={user}
+        groups={groups}
+        workspaceId={workspaceId}
+        historyContainer={area.current?.closest('dialog') ?? undefined}
+        onClose={() => setOverlay(undefined)}
+        onOpenSession={onOpenSession}
+        onCreated={showCreatedSession}
+        onContinue={(workspace, session) => showTask({ workspace, session })}
+      />
     </div>
   );
 }
