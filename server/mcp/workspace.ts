@@ -348,9 +348,17 @@ export function createMcpWorkspace(
           // receipt. A later validation error cannot prove that send failed.
           if (mainNodeTasks.begin(verified, { workspaceId, requestId: id })) return verified;
         };
-        const reject = (id: string, status: number, tracked?: WorkspaceTurn) => {
-          if (tracked && [400, 401, 403, 404, 409, 413, 429].includes(status))
-            mainNodeTasks.reject(tracked, { workspaceId, requestId: id });
+        const reject = (id: string, tracked?: WorkspaceTurn) => {
+          if (tracked) mainNodeTasks.reject(tracked, { workspaceId, requestId: id });
+        };
+        const dispatchReceipt = (id: string, response: JsonResponse, tracked?: WorkspaceTurn) => {
+          const receipt = parseReceipt(id, response.body);
+          // An explicit rejection can arrive without a Client journal entry. Keep it
+          // with the original dispatch even if the caller loses access before returning.
+          if (receipt?.state === 'failed' ||
+              (!receipt && [400, 401, 403, 404, 409, 413, 429].includes(response.status)))
+            reject(id, tracked);
+          return receipt;
         };
         if (operation === 'createSession' && origin && mainNodeTarget()) {
           const result = await sendOnce(workspaceId + ':' + request.requestId, async () => {
@@ -386,9 +394,8 @@ export function createMcpWorkspace(
                 literal: true,
                 inheritedPermissions: inherited.permissions,
               });
-              const receipt = parseReceipt(request.requestId, response.body);
+              const receipt = dispatchReceipt(request.requestId, response, tracked);
               if (receipt) return { operation, data: receipt };
-              reject(request.requestId, response.status, tracked);
               if (response.status === 404)
                 return mcpError('CLIENT_UPGRADE_REQUIRED', '目标 Client 版本需要更新才能应用继承的权限。');
               return errorFrom(response);
@@ -539,8 +546,7 @@ export function createMcpWorkspace(
                     ...(request.nextTurn && { nextTurn: true }),
                   },
                 );
-                const data = parseReceipt(requestId, response.body);
-                if (!data) reject(requestId, response.status, tracked);
+                const data = dispatchReceipt(requestId, response, tracked);
                 return data ? { operation, data } : errorFrom(response);
               }
 
@@ -585,12 +591,11 @@ export function createMcpWorkspace(
                   '/api/sessions/' + request.sessionId + '/messages',
                   { requestId, prompt },
                 );
-                const data = parseReceipt(requestId, response.body);
-                if (!data) reject(requestId, response.status, tracked);
+                const data = dispatchReceipt(requestId, response, tracked);
                 return data ? { operation, data } : errorFrom(response);
               }
               if (reply.result === 'upgrade') {
-                reject(requestId, 404, tracked);
+                reject(requestId, tracked);
                 return mcpError(
                   'CLIENT_UPGRADE_REQUIRED',
                   '此 Client 版本没有提供所需的消息提交能力。',
@@ -599,16 +604,21 @@ export function createMcpWorkspace(
               if (reply.result === 'offline')
                 return mcpError('WORKSPACE_OFFLINE', '工作空间已离线。');
               if (reply.result === 'busy') {
-                reject(requestId, 429, tracked);
+                reject(requestId, tracked);
                 return mcpError('BUSY', '工作空间正在处理其他请求。');
               }
-              const receipt = await readReceipt(requestId);
+              let receipt: Awaited<ReturnType<typeof readReceipt>> | undefined;
+              try {
+                receipt = await readReceipt(requestId);
+              } finally {
+                if ((!receipt || 'operation' in receipt) &&
+                    (reply.result === 'failed' || reply.result === 'unavailable'))
+                  reject(requestId, tracked);
+              }
               if (!('operation' in receipt)) return { operation, data: receipt };
               if (!authorize()) return revoked();
-              if (reply.result === 'unavailable') {
-                reject(requestId, 404, tracked);
+              if (reply.result === 'unavailable')
                 return mcpError('NOT_FOUND', '找不到可操作的会话或项目。');
-              }
               const state =
                 reply.result === 'sent'
                   ? 'succeeded'

@@ -240,6 +240,12 @@ for (const fails of [false, true]) {
     await expect(parentNotice).toHaveCount(0);
     expect(cards(local.id, parent)).toHaveLength(0);
 
+    if (fails) {
+      // The history fixture stores whole seconds, while a manual watch starts in milliseconds.
+      await expect.poll(() => service.notifications.store.watched(
+        left.id, ids.modern, Math.floor(Date.now() / 1000) * 1000,
+      )).toBe(true);
+    }
     finish(left, leftTurn);
     await expect(notices.getByRole('link', { name: '查看已完成会话：子会话甲' })).toBeVisible();
     await expect.poll(() => cards(left.id, leftTurn)[0]?.[1].header?.template).toBe('grey');

@@ -12,7 +12,9 @@ import { WebSocket } from 'ws';
 import { passwordHash } from '../server/auth.js';
 import { MonitorClient } from '../server/client/connection.js';
 import { ControlError } from '../server/control-error.js';
+import type { DesktopControl } from '../server/desktop.js';
 import { requestGuard } from '../server/http/security.js';
+import { mainNodeOriginHeader } from '../server/main-node-permissions.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { connectionProof, PROTOCOL_VERSION, readFrame, sendFrame, startClientChannel } from '../server/transport/protocol.js';
 import { ApprovalFixtureDesktop } from './approval-fixture.js';
@@ -1067,4 +1069,96 @@ test('Main Node permission endpoints require the Server adapter and an attested 
   assert.equal(JSON.parse(response.content[0].text).code, 'MAIN_NODE_SOURCE_UNVERIFIED');
   const ordinary = await app.call(token, 'create_session', { ...args, requestId: randomUUID(), permissionMode: 'read-only' });
   assert.equal(ordinary.state, 'succeeded');
+});
+
+test('Main Node retains an explicit dispatch rejection if the caller credentials change before the reply', async (t) => {
+  const app = await setup(t);
+  const main = await app.connect('fixture Main Node');
+  const worker = await app.connect('fixture execution target');
+  let { token } = await app.issue();
+  const configured = await fetch(app.base + '/api/main-node', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: main.workspaceId, projectId }),
+  });
+  assert.equal(configured.status, 200);
+
+  const turnId = randomUUID();
+  const missingSessionId = randomUUID();
+  const key = randomBytes(32).toString('base64url');
+  const requests = new Map<string, { requestId: string; sessionId: string }>();
+  const proof: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (input) => {
+    const request = requests.get(input.callId ?? '');
+    if (input.key !== key || input.threadId !== ids.modern || input.turnId !== turnId ||
+        input.workspaceId !== worker.workspaceId || !request ||
+        input.appendSessionId !== request.sessionId || input.requestId !== request.requestId) return;
+    return {
+      bound: true,
+      cwd: main.project,
+      call: { readNetworkRequirements: async () => ({ requirements: null }) },
+    };
+  };
+  Object.assign(main.control, { mainNodeMcpOrigin: proof });
+  Object.defineProperty(worker.control, 'desktopChannel', { value: false });
+  const forward = app.service.gateway.requestJson.bind(app.service.gateway);
+  t.mock.method(app.service.gateway, 'requestJson', async (...args: Parameters<typeof forward>) => {
+    const response = await forward(...args);
+    if (args[0] === worker.workspaceId && args[2] === 'POST' && args[3] === `/api/sessions/${ids.modern}/messages`) {
+      assert.equal(response.status, 409);
+      assert.match(JSON.stringify(response.body), /桌面通道/);
+      token = (await app.issue()).token;
+    }
+    return response;
+  });
+  const forwardReply = app.service.gateway.submitLarkReply.bind(app.service.gateway);
+  t.mock.method(app.service.gateway, 'submitLarkReply', async (...args: Parameters<typeof forwardReply>) => {
+    const missing = args[0].sessionId === missingSessionId;
+    const reply = missing
+      ? await forwardReply(...args)
+      : { result: 'failed' as const, error: 'Fixture reply rejected before writing a receipt.' };
+    assert.equal(reply.result, missing ? 'unavailable' : 'failed');
+    token = (await app.issue()).token;
+    return reply;
+  });
+
+  const attempts = [
+    { sessionId: ids.modern, channel: 'desktop' },
+    { sessionId: ids.modern },
+    { sessionId: missingSessionId },
+  ];
+  const failedRequests = [];
+  for (const attempt of attempts) {
+    const callId = randomUUID();
+    const requestId = randomUUID();
+    requests.set(callId, { requestId, sessionId: attempt.sessionId });
+    const target = { workspaceId: worker.workspaceId, requestId };
+    const originalToken = token;
+    await app.result(await app.rpc(originalToken, 'tools/call', {
+      name: 'codex_monitor_append_message',
+      arguments: { ...target, ...attempt, prompt: 'fixture append' },
+      _meta: {
+        threadId: ids.modern,
+        callId,
+        'x-codex-turn-metadata': { thread_id: ids.modern, turn_id: turnId },
+      },
+    }, legacy, { [mainNodeOriginHeader]: main.workspaceId + '.' + key }));
+    assert.notEqual(token, originalToken);
+    assert.equal((await app.call(token, 'get_request_receipt', target)).code, 'NOT_FOUND');
+    failedRequests.push({ ...target, sessionId: attempt.sessionId, status: 'delivery_failed' });
+  }
+
+  const notifications = app.service.notifications;
+  assert.ok(notifications.receive({ id: main.workspaceId, name: 'fixture Main Node' }, {
+    revision: notifications.policy().revision,
+    events: [],
+    monitorError: '',
+    completions: [{
+      kind: 'session.completed', title: 'fixture Main Node', project: 'work',
+      sessionId: ids.modern, turnId, occurredAt: Date.now(), summary: '',
+    }],
+  }));
+  await notifications.poll();
+  const notice = notifications.completions.snapshot().notifications.find((item) => item.mainNode?.turnId === turnId);
+  assert.equal(notice?.status, 'failed');
+  assert.deepEqual(new Set(notice?.mainNode?.issues), new Set(failedRequests));
 });
