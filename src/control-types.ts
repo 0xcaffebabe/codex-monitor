@@ -14,6 +14,29 @@ export type MainNodeSettings = {
   workspace: import('./workspaces').ManagedWorkspace | null;
 };
 
+export const MAIN_NODE_EXECUTION_PAGE_SIZE = 10;
+
+export type MainNodeExecutionLink = {
+  workspaceId: string;
+  sessionId: string;
+  originTurnId: string;
+  dispatchedAt: number;
+  dispatchCount: number;
+};
+
+export type MainNodeExecutionTarget = Pick<import('./types').Session, 'title' | 'project' | 'status'>;
+
+export type MainNodeExecution = MainNodeExecutionLink & {
+  workspaceName: string | null;
+  target:
+    | { state: 'available'; session: MainNodeExecutionTarget }
+    | { state: 'offline' | 'missing-workspace' | 'missing-session' | 'upgrade' | 'unavailable' };
+};
+
+export type MainNodeExecutions =
+  | { state: 'available'; records: MainNodeExecution[]; hasMore: boolean; limited: boolean }
+  | { state: 'source-offline' | 'source-upgrade' | 'source-unavailable' };
+
 export type McpSettings = { issuedAt: number | null };
 export type IssuedMcpToken = { issuedAt: number; token: string };
 

@@ -1033,11 +1033,16 @@ export class WorkspaceGateway {
     if (!this.store.get(id)) return fail(res, 404, '找不到工作空间');
     if (!peer?.ready) return fail(res, 503, '工作空间已离线，等待 client 重新连接');
     const route = '/api' + req.url;
-    if (!workspacePath(req.method, route)) return fail(res, 404, '工作空间接口不存在');
+    const pathname = route.split('?')[0];
+    if (
+      !workspacePath(req.method, route) ||
+      /^\/api\/sessions\/[A-Za-z0-9_-]+\/main-node-(?:executions|execution-target)$/i.test(pathname)
+    )
+      return fail(res, 404, '工作空间接口不存在');
     if (!mayAccessRoute(req.identity!, req.method, route))
       return fail(res, 403, '此操作需要管理员权限');
     if (peer.pending.size >= MAX_REQUESTS) return fail(res, 429, '工作空间请求过多，请稍后重试');
-    const upload = req.method === 'POST' && route.split('?')[0] === '/api/uploads';
+    const upload = req.method === 'POST' && pathname === '/api/uploads';
     const binary = !!req.is('application/octet-stream');
     if (binary && !upload) return fail(res, 415, '二进制内容仅支持附件上传');
     const userId = req.identity!.user.id;

@@ -56,6 +56,8 @@ src/
 
 `/main-node` 读取中心保存的工作空间和项目，复用会话列表请求、详情和编辑器。任务台通过中心校验配置版本和会话归属，再交由目标 Client 的会话提交 API 处理。旧请求回执继续在受理请求的工作空间查询。
 
+执行记录从主会话的 rollout 提取已确认的 MCP 投递。来源 Client 在读取前核对项目和会话范围，中心经原有加密连接补充目标会话的最小摘要。窄屏可在正文上方展开该栏。
+
 ## 后端
 
 ```text
@@ -99,7 +101,8 @@ server/
     images.ts              # 已记录图片的回溯
     computer-use.ts        # 操作时间线、增量索引、截图位置与认证接口的数据读取
     computer-use-parser.ts # Computer Use 识别、返回内容和完整截图解析
-    computer-use-log.ts    # 有界 JSONL 字节位置读取，支持部分写入后的增量恢复
+    rollout-lines.ts       # 有界 JSONL 字节位置读取，支持部分写入后的增量恢复
+    main-node-executions.ts # 增量校验 MCP 投递证据与目标会话归并
     message-images.ts      # 正文图片解析、引用校验与预览标识
     sql.ts                 # 安全的历史字段投影
     completions.ts         # SQLite 与 JSONL 中的成功和失败轮次读取

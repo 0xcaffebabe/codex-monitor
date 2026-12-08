@@ -1,0 +1,186 @@
+import { stat } from 'node:fs/promises';
+import { z } from 'zod';
+import {
+  MAIN_NODE_EXECUTION_PAGE_SIZE,
+  type MainNodeExecutionLink,
+} from '../../src/control-types.js';
+import { createKeyedExecutor } from '../keyed-executor.js';
+import type { RolloutStore } from './rollouts.js';
+import { completeRolloutLines } from './rollout-lines.js';
+import type { InternalSession } from './session.js';
+
+const MAX_REQUESTS_PER_SESSION = 4096;
+const MAX_SESSIONS = 12;
+const MAX_RECORD_BYTES = 1024 * 1024;
+const workspaceId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
+const requestAddress = z.object({ workspaceId, requestId: z.uuid() });
+const receipt = requestAddress.extend({
+  state: z.enum(['succeeded', 'queued', 'pending', 'unknown']),
+  sessionId: z.uuid().optional(),
+  mode: z.enum(['create', 'append', 'start']).optional(),
+  acceptedAt: z.number().int().min(0).max(8.64e15).optional(),
+});
+const createTool = 'codex_monitor_create_session';
+const appendTool = 'codex_monitor_append_message';
+const receiptTool = 'codex_monitor_get_request_receipt';
+const event = z.object({
+  type: z.literal('event_msg'),
+  timestamp: z.string().optional(),
+  payload: z.object({
+    type: z.literal('item_completed'),
+    thread_id: z.uuid(),
+    turn_id: z.string().min(1).max(150),
+    item: z.object({
+      type: z.literal('McpToolCall'),
+      server: z.literal('codex-monitor'),
+      tool: z.enum([createTool, appendTool, receiptTool]),
+      status: z.literal('completed'),
+      arguments: requestAddress.extend({
+        projectId: z.uuid().optional(),
+        sessionId: z.uuid().optional(),
+      }),
+      result: z.object({ isError: z.literal(false).optional(), structuredContent: receipt }),
+    }),
+  }),
+});
+type Attempt = {
+  originTurnId: string;
+  kind: 'create' | 'append';
+  projectId?: string;
+  sessionId?: string;
+  delivery?: Omit<MainNodeExecutionLink, 'dispatchCount'>;
+};
+type Snapshot = {
+  file: string;
+  identity: string;
+  size: number;
+  mtime: number;
+  offset: number;
+  attempts: Map<string, Attempt>;
+  limited: boolean;
+};
+
+function collect(snapshot: Snapshot, threadId: string, line: string) {
+  if (!line.includes('"item_completed"') || !line.includes('"McpToolCall"')) return;
+  let record: unknown;
+  try {
+    record = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const parsed = event.safeParse(record);
+  if (!parsed.success || parsed.data.payload.thread_id !== threadId) return;
+  const { item, turn_id: originTurnId } = parsed.data.payload;
+  const input = item.arguments;
+  const result = item.result.structuredContent;
+  if (input.workspaceId !== result.workspaceId || input.requestId !== result.requestId) return;
+
+  const key = `${input.workspaceId}:${input.requestId}`;
+  let attempt = snapshot.attempts.get(key);
+  if (attempt?.delivery) return;
+  if (item.tool === receiptTool) {
+    // A receipt lookup alone does not identify the session that issued the write.
+    if (!attempt || result.state !== 'succeeded') return;
+  } else {
+    const kind = item.tool === createTool ? 'create' : 'append';
+    if (kind === 'create' ? !input.projectId : !input.sessionId) return;
+    if (
+      attempt &&
+      (attempt.kind !== kind ||
+        (kind === 'create'
+          ? attempt.projectId !== input.projectId
+          : attempt.sessionId !== input.sessionId))
+    )
+      return;
+    attempt ??= { kind, originTurnId, projectId: input.projectId, sessionId: input.sessionId };
+  }
+  if (result.mode && (result.mode === 'create') !== (attempt.kind === 'create')) return;
+  if (attempt.sessionId && result.sessionId && attempt.sessionId !== result.sessionId) return;
+  if (result.state === 'succeeded' && !result.sessionId) return;
+
+  if (!snapshot.attempts.has(key) && snapshot.attempts.size >= MAX_REQUESTS_PER_SESSION) {
+    snapshot.attempts.delete(snapshot.attempts.keys().next().value!);
+    snapshot.limited = true;
+  }
+  snapshot.attempts.set(key, attempt);
+  attempt.sessionId ??= result.sessionId;
+  if (result.state === 'succeeded' && result.sessionId) {
+    const stamp = Date.parse(parsed.data.timestamp ?? '');
+    attempt.delivery = {
+      workspaceId: input.workspaceId,
+      sessionId: result.sessionId,
+      originTurnId: attempt.originTurnId,
+      dispatchedAt: result.acceptedAt ?? (Number.isFinite(stamp) ? Math.max(0, stamp) : 0),
+    };
+  }
+}
+
+function groupDeliveries(attempts: Map<string, Attempt>) {
+  const links = new Map<string, MainNodeExecutionLink>();
+  for (const { delivery } of attempts.values()) {
+    if (!delivery) continue;
+    const key = `${delivery.workspaceId}:${delivery.sessionId}`;
+    const previous = links.get(key);
+    const latest =
+      !previous || delivery.dispatchedAt >= previous.dispatchedAt ? delivery : previous;
+    links.set(key, { ...latest, dispatchCount: (previous?.dispatchCount ?? 0) + 1 });
+  }
+  return [...links.values()].sort((a, b) => b.dispatchedAt - a.dispatchedAt);
+}
+
+/** Cache only validated delivery IDs and timestamps from one source rollout. */
+export class MainNodeExecutionReader {
+  private cache = new Map<string, Snapshot>();
+  private readInOrder = createKeyedExecutor();
+  constructor(private rollouts: Pick<RolloutStore, 'safeFile'>) {}
+
+  read(session: InternalSession, offset: number) {
+    return this.readInOrder(session.id, async () => {
+      const file = this.rollouts.safeFile(session.file);
+      if (!file) return null;
+      const info = await stat(file);
+      const identity = `${info.dev}:${info.ino}:${info.birthtimeMs}`;
+      let snapshot = this.cache.get(session.id);
+      if (
+        !snapshot ||
+        snapshot.file !== file ||
+        snapshot.identity !== identity ||
+        info.size < snapshot.size ||
+        (info.size === snapshot.size && info.mtimeMs !== snapshot.mtime)
+      ) {
+        snapshot = {
+          file,
+          identity,
+          size: 0,
+          mtime: 0,
+          offset: 0,
+          attempts: new Map(),
+          limited: false,
+        };
+      }
+      if (info.size !== snapshot.size || info.mtimeMs !== snapshot.mtime) {
+        for await (const row of completeRolloutLines(
+          file,
+          snapshot.offset,
+          info.size,
+          MAX_RECORD_BYTES,
+        )) {
+          if (!row.line && row.bytes > MAX_RECORD_BYTES) snapshot.limited = true;
+          collect(snapshot, session.id, row.line);
+          snapshot.offset = row.next;
+        }
+        snapshot.size = info.size;
+        snapshot.mtime = info.mtimeMs;
+      }
+      this.cache.delete(session.id);
+      if (this.cache.size >= MAX_SESSIONS) this.cache.delete(this.cache.keys().next().value!);
+      this.cache.set(session.id, snapshot);
+      const links = groupDeliveries(snapshot.attempts);
+      return {
+        links: links.slice(offset, offset + MAIN_NODE_EXECUTION_PAGE_SIZE),
+        hasMore: offset + MAIN_NODE_EXECUTION_PAGE_SIZE < links.length,
+        limited: snapshot.limited,
+      };
+    });
+  }
+}

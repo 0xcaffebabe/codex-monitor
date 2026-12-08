@@ -11,6 +11,7 @@ import { NewSessionComposer } from '../control/NewSessionComposer';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
+import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
 import {
   useMainNode,
   useMainNodeProject,
@@ -362,33 +363,40 @@ function MainNodeDetail({
         </p>
       )}
       {matches && (
-        <Detail
-          user={user}
-          page={page}
-          workspaceId={target.workspaceId}
-          workspaceName={workspace?.name ?? target.workspaceId}
-          connected={online}
-          offline={!online}
-          canSend={canSend}
-          messageUrl={`${composeUrl}/${sessionId}/messages`}
-          loading={detail.detailBusy}
-          syncing={detail.detailSyncing}
-          error={online ? detail.detailError : ''}
-          outlineData={detail.outlineData}
-          outlineError={online ? detail.outlineError : ''}
-          onOutlineEntry={detail.loadOutlineEntry}
-          onRetry={refresh}
-          onOlder={() =>
-            online
-              ? detail.loadDetail(sessionId, true, page.before ?? undefined)
-              : Promise.resolve()
-          }
-          onMessageSent={() => {
-            refresh();
-            onMessageSent();
-          }}
-          notify={notify}
-        />
+        <div className="main-node-reader-content">
+          <Detail
+            user={user}
+            page={page}
+            workspaceId={target.workspaceId}
+            workspaceName={workspace?.name ?? target.workspaceId}
+            connected={online}
+            offline={!online}
+            canSend={canSend}
+            messageUrl={`${composeUrl}/${sessionId}/messages`}
+            loading={detail.detailBusy}
+            syncing={detail.detailSyncing}
+            error={online ? detail.detailError : ''}
+            outlineData={detail.outlineData}
+            outlineError={online ? detail.outlineError : ''}
+            onOutlineEntry={detail.loadOutlineEntry}
+            onRetry={refresh}
+            onOlder={() =>
+              online
+                ? detail.loadDetail(sessionId, true, page.before ?? undefined)
+                : Promise.resolve()
+            }
+            onMessageSent={() => {
+              refresh();
+              onMessageSent();
+            }}
+            notify={notify}
+          />
+          <MainNodeExecutionRecords
+            revision={target.revision}
+            sessionId={sessionId}
+            online={online}
+          />
+        </div>
       )}
     </section>
   );

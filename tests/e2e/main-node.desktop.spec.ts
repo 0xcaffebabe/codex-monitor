@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { Page, TestInfo } from '@playwright/test';
 import { projectId } from '../control-fixture.js';
+import { appendExecutions, executionEvent, firstDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 
@@ -23,6 +24,78 @@ async function screenshot(page: Page, info: TestInfo, name: string) {
   await page.screenshot({ path: file, animations: 'disabled' });
   await info.attach(name, { path: file, contentType: 'image/png' });
 }
+
+test('Main Node shows native MCP executions beside the source and opens the exact target session', async ({
+  page,
+  signedIn: _signedIn,
+  monitor,
+}, info) => {
+  const sourceTitle = '接手设置弹窗布局';
+  const executionTitle = '加宽设置与访问管理弹窗并加入标签页';
+  const source = await monitor.addWorkspace('rt-pc', sourceTitle);
+  const target = await monitor.addWorkspace('mac-mini', executionTitle);
+  target.data.state
+    .prepare('UPDATE threads SET cwd=? WHERE id=?')
+    .run(path.join(target.data.root, 'codex-monitor'), ids.modern);
+  const created = executionEvent(target.id);
+  appendExecutions(
+    source.data.home,
+    ids.modern,
+    created,
+    executionEvent(target.id, { requestId: created.payload.item.arguments.requestId }),
+    executionEvent(target.id, { tool: 'append', at: firstDispatch + 1000 }),
+  );
+  await page.goto(mainNode);
+  await page.getByRole('button', { name: '配置工作空间和项目' }).click();
+  await saveTarget(page, source.id);
+  await page.getByTitle('关闭设置').click();
+  const list = page.getByRole('region', { name: '主会话列表' });
+  await list.getByRole('link', { name: sourceTitle }).click();
+
+  const records = page.getByRole('complementary', { name: '执行记录' });
+  const link = records.getByRole('link', { name: executionTitle });
+  const detail = page.getByRole('region', { name: '会话详情', exact: true });
+  await expect(detail.getByText('已接入本机会话。', { exact: true })).toBeVisible();
+  await expect(link).toBeVisible();
+  await expect(records.getByText('mac-mini / codex-monitor')).toBeVisible();
+  await expect(records.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(records.getByText('投递 2 次')).toBeVisible();
+  await expect(records.getByRole('listitem')).toHaveCount(1);
+  await expect(records.getByText('检查旧版本会话解析')).toHaveCount(0);
+  const readerBox = (await detail.boundingBox())!;
+  expect((await records.boundingBox())!.x).toBeGreaterThanOrEqual(
+    readerBox.x + readerBox.width - 1,
+  );
+
+  const editor = page.getByRole('textbox', { name: '发送给 Codex 的消息' });
+  await editor.fill('核对主会话继续输入');
+  await page.getByRole('button', { name: /^(发送消息|追加消息)$/ }).click();
+  await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
+  expect(source.control.sends).toBe(1);
+  expect(target.control.sends).toBe(0);
+  await screenshot(page, info, 'main-node-execution-records');
+
+  await link.click();
+  const query = new URL(page.url()).searchParams;
+  expect(query.get('workspace')).toBe(target.id);
+  expect(query.get('session')).toBe(ids.modern);
+  expect(query.has('result')).toBe(false);
+  await expect(page.getByRole('heading', { name: executionTitle, exact: true })).toBeVisible();
+  await page.goBack();
+  await expect(link).toBeVisible();
+  await list.getByRole('link', { name: '检查旧版本会话解析' }).click();
+  await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
+  await expect(link).toHaveCount(0);
+
+  await list.getByRole('link', { name: sourceTitle }).click();
+  await expect(link).toBeVisible();
+  await target.stop();
+  await expect(records.getByText('目标节点离线')).toBeVisible();
+  await expect(link).toBeVisible();
+  await source.stop();
+  await expect(records.getByText('主节点离线，显示上次读取的执行记录。')).toBeVisible();
+  await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
+});
 
 test('the default homepage and Main Node entry work before a project is configured', async ({
   page,
@@ -97,7 +170,8 @@ test('Main Node persists a fixed project and creates and continues only on that 
   const uploads = `/api/workspaces/${target.id}/uploads`;
   const waitForUpload = () =>
     page.waitForResponse(
-      (response) => new URL(response.url()).pathname === uploads && response.request().method() === 'POST',
+      (response) =>
+        new URL(response.url()).pathname === uploads && response.request().method() === 'POST',
     );
   const fileUpload = waitForUpload();
   await composer.getByLabel('上传图片或文件').setInputFiles({
