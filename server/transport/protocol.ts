@@ -172,6 +172,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       longCompletionReplies: z.boolean().optional(),
       failureNotifications: z.boolean().optional(),
       turnWait: z.boolean().optional(),
+      managedTurnWaits: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
     }).optional(),
   }),
@@ -204,6 +205,7 @@ export const frameSchema = z.discriminatedUnion('type', [
     id,
     grantId: id.optional(),
     userId: z.uuid().optional(),
+    managedResume: z.strictObject({ requestId: id, sessionId: id, userId: id }).optional(),
   }),
   z.object({
     type: z.literal('authorized'),

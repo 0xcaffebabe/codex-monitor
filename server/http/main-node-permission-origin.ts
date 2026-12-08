@@ -25,6 +25,11 @@ export function installMainNodePermissionOrigin(
     res.once('close', () => signal.abort());
     const runtime = bridge.mainNodeMcpOrigin?.(input);
     const project = projectPathKey(input.projectPath);
+    if (input.managedWaitFingerprint) {
+      const verified = runtime?.bound && runtime.verified && runtime.active &&
+        projectPathKey(runtime.cwd) === project && source.allowsSession(input.threadId);
+      return res.json({ state: verified ? 'verified' : 'unverified' });
+    }
     if (!runtime?.bound) {
       await source.refresh(true);
       const session = await source.get(input.threadId);

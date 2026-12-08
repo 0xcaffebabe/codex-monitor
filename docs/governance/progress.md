@@ -374,6 +374,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 已核对权限透传 `8de81dc`、Lark 审批 `5ed22a2` 和 Lark 完成卡颜色 `0ffcdea`。集成时在继承权限的创建入口登记投递，保留 NativeControl 的权限设置和轮次回执。通知接收保留提交后的等待发布与 Lark 卡片逻辑。
 - Apple Silicon macOS 27.2.1、Node 26.14.0 上 `TMPDIR=/private/tmp npm run check` 通过。架构检查覆盖 302 个模块，346 项单元及接口测试通过、3 项按条件跳过，77 项桌面和移动 Chromium 用例通过、1 项按条件跳过。真实生产节点、真实 Codex 桌面运行、Windows 和 Linux 待验证。
 
+## G65 Main Node 托管等待与自动续跑
+
+- 从 G62 的 `b3df8a6` 建立独立分支，合入权限透传 `8de81dc` 及 Lark 紫色成功卡 `0ffcdea`，保留原提交。使用实际 MCP 调用项核验登记，续跑读 ADR-036 的持久状态，并使用原队列和稳定续跑请求 ID。见 ADR-037。
+- 隔离 Codex App Server 0.174.0 实证覆盖派发两项、重复登记、发起轮次结束、两项齐备后原会话实际新开一轮、精确轮次回复和 Main Node 紫色卡与普通绿色卡。待审批重复上报只唤醒一次，解除且完成后再发最终汇总。已齐批次在父轮次活跃时排队，Server 重启与父节点重连后沿用原续跑 ID。补偿测试覆盖接受前后断线、投递结果不明以及配置和凭据失效。
+- 合入 `26c990a` 的分支在 Apple Silicon Mac mini、macOS 27.2.1、Node 26.14.0 上通过 `TMPDIR=/private/tmp MONITOR_TEST_CODEX_CLI=<隔离测试使用的 CLI 路径> npm run check`。架构检查覆盖 312 模块，355 项单元及接口测试和 78 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按现有条件跳过。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

@@ -153,7 +153,7 @@ export class NativeDesktopControl implements DesktopControl {
     if (!origin) return;
     const turn = this.turns.get(request.threadId);
     return turn?.running && turn.turnId === request.turnId
-      ? { ...origin, readNetworkRequirements: () => runtime.request('configRequirements/read', {}) }
+      ? { ...origin, active: true, readNetworkRequirements: () => runtime.request('configRequirements/read', {}) }
       : { cwd: origin.cwd, bound: origin.bound };
   };
 

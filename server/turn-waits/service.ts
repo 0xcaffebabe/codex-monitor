@@ -17,6 +17,7 @@ type Recheck = (workspaceId: string) => void;
 
 export class TurnWaits {
   private readonly listeners = new Set<Recheck>();
+  private readonly observers = new Set<Recheck>();
   private readonly shutdown = new AbortController();
   private readonly blockers = new Map<string, TurnBlock[]>();
   private readonly trackRequest;
@@ -70,6 +71,15 @@ export class TurnWaits {
 
   begin({ workspaceId, requestId }: TurnWaitTarget, sessionId?: string) {
     this.trackRequest.run(workspaceId, requestId, sessionId ?? null, workspaceId);
+  }
+
+  tracks({ workspaceId, requestId }: TurnWaitTarget) {
+    return !!this.readReceipt.get(workspaceId, requestId);
+  }
+
+  subscribe(listener: Recheck) {
+    this.observers.add(listener);
+    return () => this.observers.delete(listener);
   }
 
   getCandidate({ workspaceId, requestId }: TurnWaitTarget) {
@@ -138,6 +148,7 @@ export class TurnWaits {
       else this.blockers.delete(workspaceId);
     }
     if (!factsChanged) return;
+    for (const observe of this.observers) observe(workspaceId);
     for (const listener of this.listeners) listener(workspaceId);
   }
 
@@ -291,6 +302,7 @@ export class TurnWaits {
 
   close() {
     this.shutdown.abort();
+    this.observers.clear();
     this.blockers.clear();
   }
 }

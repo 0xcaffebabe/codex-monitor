@@ -15,6 +15,8 @@ import type { ServerMaintenance } from './maintenance/routes.js';
 import { McpCredentials } from './mcp/credentials.js';
 import { installMcp } from './mcp/http.js';
 import { TurnWaits } from './turn-waits/service.js';
+import { ManagedTurnWaits } from './turn-waits/managed.js';
+import { createResumeDelivery } from './turn-waits/resume-delivery.js';
 
 /** Server owns authentication, registration and notification delivery; Codex readers live in clients. */
 export function createMonitorServer(
@@ -32,6 +34,14 @@ export function createMonitorServer(
   const mainNode = new MainNodeStore(auth.db, () => gateway.list(false));
   installMainNodeRoutes(app, auth, gateway, mainNode);
   const mcpCredentials = new McpCredentials(auth.db);
+  const managedWaits = new ManagedTurnWaits(auth.db, turnWaits, {
+    target: () => mainNode.target(),
+    identity: (credentialId) => mcpCredentials.identity(credentialId),
+    reserve: (workspaceId, requestId) => mcpCredentials.reserveRequest(workspaceId, requestId, 'main-node-resume-v1'),
+    deliver: createResumeDelivery(gateway),
+  }, config.pollMs);
+  gateway.authorizeManagedResume = (workspaceId, sessionId, requestId, userId) =>
+    managedWaits.authorizeResume(workspaceId, sessionId, requestId, userId);
   notifications.startSession = (input, signal) => gateway.startLarkSession(input, signal);
   notifications.readMainNode = () => mainNode.settings();
   notifications.checkMainNodeProject = async (target, userId, signal) => {
@@ -63,7 +73,7 @@ export function createMonitorServer(
         requestUpdate: (actor) => maintenance.requestUpdate(auth, actor),
       },
     }),
-  }, turnWaits, () => mainNode.target());
+  }, turnWaits, managedWaits, () => mainNode.target());
   notifications.readAttachment = (workspaceId, ref, signal) =>
     gateway.readNotificationAttachment(workspaceId, ref, signal);
   notifications.onConfigure = (policy, reset) => gateway.configureNotifications(policy, reset);
@@ -78,9 +88,10 @@ export function createMonitorServer(
     notifications,
     close: () => {
       if (!closing) {
+        const closeWaits = managedWaits.close();
         turnWaits.close();
         gateway.close();
-        closing = Promise.all([closeMcp(), notifications.close()]).then(() => auth.close());
+        closing = Promise.all([closeMcp(), notifications.close(), closeWaits]).then(() => auth.close());
       }
       return closing;
     },

@@ -15,6 +15,7 @@ export type WorkspaceAuth = {
 export type ControlAuthorization = {
   device: (identity: Identity) => Promise<boolean>;
   user: (userId: string) => Promise<boolean>;
+  managedResume?: (requestId: string, sessionId: string, userId: string) => Promise<boolean>;
 };
 
 /** A remote check may yield while a local device is revoked or the workspace closes. */

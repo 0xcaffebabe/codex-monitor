@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { Readable } from 'node:stream';
+import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
 import type { Express, Request, Response, NextFunction } from 'express';
 import { z } from 'zod';
@@ -15,12 +16,13 @@ import { LARK_REPLY_MAX_ERROR_LENGTH, type LarkReplyAttachment, type LarkReplyRe
 import { reasoningEfforts, type SessionModelSettings } from '../src/types.js';
 import { validateModelSettings } from './model-settings.js';
 import { sessionPermissionModes } from '../src/approval-types.js';
-import { isAuthorizedDevice, type ControlAuthorization } from './authorization.js';
+import { isAuthorizedDevice, MCP_OPERATOR_NAME, type ControlAuthorization } from './authorization.js';
 import { ProjectFiles } from './project-files.js';
 import { installProjectFileRoutes } from './http/project-file-routes.js';
 import { installAttentionRoute } from './http/attention-route.js';
-import { inheritedPermissions, mainNodeChildRoute } from './main-node-permissions.js';
+import { inheritedPermissions, mainNodeChildRoute, projectPathKey } from './main-node-permissions.js';
 import { installMainNodePermissionOrigin } from './http/main-node-permission-origin.js';
+import { mainNodeResumeInput, mainNodeResumeRoute } from './turn-waits/managed-protocol.js';
 import {
   creationReceipt,
   restoreControlRequests,
@@ -120,7 +122,7 @@ export function installControl(
     if (!latest.sessions[0]) throw new ControlError('请先在 Codex 桌面版打开一个本机会话。');
     return latest.sessions[0].id;
   };
-  const messages = new MessageQueue(db, source, bridge, context, inLane, authorization?.user);
+  const messages = new MessageQueue(db, source, bridge, context, inLane, authorization?.user, authorization?.managedResume);
   const inspectControlState = async (id: string) => bridge.state(await context(id), id, { inspectOwner: true });
   async function larkReplyDesktopChannel(id: string) {
     if (closed || !bridge.desktopChannel || !validId(id)) return false;
@@ -783,6 +785,29 @@ export function installControl(
       active.delete(input.requestId);
     }
   }
+  app.post(mainNodeResumeRoute, admin, async (req, res) => {
+    const parsed = mainNodeResumeInput.safeParse(req.body);
+    if (!parsed.success || !path.isAbsolute(parsed.data.projectPath))
+      return res.status(400).json({ error: '托管续跑参数无效。' });
+    const identity = req.identity!;
+    if (identity.user.username !== MCP_OPERATOR_NAME || !authorization?.managedResume)
+      return res.status(403).json({ error: '续跑需要 Server 的托管授权。' });
+    const { sessionId, requestId, projectPath, prompt, nextTurn } = parsed.data;
+    try {
+      const session = await writable(req, sessionId);
+      if (projectPathKey(session.cwd) !== projectPathKey(projectPath))
+        return res.status(409).json({ error: '主会话的项目目录已变化。' });
+      if (!(await authorization.managedResume(requestId, sessionId, identity.user.id)))
+        return res.status(403).json({ error: '托管续跑授权已失效。' });
+      const { httpStatus, ...receipt } = await messages.submit(identity.user.id, req.ip ?? '', sessionId, {
+        requestId, prompt, nextTurn, resumeProjectPath: projectPath,
+      });
+      res.status(httpStatus).json(receipt);
+    } catch (error) {
+      if (!(error instanceof ControlError)) throw error;
+      res.status(error.status).json({ error: error.message });
+    }
+  });
   app.post('/api/sessions/:id/messages', admin, async (req, res) => {
     const parsed = schema
         .extend({

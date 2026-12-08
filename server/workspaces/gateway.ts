@@ -1,4 +1,4 @@
-import { mainNodePermissionRoute } from '../main-node-permissions.js';
+import { mainNodeInternalRoute } from '../main-node-permissions.js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Express, Request, Response } from 'express';
@@ -119,6 +119,7 @@ function mayAccessRoute(identity: Identity, method: string, route: string) {
 export class WorkspaceGateway {
   readonly store: WorkspaceStore;
   onWorkspaceDisconnected?: (workspaceId: string) => void;
+  authorizeManagedResume?: (workspaceId: string, sessionId: string, requestId: string, userId: string) => boolean;
   private peers = new Map<string, Peer>();
   private clientUpdates = new Map<string, { id: string; startedAt: number; status: ClientUpdateStatus }>();
   private wss = new WebSocketServer({
@@ -349,6 +350,7 @@ export class WorkspaceGateway {
               longCompletionReplies: true,
               failureNotifications: true,
               ...(peer.turnWait && { turnWait: true }),
+              ...(peer.turnWait && this.authorizeManagedResume && { managedTurnWaits: true }),
               clientUpdate: true,
             },
           })
@@ -448,7 +450,12 @@ export class WorkspaceGateway {
       return;
     }
     if (frame.type === 'authorize') {
-      const result = frame.grantId
+      const resume = frame.managedResume;
+      const result = resume
+        ? this.peers.get(peer.workspaceId) === peer && peer.ready && !!this.authorizeManagedResume?.(
+            peer.workspaceId, resume.sessionId, resume.requestId, resume.userId,
+          )
+        : frame.grantId
         ? peer.grants.get(frame.grantId)?.() ?? null
         : !!(
             frame.userId &&
@@ -1073,7 +1080,7 @@ export class WorkspaceGateway {
     const pathname = route.split('?')[0];
     if (
       !workspacePath(req.method, route) ||
-      mainNodePermissionRoute(pathname) ||
+      mainNodeInternalRoute(pathname) ||
       /^\/api\/sessions\/(?:main-node\/execution-counts|[A-Za-z0-9_-]+\/(?:main-node-(?:executions|execution-target)|turns\/[A-Za-z0-9_-]+))$/i.test(pathname)
     )
       return fail(res, 404, '工作空间接口不存在');

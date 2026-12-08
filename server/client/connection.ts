@@ -77,6 +77,7 @@ export class MonitorClient {
   private longCompletionReplies = false;
   private failureNotifications = false;
   private turnWait = false;
+  private managedTurnWaits = false;
   private stopped = false;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -139,6 +140,11 @@ export class MonitorClient {
               .prepare('UPDATE users SET role=? WHERE id=?')
               .run(result === true ? 'admin' : 'viewer', userId);
           return result === true;
+        },
+        managedResume: async (requestId, sessionId, userId) => {
+          if (!client.managedTurnWaits)
+            throw new ControlError('Server 暂未连接或未支持托管续跑授权。', false, 503);
+          return (await client.authorize({ managedResume: { requestId, sessionId, userId } })) === true;
         },
       },
     });
@@ -332,6 +338,7 @@ export class MonitorClient {
           this.longCompletionReplies = !!frame.capabilities?.longCompletionReplies;
           this.failureNotifications = !!frame.capabilities?.failureNotifications;
           this.turnWait = !!frame.capabilities?.turnWait;
+          this.managedTurnWaits = !!frame.capabilities?.managedTurnWaits;
           this.ready = true;
           this.updateReporting = !!frame.capabilities?.clientUpdate;
           if (this.options.updates?.status) this.reportUpdate(this.options.updates.status);
@@ -497,6 +504,7 @@ export class MonitorClient {
       clearInterval(this.resourceTimer);
       this.ready = false;
       this.turnWait = false;
+      this.managedTurnWaits = false;
       this.runtime.access.clear();
       this.runtime.terminals.closeAll();
       for (const active of this.requests.values()) active.abort.abort();
@@ -584,7 +592,7 @@ export class MonitorClient {
     }
   }
 
-  private authorize(input: { grantId?: string; userId?: string }): Promise<Authorized> {
+  private authorize(input: Omit<Extract<Frame, { type: 'authorize' }>, 'id' | 'type'>): Promise<Authorized> {
     if (!this.ready || !this.socket)
       return Promise.reject(new ControlError('工作空间离线，等待重新连接。', false, 503));
     const socket = this.socket,

@@ -57,6 +57,35 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 
 使用设置页生成的 `codex-monitor` Streamable HTTP 配置。中心 Server、来源与目标 Client 都需要支持本功能，已验证的 CLI 版本为 0.174.0。升级前已运行的主会话需要由新版 Monitor 承载新的轮次后才能提供来源凭据。来源无法验证、目标版本不支持或权限不可等价应用时，工具返回相应反馈。查询或重试时沿用原请求 ID。 [App Server 协议](https://learn.chatgpt.com/docs/app-server)
 
+### Main Node 托管等待与下一轮
+
+在当前配置的 Main Node 项目内，由 Monitor 承载的运行轮次调用 `codex_monitor_register_turn_wait`。Server 复用子会话权限透传的来源绑定，核对实际 MCP 调用项和批次内容。父会话从运行时证据取得。
+
+```json
+{
+  "batchId": "6bbb12d7-9b9c-4bd4-9ade-746fc8797b85",
+  "requests": [
+    { "workspaceId": "worker-a", "requestId": "e7cd3e02-e56f-4ee0-a779-fdfcb05b81ae" },
+    { "workspaceId": "worker-b", "requestId": "c30dabc0-95b2-4e0e-9aa2-6c191b88f9ea" }
+  ],
+  "condition": "all"
+}
+```
+
+`batchId` 是调用方生成的 UUID。每批包含 1–16 个已登记的 MCP 创建或追加请求。`condition` 默认为 `all`。同一发起会话使用同一批次 ID、凭据、配置版本和目标集合重复登记，会读取原批次，目标顺序可以调整。批次保留首次登记顺序。查询入口为 `codex_monitor_get_turn_wait({batchId})`，使用现有 MCP 管理员凭据。
+
+登记和查询返回 `{batchId, condition, state, origin, results, resumes}`。`waiting` 表示仍等目标证据。`ready` 表示已齐终态并记录最终续跑。`cancelled` 表示配置版本或登记凭据已经失效。`results` 沿用批量等待的每项状态。最近的续跑记录包含可查询的 `requestId`、`reason` 和回执状态 `state`。其中 `pending`、`checking`、`queued` 分别表示待投递、待核对、已排队。`sent` 表示 Codex 已接收续跑提示。投递失败或结果不明时，用续跑的原 `requestId` 查询回执。
+
+同一批次按工作空间、会话、轮次、待处理类型和 ID 对阻塞去重，每次发现的多个新阻塞共用一条续跑。所有目标进入终态后再记录一次 `all_terminal`。齐备时可合并尚未尝试的阻塞续跑。已经尝试的续跑先核对回执，最终续跑在其后投递。子任务离线或缺少轮次证据时保留等待。节点登记被移除、投递失败、队列取消和轮次中断都可进入最终汇总。
+
+续跑提示第一行是 JSON，包含 `type: "codex_monitor.main_node_resume"`、`version: 1`、`batchId`、续跑的 `requestId`、`reason`（`blocked` 或 `all_terminal`）和原 `requests`。Server 保存这条提示并以 `nextTurn: true` 投递到已核验会话。父节点重连或 Server 重启后，沿原请求 ID 查回执再决定是否补投。
+
+Main Node 的项目 `AGENTS.md` 可加入以下调用约定。
+
+1. 用 `codex_monitor_create_session` 或 `codex_monitor_append_message` 派发子任务，保留每项的工作空间和请求 ID。用新 UUID 作为 `batchId`，登记 `codex_monitor_register_turn_wait`。取得登记结果后结束当前轮次。登记结果丢失时用同一 `batchId` 查询或重试。
+2. 收到 `codex_monitor.main_node_resume` 时，用 `codex_monitor_get_turn_wait` 核对批次和续跑的请求 ID，再对原目标调用 `codex_monitor_wait_for_turns`。处理阻塞时用 `mode: "any"` 和短超时取得快照，提示用户完成审批或补充，然后结束本轮。Server 会继续等同一批次。
+3. 收到 `all_terminal` 后按每项精确轮次调用 `codex_monitor_read_turn`，汇总完成、失败与中断。用原批次状态和回执排查投递不明。
+
 ### 可执行示例
 
 保存下面的脚本为 `monitor-mcp-example.mjs`。先设置 `MONITOR_MCP_URL` 为完整 `/mcp` 地址并从安全来源设置 `MONITOR_MCP_TOKEN`。直接运行脚本列出工作空间，传入工作空间 ID 列出项目。提供完整参数后，脚本会上传两个文件并请 Codex 分别在首条和追加消息中读取它们。重试时沿用同一个计划文件和原附件。
@@ -167,7 +196,7 @@ if (!workspaceId) {
 | --- | --- |
 | 工作空间与项目 | `list_workspaces`、`get_workspaces_status`、`get_workspace_overview`、`rename_workspace`、`update_workspace_client`、`list_projects`、`get_control_options`、`list_models` |
 | 会话与活动 | `list_sessions`、`get_session`、`read_session_messages`、`wait_for_turns`、`read_turn`、`read_session_timeline`、`read_session_outline`、`read_computer_use`、`get_attention`、`export_session` |
-| 会话控制 | `create_session`、`append_message`、`get_request_receipt`、`manage_request`、`get_session_control`、`get_session_goal`、`run_session_command`、`read_approvals`、`answer_approval` |
+| 会话控制 | `create_session`、`append_message`、`get_request_receipt`、`manage_request`、`register_turn_wait`、`get_turn_wait`、`get_session_control`、`get_session_goal`、`run_session_command`、`read_approvals`、`answer_approval` |
 | 附件与文件 | `upload_attachment`、`read_attachment`、`remove_attachment`、`list_project_files`、`read_session_image`、`preview_session_file`、`download_session_file` |
 | Git 和进程 | `read_git`、`list_git_branches`、`switch_git_branch`、`preview_process_cleanup`、`clean_session_processes`、`clean_workspace_processes` |
 | 项目终端 | `open_terminal`、`read_terminal`、`write_terminal`、`resize_terminal`、`close_terminal` |

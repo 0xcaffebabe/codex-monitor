@@ -8,6 +8,8 @@ import { sessionPermissionModes } from '../src/approval-types.js';
 import type { KeyedExecutor } from './keyed-executor.js';
 import { appendAudit } from './audit.js';
 import type { TurnDispatch } from '../src/control-types.js';
+import type { ControlAuthorization } from './authorization.js';
+import { projectPathKey } from './main-node-permissions.js';
 
 const waitingMessage = '消息已排队，等待上下文压缩结束后自动发送。';
 const desktopWaitingMessage = '桌面通道消息已排队，等待当前执行结束后交接桌面。';
@@ -25,6 +27,7 @@ export class MessageQueue {
     private context: (target?: string) => Promise<string>,
     private inLane: KeyedExecutor,
     private authorizeUser?: (userId: string) => Promise<boolean>,
+    private authorizeResume?: ControlAuthorization['managedResume'],
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS control_message_queue (
       request_id TEXT PRIMARY KEY, thread_id TEXT NOT NULL, prompt TEXT NOT NULL, ip TEXT NOT NULL
@@ -35,7 +38,7 @@ export class MessageQueue {
         .all()
         .map((row) => row.name),
     );
-    for (const name of ['model', 'thinking', 'channel', 'permission_mode'])
+    for (const name of ['model', 'thinking', 'channel', 'permission_mode', 'resume_project_path'])
       if (!columns.has(name)) db.exec(`ALTER TABLE control_message_queue ADD COLUMN ${name} TEXT`);
     if (!columns.has('next_turn'))
       db.exec('ALTER TABLE control_message_queue ADD COLUMN next_turn INTEGER NOT NULL DEFAULT 0');
@@ -68,7 +71,7 @@ export class MessageQueue {
     userId: string,
     ip: string,
     threadId: string,
-    input: { requestId: string; prompt: string; nextTurn?: true } & SessionMessageSettings,
+    input: { requestId: string; prompt: string; nextTurn?: true; resumeProjectPath?: string } & SessionMessageSettings,
   ) {
     const fingerprint = createHash('sha256')
       .update(
@@ -79,6 +82,7 @@ export class MessageQueue {
           ...(input.channel ? [{ channel: input.channel }] : []),
           ...(input.permissionMode ? [{ permissionMode: input.permissionMode }] : []),
           ...(input.nextTurn ? [{ nextTurn: true }] : []),
+          ...(input.resumeProjectPath ? [{ resumeProjectPath: input.resumeProjectPath }] : []),
         ]),
       )
       .digest('hex');
@@ -103,7 +107,9 @@ export class MessageQueue {
           );
         this.db
           .prepare(
-            'INSERT INTO control_message_queue (request_id,thread_id,prompt,ip,model,thinking,channel,permission_mode,next_turn) VALUES(?,?,?,?,?,?,?,?,?)',
+            `INSERT INTO control_message_queue
+            (request_id,thread_id,prompt,ip,model,thinking,channel,permission_mode,next_turn,resume_project_path)
+            VALUES(?,?,?,?,?,?,?,?,?,?)`,
           )
           .run(
             input.requestId,
@@ -113,8 +119,10 @@ export class MessageQueue {
             input.model ?? null,
             input.thinking ?? null,
             input.channel ?? null,
-            input.permissionMode ?? null,
+            // Earlier Clients reject unknown permission modes if a managed row survives a downgrade.
+            input.resumeProjectPath ? 'managed-resume' : input.permissionMode ?? null,
             Number(!!input.nextTurn),
+            input.resumeProjectPath ?? null,
           );
         this.db.exec('COMMIT');
       } catch (error) {
@@ -240,8 +248,10 @@ export class MessageQueue {
       return;
     }
     if (this.closed) return;
-    const permissionMode = sessionPermissionModes.find((mode) => mode === row.permission_mode);
-    if (row.permission_mode && (!permissionMode || !this.bridge.messagePermissions || row.channel === 'desktop')) {
+    const resumeProject = typeof row.resume_project_path === 'string' ? row.resume_project_path : undefined;
+    const storedMode = resumeProject ? undefined : row.permission_mode;
+    const permissionMode = sessionPermissionModes.find((mode) => mode === storedMode);
+    if (storedMode && (!permissionMode || !this.bridge.messagePermissions || row.channel === 'desktop')) {
       this.finish(requestId, 'failed', {
         httpStatus: 409,
         error: '无法应用所选会话权限，消息未发送。',
@@ -340,14 +350,20 @@ export class MessageQueue {
     }
     // A remote client must confirm the server's current account permission before dispatch.
     // A broken connection throws and leaves an unclaimed input queued until reconnect.
-    if (this.authorizeUser && !(await this.authorizeUser(String(row.user_id)))) {
+    const userId = String(row.user_id);
+    const allowed = resumeProject
+      ? projectPathKey(current.cwd) === projectPathKey(resumeProject) &&
+        await this.authorizeResume?.(requestId, threadId, userId)
+      : !this.authorizeUser || await this.authorizeUser(userId);
+    if (this.closed) return;
+    if (!allowed) {
       this.finish(requestId, 'failed', {
+        threadId,
         httpStatus: 403,
         error: '发送权限已失效，排队消息未发送。',
       });
       return;
     }
-    if (this.closed) return;
     if (row.next_turn) {
       try {
         state = await this.bridge.state(caller, threadId, stateOptions);

@@ -6,7 +6,9 @@ import {
   turnIdSchema, turnResultSchema, turnWaitInputSchema, turnWaitOutputSchema,
 } from '../turn-waits/protocol.js';
 import type { TurnWaits } from '../turn-waits/service.js';
-import { mcpCreationOrigin, type McpCreationOrigin } from './main-node-origin.js';
+import { mcpCallOrigin, type McpCallOrigin } from './main-node-origin.js';
+import { registerManagedWaitTools } from './managed-wait-tools.js';
+import type { ManagedTurnWaits } from '../turn-waits/managed.js';
 import { registerCentralTools, type McpCentralServices } from './central-tools.js';
 import type { McpCredentials } from './credentials.js';
 import { readOnly, toolError, toolResult, write } from './results.js';
@@ -41,6 +43,7 @@ export function createMonitorMcpTools(
   credentialId: string,
   signal: AbortSignal,
   turnWaits: TurnWaits,
+  managedWaits: ManagedTurnWaits,
   originHeader: string | null = null,
 ) {
   const server = new McpServer({ name: 'codex-monitor', version: '1.0.0' });
@@ -61,7 +64,7 @@ export function createMonitorMcpTools(
   }
 
   async function invoke(
-    id: string, request: McpWorkspaceRequest, cursorScope = '', origin?: McpCreationOrigin,
+    id: string, request: McpWorkspaceRequest, cursorScope = '', origin?: McpCallOrigin,
   ) {
     const result = await workspace.call(id, credentialId, request, signal, origin);
     if (result.operation === 'error') return toolError(result.code, result.message);
@@ -230,7 +233,7 @@ export function createMonitorMcpTools(
         operation: 'createSession',
         ...input,
         ...(attachments?.length && { attachments }),
-      }, '', mcpCreationOrigin(originHeader, ctx.mcpReq._meta)),
+      }, '', mcpCallOrigin(originHeader, ctx.mcpReq._meta)),
   );
 
   server.registerTool(
@@ -320,6 +323,7 @@ export function createMonitorMcpTools(
       return 'operation' in result ? toolError(result.code, result.message) : toolResult({ ...target, ...result });
     },
   );
+  registerManagedWaitTools(server, workspace, managedWaits, () => credentials.identity(credentialId), signal, originHeader);
   registerWorkspaceTools(server, workspace, credentialId, signal);
   registerCentralTools(server, central, credentials, credentialId, signal);
   return server;

@@ -1,5 +1,5 @@
 import { mainNodeChildRoute } from '../main-node-permissions.js';
-import { createMainNodePermissionResolver, type McpCreationOrigin } from './main-node-origin.js';
+import { createMainNodePermissionResolver, createMainNodeWaitOriginResolver, type McpCallOrigin } from './main-node-origin.js';
 import { z } from 'zod';
 import { MAX_UPLOAD_BYTES, attachmentSizeError } from '../../src/attachment-types.js';
 import { hashToken } from '../auth.js';
@@ -173,6 +173,7 @@ export function createMcpWorkspace(
   const inFlight = new Map<string, number>();
   const sendOnce = createKeyedExecutor();
   const readMainNodePermissions = createMainNodePermissionResolver(gateway, mainNodeTarget);
+  const verifyManagedWait = createMainNodeWaitOriginResolver(gateway, mainNodeTarget);
   const list = () =>
     gateway
       .list(false)
@@ -313,7 +314,7 @@ export function createMcpWorkspace(
     credentialId: string,
     request: McpWorkspaceRequest,
     signal: AbortSignal,
-    origin?: McpCreationOrigin,
+    origin?: McpCallOrigin,
   ): Promise<McpWorkspaceResult> {
     const result = await withWorkspace<McpWorkspaceResult>(
       workspaceId,
@@ -635,5 +636,5 @@ export function createMcpWorkspace(
     });
   }
 
-  return { list, call, upload, json, binary, workspaceInfo, readTurn };
+  return { list, call, upload, json, binary, workspaceInfo, readTurn, verifyManagedWait };
 }

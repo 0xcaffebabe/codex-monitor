@@ -38,6 +38,8 @@ export interface DesktopControl {
   mainNodeMcpOrigin?(request: import('./main-node-permissions.js').MainNodeOriginRequest): {
     cwd: string;
     bound: boolean;
+    verified?: boolean;
+    active?: boolean;
     file?: string;
     readNetworkRequirements?: () => Promise<unknown>;
   } | undefined;

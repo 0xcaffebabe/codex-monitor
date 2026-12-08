@@ -1,9 +1,12 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import { mainNodeOriginHeader, type MainNodeOriginRequest } from './main-node-permissions.js';
 import type { NativeRpc } from './native.js';
+import {
+  managedWaitFingerprint, managedWaitInput, registerTurnWaitTool,
+} from './turn-waits/managed-protocol.js';
 
 type Runtime = Pick<NativeRpc, 'request'>;
-type Call = { turnId: string; requestId: string; workspaceId: string };
+type Call = { turnId: string; requestId: string; workspaceId: string; managedWaitFingerprint?: string };
 
 export class NativeMcpOrigin {
   private origins = new WeakMap<
@@ -54,16 +57,27 @@ export class NativeMcpOrigin {
     if (!origin || origin.threadId !== id || id !== params?.threadId) return;
     const item = params.item;
     if (method === 'turn/completed') origin.calls.clear();
-    if (item?.type !== 'mcpToolCall' || item.tool !== 'codex_monitor_create_session') return;
-    if (method === 'item/completed') origin.calls.delete(item.id);
+    if (item?.type !== 'mcpToolCall' || item.server !== 'codex-monitor' || typeof item.id !== 'string') return;
+    if (method === 'item/completed') {
+      origin.calls.delete(item.id);
+      return;
+    }
+    if (method !== 'item/started' || typeof params.turnId !== 'string' || origin.calls.size >= 32) return;
+    if (item.tool === registerTurnWaitTool && this.workspaceId) {
+      const batch = managedWaitInput.safeParse(item.arguments);
+      if (batch.success)
+        origin.calls.set(item.id, {
+          turnId: params.turnId,
+          workspaceId: this.workspaceId,
+          requestId: batch.data.batchId,
+          managedWaitFingerprint: managedWaitFingerprint(batch.data),
+        });
+      return;
+    }
     if (
-      method === 'item/started' &&
-      item.server === 'codex-monitor' &&
-      typeof item.id === 'string' &&
-      typeof params.turnId === 'string' &&
+      item.tool === 'codex_monitor_create_session' &&
       typeof item.arguments?.requestId === 'string' &&
-      typeof item.arguments?.workspaceId === 'string' &&
-      origin.calls.size < 32
+      typeof item.arguments?.workspaceId === 'string'
     )
       origin.calls.set(item.id, {
         turnId: params.turnId,
@@ -78,16 +92,14 @@ export class NativeMcpOrigin {
     const key = request.key;
     const bound = !!key && timingSafeEqual(Buffer.from(key), Buffer.from(origin.key));
     const call = bound && origin.calls.get(request.callId ?? '');
+    const verified = !!call && call.turnId === request.turnId &&
+      call.requestId === request.requestId && call.workspaceId === request.workspaceId &&
+      call.managedWaitFingerprint === request.managedWaitFingerprint;
     return {
       cwd: origin.cwd,
       bound,
-      file:
-        call &&
-        call.turnId === request.turnId &&
-        call.requestId === request.requestId &&
-        call.workspaceId === request.workspaceId
-          ? origin.file
-          : undefined,
+      verified,
+      file: verified ? origin.file : undefined,
     };
   }
 }
