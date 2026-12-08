@@ -1,0 +1,762 @@
+import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { once } from 'node:events';
+import { createInterface } from 'node:readline';
+import { PassThrough } from 'node:stream';
+import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
+import { createServer, type RequestListener, type Server } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { DatabaseSync } from 'node:sqlite';
+import { MonitorClient } from '../server/client/connection.js';
+import { configFromEnv } from '../server/config.js';
+import { ControlError } from '../server/control-error.js';
+import { requestGuard } from '../server/http/security.js';
+import {
+  mainNodeChildRoute,
+  mainNodeOriginHeader,
+  mainNodeOriginRoute,
+} from '../server/main-node-permissions.js';
+import { NativeDesktopControl } from '../server/native-control.js';
+import { NativeRpc } from '../server/native.js';
+import { createMonitorServer } from '../server/server-app.js';
+import { readTurnPermissions } from '../server/source/turn-permissions.js';
+
+async function temporary(t: TestContext) {
+  const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'monitor-child-permissions-')));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  return root;
+}
+
+const full = {
+  sandbox_policy: { type: 'danger-full-access' },
+  permission_profile: { type: 'disabled' },
+  approval_policy: 'on-request',
+  approvals_reviewer: 'user',
+};
+
+test('turn permissions are exact and refuse partial records, unrelated turns and opaque profiles', async (t) => {
+  const root = await temporary(t);
+  const home = path.join(root, 'home');
+  const sessions = path.join(home, 'sessions');
+  await mkdir(sessions, { recursive: true });
+  const threadId = randomUUID();
+  const turnId = randomUUID();
+  const file = path.join(sessions, 'rollout-fixture-' + threadId + '.jsonl');
+  const context = (id: string, settings: object) =>
+    JSON.stringify({ type: 'turn_context', payload: { cwd: root, turn_id: id, ...settings } }) +
+    '\n';
+  const read = () =>
+    readTurnPermissions(home, file, threadId, turnId, root, new AbortController().signal);
+  const restricted = {
+    ...full,
+    sandbox_policy: { type: 'read-only', network_access: true },
+    permission_profile: {
+      type: 'managed',
+      file_system: {
+        type: 'restricted',
+        entries: [{ path: { type: 'special', value: { kind: 'root' } }, access: 'read' }],
+      },
+      network: 'enabled',
+    },
+  };
+  await writeFile(file, context(randomUUID(), full) + context(turnId, full).trimEnd());
+  assert.equal(await read(), 'unverified');
+  await writeFile(file, context(turnId, full) + context(randomUUID(), restricted));
+  assert.deepEqual(await read(), {
+    sandbox: { type: 'dangerFullAccess' },
+    approvalPolicy: 'on-request',
+    approvalsReviewer: 'user',
+  });
+  await writeFile(file, context(turnId, restricted));
+  assert.deepEqual(await read(), {
+    sandbox: { type: 'readOnly', networkAccess: true },
+    approvalPolicy: 'on-request',
+    approvalsReviewer: 'user',
+  });
+  for (const opaque of [
+    { ...restricted, active_permission_profile: { id: 'vendor-network' } },
+    { ...full, network_sandbox_policy: { allowed_domains: ['example.invalid'] } },
+    { ...full, approvals_reviewer: undefined },
+    { ...full, permission_profile: { type: 'external' } },
+  ]) {
+    await writeFile(file, context(turnId, opaque));
+    assert.equal(await read(), 'unsupported');
+  }
+});
+
+async function listen(handler: RequestListener) {
+  const server = createServer(handler);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  return { server, base: 'http://127.0.0.1:' + address.port };
+}
+
+async function closeHttp(server: Server) {
+  await new Promise<void>((resolve) => {
+    server.close(() => resolve());
+    server.closeAllConnections();
+  });
+}
+
+async function waitFor<T>(find: () => T | undefined | Promise<T | undefined>, description: string) {
+  const deadline = Date.now() + 12000;
+  do {
+    const value = await find();
+    if (value !== undefined) return value;
+    await delay(30);
+  } while (Date.now() < deadline);
+  throw new Error('Timed out waiting for ' + description);
+}
+
+async function savedTurns(home: string, id: string) {
+  const sessions = path.join(home, 'sessions');
+  const files = await readdir(sessions, { recursive: true }).catch(() => [] as string[]);
+  const rollout = files.find((file) => file.endsWith('-' + id + '.jsonl'));
+  if (!rollout) return [];
+  const content = await readFile(path.join(sessions, rollout), 'utf8');
+  return content
+    .split('\n')
+    .slice(0, -1)
+    .map((line) => JSON.parse(line))
+    .filter((record) => record.type === 'turn_context')
+    .map(({ payload }) => ({
+      turnId: payload.turn_id,
+      cwd: payload.cwd,
+      sandbox: payload.sandbox_policy,
+      profile: payload.permission_profile,
+      reviewer: payload.approvals_reviewer,
+      approval: payload.approval_policy,
+    }));
+}
+
+const cli = process.env.MONITOR_TEST_CODEX_CLI;
+test(
+  'real App Server inherits Main Node Web and Lark turn permissions over streaming MCP',
+  {
+    skip: !cli ? 'Set MONITOR_TEST_CODEX_CLI to an absolute path to Codex CLI 0.174.0' : false,
+    timeout: 65000,
+  },
+  async (t) => {
+    assert.ok(cli && path.isAbsolute(cli));
+    assert.match(execFileSync(cli, ['--version'], { encoding: 'utf8' }), /codex-cli 0\.174\.0/);
+    const root = await temporary(t);
+    const childJobs = new Map<
+      string,
+      {
+        workspaceId: string;
+        projectId: string;
+        requestId: string;
+        prompt: string;
+        permissionMode?: string;
+      }
+    >();
+    const turns = new Map<string, { threadId: string; turnId: string }>();
+    const requests = new Map<string, { args: object; origin: string; metadata: object }>();
+    const sampled = new Set<string>();
+    const model = await listen(async (req, res) => {
+      assert.equal(req.url, '/v1/responses');
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(chunk);
+      const { input } = JSON.parse(Buffer.concat(chunks).toString());
+      const user = input.filter(({ role }: { role?: string }) => role === 'user').at(-1);
+      const prompt = user?.content?.map(({ text }: { text?: string }) => text).join('\n');
+      const metadata = JSON.parse(String(req.headers['x-codex-turn-metadata']));
+      const job = childJobs.get(prompt);
+      const call = job && !sampled.has(metadata.turn_id);
+      if (call) {
+        sampled.add(metadata.turn_id);
+        turns.set(prompt, { threadId: metadata.thread_id, turnId: metadata.turn_id });
+      }
+      const id = 'resp_' + randomUUID();
+      const output = call
+        ? {
+            type: 'function_call',
+            call_id: 'call_' + job.requestId,
+            namespace: 'mcp__codex_monitor',
+            name: 'codex_monitor_create_session',
+            arguments: JSON.stringify(job),
+          }
+        : {
+            type: 'message',
+            id: 'msg_' + randomUUID(),
+            role: 'assistant',
+            phase: 'final_answer',
+            content: [{ type: 'output_text', text: 'fixture response' }],
+          };
+      const events = [
+        { type: 'response.created', response: { id } },
+        { type: 'response.output_item.done', item: output },
+        {
+          type: 'response.completed',
+          response: { id, usage: { input_tokens: 12, output_tokens: 6, total_tokens: 18 } },
+        },
+      ];
+      res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+      for (const event of events)
+        res.write('event: ' + event.type + '\ndata: ' + JSON.stringify(event) + '\n\n');
+      res.end();
+    });
+    const config = configFromEnv({
+      HOST: '127.0.0.1',
+      CODEX_HOME: path.join(root, 'unused'),
+      MONITOR_DATA_DIR: path.join(root, 'server'),
+      MONITOR_CODEX_AUTOSTART: 'false',
+    });
+    let receiveLark: ((event: unknown) => Promise<void>) | undefined;
+    const larkReplies: string[] = [];
+    const service = createMonitorServer(config, {
+      larkReplyListener: (_config, receive) => {
+        receiveLark = receive;
+        return {
+          close() {},
+          getConnectionStatus: () => ({ state: 'connected', reconnectAttempts: 0 }),
+        };
+      },
+      larkTransport: async (url, init) => {
+        const pathname = new URL(String(url)).pathname;
+        if (pathname.includes('/auth/'))
+          return Response.json({ code: 0, tenant_access_token: 'fixture', expire: 7200 });
+        if (pathname.endsWith('/reply')) {
+          larkReplies.push(String(init?.body));
+          return Response.json({ code: 0, data: { message_id: 'om_fixture_reply' } });
+        }
+        throw new Error('Unexpected fixture Lark route ' + pathname);
+      },
+    });
+    const central = await listen((req, res) => {
+      const origin = req.headers[mainNodeOriginHeader];
+      if (req.url === '/mcp' && typeof origin === 'string') {
+        const chunks: Buffer[] = [];
+        req.on('data', (chunk: Buffer) => chunks.push(chunk));
+        req.on('end', () => {
+          const { params } = JSON.parse(Buffer.concat(chunks).toString());
+          if (params?.name === 'codex_monitor_create_session')
+            requests.set(params.arguments.requestId, {
+              args: params.arguments,
+              origin,
+              metadata: params._meta,
+            });
+        });
+      }
+      service.app(req, res);
+    });
+    service.gateway.attach(central.server, requestGuard(config));
+    const clients = new Set<MonitorClient>();
+    const stores: DatabaseSync[] = [];
+    const controls: NativeDesktopControl[] = [];
+    const appServerExits: Promise<void>[] = [];
+    try {
+      const owner = await service.auth.setup('owner', 'isolated-fixture-password');
+      const device = service.auth.issue(owner, 'fixture');
+      const api = (method: string, route: string, body?: object) =>
+        fetch(central.base + route, {
+          method,
+          headers: { Authorization: 'Bearer ' + device.token, 'Content-Type': 'application/json' },
+          body: body && JSON.stringify(body),
+        });
+      const issued = await api('POST', '/api/mcp/settings');
+      assert.equal(issued.status, 201);
+      const { token } = await issued.json();
+      const mcp = async (tool: string, args: object, origin?: string, metadata?: object) => {
+        const response = await fetch(central.base + '/mcp', {
+          method: 'POST',
+          headers: {
+            Authorization: 'Bearer ' + token,
+            Accept: 'application/json, text/event-stream',
+            'Content-Type': 'application/json',
+            'MCP-Protocol-Version': '2025-11-25',
+            ...(origin && { [mainNodeOriginHeader]: origin }),
+          },
+          body: JSON.stringify({
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/call',
+            params: { name: 'codex_monitor_' + tool, arguments: args, _meta: metadata },
+          }),
+        });
+        const body = await response.text();
+        assert.equal(response.status, 200, body);
+        const encoded = response.headers.get('content-type')?.includes('text/event-stream')
+          ? body
+              .split('\n')
+              .find((line) => line.startsWith('data: '))
+              ?.slice(6)
+          : body;
+        assert.ok(encoded);
+        const { result, error } = JSON.parse(encoded);
+        assert.ok(result, JSON.stringify(error));
+        return result.isError ? JSON.parse(result.content[0].text) : result.structuredContent;
+      };
+      async function connect(
+        name: string,
+        permissions: string,
+        mcpEnabled = false,
+        restrictedReply = false,
+      ) {
+        const project = path.join(root, name, 'project');
+        const home = path.join(root, name, 'codex');
+        const cfg = { ...config, codexHome: home, dataDir: path.join(root, name, 'monitor') };
+        await Promise.all([mkdir(project, { recursive: true }), mkdir(home, { recursive: true })]);
+        await writeFile(
+          path.join(home, 'config.toml'),
+          [
+            'model_provider = "fixture"',
+            'model = "gpt-5.4"',
+            permissions,
+            '[model_providers.fixture]',
+            'name = "fixture"',
+            'base_url = ' + JSON.stringify(model.base + '/v1'),
+            'wire_api = "responses"',
+            ...(mcpEnabled
+              ? [
+                  '[mcp_servers.codex-monitor]',
+                  'url = ' + JSON.stringify(central.base + '/mcp'),
+                  '[mcp_servers.codex-monitor.http_headers]',
+                  'Authorization = ' + JSON.stringify('Bearer ' + token),
+                ]
+              : []),
+            '',
+          ].join('\n'),
+        );
+        const launch = () => {
+          const child = spawn(cli!, ['app-server', '--listen', 'stdio://'], {
+            cwd: project,
+            env: {
+              PATH: process.env.PATH,
+              SHELL: process.env.SHELL,
+              TMPDIR: os.tmpdir(),
+              HOME: home,
+              USERPROFILE: home,
+              CODEX_HOME: home,
+            },
+          });
+          appServerExits.push(new Promise((resolve) => child.once('close', () => resolve())));
+          if (restrictedReply) {
+            // Emulate a target where managed policy replaces the requested approval policy.
+            const stdout = new PassThrough();
+            createInterface({ input: child.stdout })
+              .on('line', (line) => {
+                const reply = JSON.parse(line);
+                if (reply.result?.sandbox && reply.result?.thread)
+                  reply.result.approvalPolicy = 'never';
+                stdout.write(JSON.stringify(reply) + '\n');
+              })
+              .on('close', () => stdout.end());
+            Object.defineProperty(child, 'stdout', { value: stdout });
+          }
+          return child;
+        };
+        const native = new NativeRpc(home, launch);
+        const registered = service.gateway.store.create(name);
+        const workspaceId = registered.workspace.id;
+        const store = new DatabaseSync(path.join(root, name, 'permissions.sqlite'));
+        stores.push(store);
+        let client: MonitorClient | undefined;
+        const control = new NativeDesktopControl(
+          {
+            codexHome: home,
+            activity: (id) => client?.source.activity(id),
+            sessionCwd: async (id) => (await client?.source.get(id))?.cwd,
+            workspaceId,
+            permissionDb: store,
+          },
+          {
+            launch,
+            native,
+            generateTitle: async () => undefined,
+            owner: async () => {
+              throw new ControlError('fixture no owner', false, 409, 'no_owner');
+            },
+          },
+        );
+        controls.push(control);
+        const { project: saved } = await native.request('project/create', {
+          idempotencyKey: randomUUID(),
+          name,
+          roots: [{ path: project }],
+        });
+        client = await MonitorClient.start({
+          config: cfg,
+          serverUrl: central.base,
+          workspaceId,
+          key: registered.key,
+          services: { control },
+          reconnectMs: 20,
+        });
+        clients.add(client);
+        await waitFor(() => (client?.connected ? true : undefined), name + ' Client');
+        return { workspaceId, projectId: saved.id as string, project, home, control, client };
+      }
+      const main = await connect(
+        'fixture-main',
+        'sandbox_mode = "danger-full-access"\napproval_policy = "on-request"\napprovals_reviewer = "user"',
+        true,
+      );
+      const child = await connect(
+        'fixture-target',
+        'sandbox_mode = "read-only"\napproval_policy = "never"',
+        true,
+      );
+      const locked = await connect(
+        'fixture-locked',
+        'sandbox_mode = "read-only"\napproval_policy = "never"',
+        false,
+        true,
+      );
+      const selection = await api('PUT', '/api/main-node', {
+        workspaceId: main.workspaceId,
+        projectId: main.projectId,
+      });
+      assert.equal(selection.status, 200, await selection.clone().text());
+      const { target } = await selection.json();
+      const mainRoute = '/api/main-node/' + target.revision + '/sessions';
+      const queue = (prompt: string, destination = child, override?: string) => {
+        const args = {
+          workspaceId: destination.workspaceId,
+          projectId: destination.projectId,
+          requestId: randomUUID(),
+          prompt: 'child of ' + prompt,
+          permissionMode: override,
+        };
+        childJobs.set(prompt, args);
+        return args;
+      };
+      const getRequest = (args: { workspaceId: string; requestId: string }) =>
+        mcp('get_request_receipt', { workspaceId: args.workspaceId, requestId: args.requestId });
+      const completed = async (args: Parameters<typeof getRequest>[0]) =>
+        waitFor(async () => {
+          const result = await getRequest(args);
+          if (result.code === 'NOT_FOUND' || result.state === 'pending') return;
+          assert.equal(result.state, 'succeeded', JSON.stringify(result));
+          return result as { sessionId: string; requestId: string };
+        }, 'child receipt');
+      const approve = async (prompt: string, control = main.control) => {
+        const turn = await waitFor(() => turns.get(prompt), prompt + ' sampled turn');
+        const approval = await waitFor(
+          () => control.approvals.list(turn.threadId).find(({ kind }) => kind === 'mcp-tool-call'),
+          prompt + ' MCP approval',
+        );
+        control.approvals.answer(turn.threadId, approval.id, 'accept');
+        return turn;
+      };
+      const snapshot = async (id: string, destination = child) =>
+        waitFor(
+          async () => (await savedTurns(destination.home, id)).at(-1),
+          'effective child turn',
+        );
+
+      const webText = 'fixture web full';
+      const larkText = 'fixture lark parallel';
+      const first = queue(webText, child, 'danger-full-access');
+      const second = queue(larkText);
+      const web = await api('POST', mainRoute, { requestId: randomUUID(), prompt: webText });
+      assert.equal(web.status, 200, await web.clone().text());
+      const { threadId: webId } = await web.json();
+      const configured = await api('PUT', '/api/notifications', {
+        provider: 'lark',
+        appId: 'cli_fixture',
+        appSecret: 'fixture',
+        enabled: true,
+        publicUrl: 'https://monitor.example.invalid/',
+        replyOpenIds: ['ou_fixture'],
+      });
+      assert.equal(configured.status, 200, await configured.clone().text());
+      const receive = await waitFor(() => receiveLark, 'fixture Lark listener');
+      await receive({
+        app_id: 'cli_fixture',
+        sender: { sender_type: 'user', sender_id: { open_id: 'ou_fixture' } },
+        message: {
+          message_id: 'om_fixture_start',
+          chat_id: 'oc_fixture',
+          chat_type: 'p2p',
+          message_type: 'text',
+          content: JSON.stringify({ text: larkText }),
+        },
+      });
+      await waitFor(async () => {
+        await service.notifications.poll();
+        return larkReplies.length ? true : undefined;
+      }, 'fixture Lark acknowledgement');
+      assert.match(larkReplies[0]!, /Codex 会话已启动/);
+      const [webOrigin, larkOrigin] = await Promise.all([approve(webText), approve(larkText)]);
+      assert.equal(webOrigin.threadId, webId);
+      assert.notEqual(webOrigin.threadId, larkOrigin.threadId);
+      const [firstChild, secondChild] = await Promise.all([completed(first), completed(second)]);
+      assert.notEqual(firstChild.sessionId, secondChild.sessionId);
+      for (const id of [firstChild.sessionId, secondChild.sessionId]) {
+        const effective = await snapshot(id);
+        assert.equal(effective.cwd, child.project);
+        assert.deepEqual(effective.sandbox, { type: 'danger-full-access' });
+        assert.deepEqual(effective.profile, { type: 'disabled' });
+        assert.equal(effective.approval, 'on-request');
+        assert.equal(effective.reviewer, 'user');
+      }
+      t.diagnostic(
+        'Web and Lark child turn_context: danger-full-access + disabled + on-request + user',
+      );
+
+      // A mismatched effective target policy is refused before supplying the first message.
+      const blockedText = 'fixture locked target';
+      const blocked = queue(blockedText, locked);
+      const continueMain = async (text: string, permissionMode?: string) => {
+        await waitFor(
+          async () =>
+            (await main.control.state('', webId)).status !== 'active' ? true : undefined,
+          'idle Web parent',
+        );
+        const response = await api('POST', mainRoute + '/' + webId + '/messages', {
+          requestId: randomUUID(),
+          prompt: text,
+          permissionMode,
+        });
+        assert.equal(response.status, 200, await response.clone().text());
+      };
+      await continueMain(blockedText);
+      await approve(blockedText);
+      const rejected = await waitFor(async () => {
+        const result = await getRequest(blocked);
+        return result.code === 'NOT_FOUND' || result.state === 'pending' ? undefined : result;
+      }, 'policy rejection');
+      assert.equal(rejected.state, 'failed', JSON.stringify(rejected));
+      assert.match(rejected.error, /权限|sandbox|approval/i);
+      assert.ok(
+        !(
+          await readdir(path.join(locked.home, 'sessions'), { recursive: true }).catch(() => [])
+        ).some((file) => file.endsWith('.jsonl')),
+      );
+
+      const networkText = 'fixture workspace network';
+      const network = queue(networkText);
+      await continueMain(networkText, 'workspace-write-network');
+      await approve(networkText);
+      const networkChild = await completed(network);
+      const restricted = await snapshot(networkChild.sessionId);
+      assert.equal(restricted.cwd, child.project);
+      assert.equal(restricted.sandbox.type, 'workspace-write');
+      assert.equal(restricted.sandbox.network_access, true);
+      assert.equal(restricted.approval, 'on-request');
+      assert.equal(restricted.reviewer, 'user');
+      assert.notEqual(main.project, child.project);
+      assert.ok(
+        restricted.profile.file_system.entries.some(
+          (entry: any) => entry.access === 'write' && entry.path.path === child.project,
+        ),
+      );
+      assert.ok(!JSON.stringify(restricted.profile).includes(main.project));
+      t.diagnostic(
+        'Updated Web turn: workspace-write + network=true, effective writable root is the destination project',
+      );
+
+      const readOnlyText = 'fixture read-only turn';
+      const readOnly = queue(readOnlyText);
+      await continueMain(readOnlyText, 'read-only');
+      await approve(readOnlyText);
+      const readOnlyChild = await snapshot((await completed(readOnly)).sessionId);
+      assert.deepEqual(readOnlyChild.sandbox, { type: 'read-only' });
+      assert.equal(readOnlyChild.profile.network, 'restricted');
+      assert.equal(readOnlyChild.approval, 'on-request');
+
+      const connectedReadOnly = await child.control.create(
+        '',
+        child.projectId,
+        'read-only with network',
+        {
+          inheritedPermissions: {
+            sandbox: { type: 'readOnly', networkAccess: true },
+            approvalPolicy: 'on-request',
+            approvalsReviewer: 'auto_review',
+          },
+        },
+      );
+      const effectiveReadOnly = await snapshot(connectedReadOnly.threadId);
+      assert.deepEqual(effectiveReadOnly.sandbox, { type: 'read-only', network_access: true });
+      assert.equal(effectiveReadOnly.reviewer, 'auto_review');
+
+      await waitFor(
+        async () =>
+          (await child.control.state('', firstChild.sessionId)).owner !== 'monitor'
+            ? true
+            : undefined,
+        'idle child writer released',
+      );
+      const later = await api(
+        'POST',
+        '/api/workspaces/' + child.workspaceId + '/sessions/' + firstChild.sessionId + '/messages',
+        {
+          requestId: randomUUID(),
+          prompt: 'continue inherited permissions',
+        },
+      );
+      assert.equal(later.status, 200, await later.clone().text());
+      const continued = await waitFor(async () => {
+        const contexts = await savedTurns(child.home, firstChild.sessionId);
+        return contexts.length >= 2 ? contexts.at(-1) : undefined;
+      }, 'resumed child permissions');
+      assert.equal(continued.sandbox.type, 'danger-full-access');
+      assert.equal(continued.approval, 'on-request');
+      assert.equal(continued.reviewer, 'user');
+
+      const captured = await waitFor(() => requests.get(first.requestId), 'real MCP request');
+      assert.notEqual(captured.origin, requests.get(second.requestId)?.origin);
+      const replay = await mcp('create_session', captured.args, captured.origin, captured.metadata);
+      assert.equal(replay.sessionId, firstChild.sessionId);
+      const unrelatedBody = { ...first, requestId: randomUUID() };
+      assert.equal(
+        (await mcp('create_session', unrelatedBody, captured.origin, captured.metadata)).code,
+        'MAIN_NODE_SOURCE_UNVERIFIED',
+      );
+      assert.equal(
+        (await mcp('create_session', unrelatedBody, undefined, captured.metadata)).code,
+        'MAIN_NODE_SOURCE_UNVERIFIED',
+      );
+      const wrongWorkspace =
+        child.workspaceId + captured.origin.slice(captured.origin.indexOf('.'));
+      assert.equal(
+        (await mcp('create_session', unrelatedBody, wrongWorkspace, captured.metadata)).code,
+        'MAIN_NODE_SOURCE_UNVERIFIED',
+      );
+      assert.equal(
+        (
+          await api(
+            'POST',
+            '/api/workspaces/' + child.workspaceId + mainNodeChildRoute.toUpperCase(),
+            {},
+          )
+        ).status,
+        404,
+      );
+      assert.equal(
+        (await api('POST', '/api/workspaces/' + main.workspaceId + mainNodeOriginRoute, {})).status,
+        404,
+      );
+      assert.equal(
+        (
+          await api('POST', '/api/workspaces/' + child.workspaceId + '/sessions', {
+            ...unrelatedBody,
+            inheritedPermissions: {},
+          })
+        ).status,
+        400,
+      );
+
+      const requestJson = service.gateway.requestJson.bind(service.gateway);
+      service.gateway.requestJson = async (...args) =>
+        args[3] === mainNodeOriginRoute ? { status: 404, body: null } : requestJson(...args);
+      assert.equal(
+        (await mcp('create_session', unrelatedBody, undefined, captured.metadata)).code,
+        'CLIENT_UPGRADE_REQUIRED',
+      );
+      let oldTargetAttempted = false;
+      service.gateway.requestJson = async (...args) => {
+        if (args[3] !== mainNodeChildRoute) return requestJson(...args);
+        oldTargetAttempted = true;
+        return { status: 404, body: null };
+      };
+      const oldText = 'fixture old target';
+      const old = queue(oldText);
+      await continueMain(oldText);
+      await approve(oldText);
+      await waitFor(() => (oldTargetAttempted ? true : undefined), 'old Client creation attempt');
+      assert.equal((await getRequest(old)).code, 'NOT_FOUND');
+      assert.equal((await mcp('create_session', old)).code, 'REQUEST_ID_CONFLICT');
+      service.gateway.requestJson = requestJson;
+
+      const manual = await mcp('create_session', {
+        ...first,
+        requestId: randomUUID(),
+        permissionMode: 'danger-full-access',
+      });
+      assert.equal(manual.state, 'succeeded', JSON.stringify(manual));
+      const manualPermissions = await snapshot(manual.sessionId);
+      assert.equal(manualPermissions.sandbox.type, 'danger-full-access');
+      assert.equal(manualPermissions.approval, 'never');
+
+      for (const failure of ['timeout', 'offline']) {
+        await t.test('verified ordinary creation succeeds with Main Node ' + failure, async () => {
+          if (failure === 'offline') {
+            await main.client.close();
+            clients.delete(main.client);
+            await waitFor(
+              () =>
+                service.gateway
+                  .list(false)
+                  .some(({ id, online }) => id === main.workspaceId && !online)
+                  ? true
+                  : undefined,
+              'Main Node Client offline',
+            );
+          }
+          let mainLookups = 0;
+          service.gateway.requestJson = async (...args) => {
+            if (args[0] === main.workspaceId && args[3] === mainNodeOriginRoute) {
+              mainLookups++;
+              if (failure === 'timeout') return { status: 504, body: null };
+            }
+            return requestJson(...args);
+          };
+          try {
+            const prompt = 'fixture ordinary origin with Main Node ' + failure;
+            const request = queue(prompt, locked, 'danger-full-access');
+            const started = await api(
+              'POST',
+              '/api/workspaces/' + child.workspaceId + '/sessions',
+              {
+                requestId: randomUUID(),
+                projectId: child.projectId,
+                prompt,
+                permissionMode: 'read-only',
+              },
+            );
+            assert.equal(started.status, 200, await started.clone().text());
+            const origin = await approve(prompt, child.control);
+            await waitFor(async () => {
+              const state = await child.control.state('', origin.threadId);
+              return state.status !== 'active' ? true : undefined;
+            }, 'ordinary calling turn completed');
+            const call = requests.get(request.requestId);
+            assert.ok(call?.origin.startsWith(child.workspaceId + '.'));
+            assert.equal(
+              mainLookups,
+              0,
+              'ordinary creation queried the unrelated Main Node Client',
+            );
+            const created = await completed(request);
+            const effective = await snapshot(created.sessionId, locked);
+            assert.deepEqual(effective.sandbox, { type: 'danger-full-access' });
+            assert.equal(effective.approval, 'never');
+          } finally {
+            service.gateway.requestJson = requestJson;
+          }
+        });
+      }
+      assert.equal(
+        (
+          await mcp(
+            'create_session',
+            { ...unrelatedBody, requestId: randomUUID() },
+            undefined,
+            captured.metadata,
+          )
+        ).code,
+        'MAIN_NODE_SOURCE_UNVERIFIED',
+      );
+      assert.equal(
+        (await mcp('create_session', { ...first, requestId: randomUUID() })).state,
+        'succeeded',
+      );
+    } finally {
+      for (const client of clients) await client.close();
+      for (const control of controls) control.close();
+      await Promise.all(appServerExits);
+      for (const store of stores) store.close();
+      await service.close();
+      await Promise.all([closeHttp(central.server), closeHttp(model.server)]);
+    }
+  },
+);

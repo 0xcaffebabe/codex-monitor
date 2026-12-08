@@ -32,3 +32,30 @@ export interface ApprovalControl {
   get(threadId: string, id: string): ApprovalRequest;
   answer(threadId: string, id: string, decision: ApprovalDecision): ApprovalRequest;
 }
+
+// Effective App Server settings transported between the Server and workspace Clients.
+export type InheritedPermissions = {
+  sandbox:
+    | { type: 'dangerFullAccess' }
+    | { type: 'readOnly'; networkAccess: boolean }
+    | {
+        type: 'workspaceWrite';
+        networkAccess: boolean;
+        excludeTmpdirEnvVar: boolean;
+        excludeSlashTmp: boolean;
+      };
+  approvalPolicy:
+    | 'on-request'
+    | 'untrusted'
+    | 'never'
+    | {
+        granular: {
+          sandbox_approval: boolean;
+          rules: boolean;
+          mcp_elicitations: boolean;
+          request_permissions: boolean;
+          skill_approval: boolean;
+        };
+      };
+  approvalsReviewer: 'user' | 'auto_review';
+};

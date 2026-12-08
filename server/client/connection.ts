@@ -118,6 +118,7 @@ export class MonitorClient {
     const client = new MonitorClient(options);
     client.runtime = await createClientRuntime(options.config, {
       ...options.services,
+      workspaceId: options.workspaceId,
       authorization: {
         device: async (identity) => {
           const result = await client.authorize({ grantId: identity.sessionId });

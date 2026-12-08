@@ -1,3 +1,4 @@
+import { mainNodePermissionRoute } from '../main-node-permissions.js';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, Server } from 'node:http';
 import type { Express, Request, Response } from 'express';
@@ -1106,6 +1107,7 @@ export class WorkspaceGateway {
     if (
       !workspacePath(req.method, route) ||
       isLarkApprovalsPath(pathname) ||
+      mainNodePermissionRoute(pathname) ||
       /^\/api\/sessions\/(?:main-node\/execution-counts|[A-Za-z0-9_-]+\/main-node-(?:executions|execution-target))$/i.test(pathname)
     )
       return fail(res, 404, '工作空间接口不存在');

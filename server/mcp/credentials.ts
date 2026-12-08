@@ -18,8 +18,11 @@ export class McpCredentials {
       workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
       request_id TEXT NOT NULL,
       fingerprint TEXT NOT NULL,
+      main_node_source TEXT,
       PRIMARY KEY (workspace_id, request_id)
     )`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('mcp_requests') WHERE name='main_node_source'").get())
+      db.exec('ALTER TABLE mcp_requests ADD COLUMN main_node_source TEXT');
     const current = db.prepare('SELECT id, issued_at FROM mcp_credential').get();
     if (current) this.saveDevice(String(current.id), Number(current.issued_at));
   }
@@ -59,12 +62,21 @@ export class McpCredentials {
 
   reserveRequest(workspaceId: string, requestId: string, fingerprint: string) {
     this.db
-      .prepare('INSERT OR IGNORE INTO mcp_requests VALUES(?,?,?)')
+      .prepare('INSERT OR IGNORE INTO mcp_requests (workspace_id,request_id,fingerprint) VALUES(?,?,?)')
       .run(workspaceId, requestId, fingerprint);
     const row = this.db
       .prepare('SELECT fingerprint FROM mcp_requests WHERE workspace_id=? AND request_id=?')
       .get(workspaceId, requestId);
     return row?.fingerprint === fingerprint;
+  }
+
+  bindCreation(workspaceId: string, requestId: string, mainNodeSource: string) {
+    this.db.prepare(`UPDATE mcp_requests SET main_node_source=?
+      WHERE workspace_id=? AND request_id=? AND main_node_source IS NULL`)
+      .run(mainNodeSource, workspaceId, requestId);
+    return this.db
+      .prepare('SELECT main_node_source FROM mcp_requests WHERE workspace_id=? AND request_id=?')
+      .get(workspaceId, requestId)?.main_node_source === mainNodeSource;
   }
 
   issue(username: string, ip: string): IssuedMcpToken {

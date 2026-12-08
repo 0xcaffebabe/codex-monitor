@@ -32,6 +32,7 @@ import type { LarkNowRead } from '../src/types.js';
 export type WorkspaceServices = {
   control?: DesktopControl;
   authorization?: ControlAuthorization;
+  workspaceId?: string;
 };
 
 /** Local capabilities shared by the legacy test harness and the WebSocket client. */
@@ -66,8 +67,10 @@ export function installWorkspaceRuntime(
       onReconnect: realtime.setReconnect,
       projectPath: config.projectPath,
       permissionDb: auth.db,
+      workspaceId: services.workspaceId,
+      sessionCwd: async (id) => (await source.get(id))?.cwd,
     });
-  const control = installControl(app, auth.db, source, desktop, uploads, services.authorization);
+  const control = installControl(app, auth.db, source, desktop, uploads, services.authorization, !!services.workspaceId);
   const git = new ProjectGit(source, control.projectPath);
   installGitRoutes(app, git, auth, services.authorization);
   const processCleanup = new AbortController();
