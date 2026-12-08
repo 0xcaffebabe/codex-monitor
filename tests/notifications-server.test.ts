@@ -15,7 +15,7 @@ import { MonitorClient } from '../server/client/connection.js';
 import { AuthStore } from '../server/auth.js';
 import { ControlError } from '../server/control-error.js';
 import { NotificationStore } from '../server/notifications/store.js';
-import type { LarkTransport } from '../server/notifications/lark.js';
+import type { larkCardFromMarkdown, LarkTransport } from '../server/notifications/lark.js';
 import type { LarkReplyListener } from '../server/notifications/lark-replies.js';
 import { CHUNK_BYTES, frameSchema, workspacePath } from '../server/transport/protocol.js';
 import { commitAndPushCodeShortcut, commitCodeShortcut } from '../src/shared/git-commit-shortcuts.js';
@@ -39,15 +39,15 @@ async function until(check: () => boolean | Promise<boolean>) {
     await delay(20);
   }
 }
-function complete(f: ReturnType<typeof fixture>, turnId: string, text: string, status = 'completed') {
+function complete(f: ReturnType<typeof fixture>, turnId: string, text: string, status = 'completed', sessionId = ids.modern) {
   const now = Math.floor(Date.now() / 1000);
   f.hist
     .prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
-    .run(ids.modern, turnId, 100, status, now - 1, now);
+    .run(sessionId, turnId, 100, status, now - 1, now);
   f.hist
     .prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)')
     .run(
-      ids.modern,
+      sessionId,
       turnId,
       randomUUID(),
       100,
@@ -1706,6 +1706,164 @@ test('Server owns one configuration and delivers events from two encrypted clien
   }
 });
 
+test('Lark colors Main Node success cards by workspace and project and retains purple on replies', async () => {
+  const a = fixture(), b = fixture();
+  a.config.pollMs = b.config.pollMs = 40;
+  const mainPath = path.join(a.root, 'primary', 'main-node');
+  const otherPath = path.join(a.root, 'secondary', 'main-node');
+  const otherProjectId = randomUUID();
+  for (const project of [mainPath, otherPath]) mkdirSync(project, { recursive: true });
+  for (const [f, sessionId, cwd] of [[a, ids.modern, mainPath], [a, ids.legacy, otherPath], [b, ids.modern, mainPath]] as const)
+    f.state.prepare('UPDATE threads SET title=?,cwd=? WHERE id=?').run('检查通知', cwd, sessionId);
+  const desktop = new FixtureDesktop(a);
+  desktop.projects = async () => [
+    { id: projectId, name: 'Main Node', path: mainPath },
+    { id: otherProjectId, name: 'Other project', path: otherPath },
+  ];
+  type Card = ReturnType<typeof larkCardFromMarkdown>;
+  const sent = new Map<string, Card>();
+  const patched = new Map<string, Card>();
+  let tokenUpdate: Card | undefined;
+  let receiveAction!: Parameters<LarkReplyListener>[2];
+  const server = await central(a, async (url, init) => {
+    const { pathname, searchParams } = new URL(String(url));
+    if (pathname.includes('/auth/'))
+      return Response.json({ code: 0, tenant_access_token: 'test', expire: 7200 });
+    const chatId = 'oc_completion';
+    if (pathname === '/open-apis/interactive/v1/card/update') {
+      const { token, card } = JSON.parse(String(init?.body));
+      assert.equal(token, 'completion-update-token');
+      tokenUpdate = card;
+      return Response.json({ code: 0 });
+    }
+    if (pathname === '/open-apis/im/v1/messages') {
+      assert.equal(init?.method, 'POST');
+      const { content, msg_type } = JSON.parse(String(init?.body));
+      assert.equal(msg_type, 'interactive');
+      const messageId = 'om_completion_' + (sent.size + 1);
+      sent.set(messageId, JSON.parse(content));
+      return Response.json({ code: 0, data: { message_id: messageId, chat_id: chatId } });
+    }
+    const messageId = pathname.split('/').at(-1)!;
+    assert.equal(pathname, '/open-apis/im/v1/messages/' + messageId);
+    assert.ok(sent.has(messageId));
+    if (init?.method === 'GET') {
+      assert.equal(searchParams.get('card_msg_content_type'), 'user_card_content');
+      return Response.json({ code: 0, data: { items: [{
+        message_id: messageId, chat_id: chatId, msg_type: 'interactive',
+        body: { content: JSON.stringify(sent.get(messageId)) },
+      }] } });
+    }
+    assert.equal(init?.method, 'PATCH');
+    patched.set(messageId, JSON.parse(JSON.parse(String(init?.body)).content));
+    return Response.json({ code: 0 });
+  }, 0, (_config, _receive, action) => {
+    receiveAction = action;
+    return { close() {}, getConnectionStatus: () => ({ state: 'connected', reconnectAttempts: 0 }) };
+  });
+  const clients: MonitorClient[] = [];
+  try {
+    const { auth, gateway, notifications } = server.service;
+    const owner = await auth.setup('owner', 'central-notification-password');
+    const headers = {
+      Authorization: `Bearer ${auth.issue(owner, 'test').token}`,
+      'Content-Type': 'application/json',
+    };
+    const main = gateway.store.create('工作站');
+    const remote = gateway.store.create('工作站');
+    for (const [f, registration] of [[a, main], [b, remote]] as const) {
+      clients.push(await MonitorClient.start({
+        config: f.config, serverUrl: server.base,
+        workspaceId: registration.workspace.id, key: registration.key,
+        services: { control: f === a ? desktop : new FixtureDesktop(b, 0, mainPath) },
+      }));
+    }
+    await until(() => clients.every((client) => client.connected));
+    const setMainNode = async (id: string) => {
+      const response = await fetch(server.base + '/api/main-node', {
+        method: 'PUT', headers, body: JSON.stringify({ workspaceId: main.workspace.id, projectId: id }),
+      });
+      assert.equal(response.status, 200, await response.text());
+    };
+    const deliverTurn = async (f: typeof a, sessionId = ids.modern, status = 'completed') => {
+      const turnId = randomUUID();
+      complete(f, turnId, '核对完成卡片', status, sessionId);
+      let delivered: [string, Card] | undefined;
+      await until(async () => {
+        await notifications.poll();
+        delivered = [...sent.entries()].find(([, card]) => card.body.elements[0].content.includes(`result=${turnId}`));
+        return !!delivered;
+      });
+      return delivered!;
+    };
+    await setMainNode(projectId);
+    await notifications.configure(settings);
+    const [, display] = await deliverTurn(a);
+    assert.equal(display.schema, '2.0');
+    assert.equal(display.header?.template, 'purple');
+    assert.deepEqual(display.body.elements.map(({ tag }) => tag), ['markdown']);
+
+    const authorized = await fetch(server.base + '/api/notifications', {
+      method: 'PUT', headers, body: JSON.stringify(settings),
+    });
+    assert.equal(authorized.status, 200, await authorized.text());
+    const [messageId, interactive] = await deliverTurn(a);
+    assert.equal(interactive.header?.template, 'purple');
+    assert.ok(interactive.body.elements.some(({ tag }) => tag === 'form'));
+    const [, otherProject] = await deliverTurn(a, ids.legacy);
+    const [, otherWorkspace] = await deliverTurn(b);
+    for (const other of [otherProject, otherWorkspace]) {
+      assert.equal(other.header?.title.content, interactive.header?.title.content);
+      assert.equal(other.header?.template, 'green');
+    }
+    const [, failed] = await deliverTurn(a, ids.modern, 'failed');
+    assert.equal(failed.header?.template, 'red');
+    assert.deepEqual(failed.body.elements.map(({ tag }) => tag), ['markdown']);
+
+    await setMainNode(otherProjectId);
+    assert.equal((await deliverTurn(a))[1].header?.template, 'green');
+    const submit = async (text: string, token?: string) => {
+      const result = await receiveAction({
+        app_id: settings.appId, event_id: randomUUID(), token,
+        operator: { open_id: settings.replyOpenIds[0] },
+        context: { open_message_id: messageId, open_chat_id: 'oc_completion' },
+        action: {
+          tag: 'button', name: 'send_to_session',
+          form_value: { session_reply: text, desktop_channel: true },
+        },
+      });
+      assert.equal(result?.toast?.type, 'success');
+    };
+    await submit('继续核对');
+    await until(async () => {
+      await notifications.poll();
+      return patched.has(messageId);
+    });
+    const update = patched.get(messageId)!;
+    assert.deepEqual(update.header, interactive.header);
+    assert.deepEqual(update.body.elements[0], interactive.body.elements[0]);
+    assert.match(JSON.stringify(update.body.elements), /继续核对/);
+
+    // Exercise the update-token path when the server must fetch the original card.
+    auth.db.prepare('UPDATE notification_lark_messages SET delivery_id=NULL WHERE message_id=?').run(messageId);
+    await submit('再确认一次', 'completion-update-token');
+    await until(async () => {
+      await notifications.poll();
+      return !!tokenUpdate;
+    });
+    assert.deepEqual(tokenUpdate?.header, interactive.header);
+    assert.match(JSON.stringify(tokenUpdate?.body.elements), /再确认一次/);
+    assert.equal(desktop.sends, 2);
+  } finally {
+    for (const client of clients) await client.close();
+    await server.close();
+    for (const f of [a, b]) {
+      f.close();
+      rmSync(f.root, { recursive: true, force: true });
+    }
+  }
+});
+
 test('lost report acknowledgements replay safely after both sides restart and Server retries with Client stopped', async () => {
   const f = fixture();
   f.config.pollMs = 60000;
@@ -1805,6 +1963,13 @@ test('notification frames carry bounded events only and cannot override the auth
     },
   };
   assert.ok(frameSchema.safeParse(frame).success);
+  const withProjectPath = (projectPath: string) => ({
+    ...frame,
+    report: { ...frame.report, events: [{ ...frame.report.events[0], projectPath }] },
+  });
+  assert.ok(frameSchema.safeParse(withProjectPath('/fixture/main-node')).success);
+  assert.equal(frameSchema.safeParse(withProjectPath('')).success, false);
+  assert.equal(frameSchema.safeParse(withProjectPath('x'.repeat(1001))).success, false);
   assert.equal(
     frameSchema.safeParse({ ...frame, report: { ...frame.report, webhookUrl: webhook } }).success,
     false,

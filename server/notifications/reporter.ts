@@ -3,6 +3,7 @@ import type { CodexSource } from '../source.js';
 import type { SessionCompletion } from '../source/completions.js';
 import type { SessionInputRequest } from '../source/input-requests.js';
 import {
+  COMPLETION_PROJECT_PATH_LIMIT,
   fitsCompletionReply,
   isTurnEndEvent,
   MAX_TURN_BLOCKS,
@@ -67,7 +68,11 @@ export class NotificationReporter {
       } catch {
         /* Optional. */
       }
-    return { ...turn, kind: 'session.completed', summary };
+    const projectPath = event.session.cwd;
+    return {
+      ...turn, kind: 'session.completed', summary,
+      ...(includeReply && projectPath.length > 0 && projectPath.length <= COMPLETION_PROJECT_PATH_LIMIT && { projectPath }),
+    };
   }
   private input(
     event: SessionInputRequest,

@@ -168,6 +168,7 @@ export const frameSchema = z.discriminatedUnion('type', [
     capabilities: z.object({
       hostResources: z.boolean().optional(),
       hostUptime: z.boolean().optional(),
+      completionProjectPath: z.boolean().optional(),
       longCompletionReplies: z.boolean().optional(),
       failureNotifications: z.boolean().optional(),
       turnWait: z.boolean().optional(),

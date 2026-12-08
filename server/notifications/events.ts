@@ -3,6 +3,7 @@ import { turnBlockSchema, turnDeliverySchema } from '../turn-waits/protocol.js';
 
 export const COMPLETION_REPLY_BYTES = 12 * 1024;
 export const LEGACY_COMPLETION_SUMMARY_LIMIT = 1000;
+export const COMPLETION_PROJECT_PATH_LIMIT = 1000;
 
 export function fitsCompletionReply(reply: string) {
   return Buffer.byteLength(JSON.stringify(reply)) <= COMPLETION_REPLY_BYTES;
@@ -21,6 +22,7 @@ const completionEventSchema = turnEventSchema
   .extend({
     kind: z.literal('session.completed'),
     summary: z.string().max(COMPLETION_REPLY_BYTES).refine(fitsCompletionReply),
+    projectPath: z.string().min(1).max(COMPLETION_PROJECT_PATH_LIMIT).optional(),
   })
   .strict();
 export type CompletionEvent = z.infer<typeof completionEventSchema>;
