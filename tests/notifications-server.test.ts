@@ -1300,20 +1300,28 @@ test('authorized Lark quotes target the card workspace and reuse the Monitor mes
   }
 });
 
-test('Lark cards embed remote workspace images at their inline references and send other files separately', async () => {
+test('Lark completion cards embed workspace and worktree images and send external files', async () => {
   const f = fixture();
   const project = path.join(f.root, 'project');
-  mkdirSync(project);
+  const worktree = path.join(f.root, 'project-worktree');
+  const external = path.join(f.root, '交付 输出');
+  const outputs = path.join(f.home, 'generated_images');
+  for (const dir of [project, worktree, external, outputs]) mkdirSync(dir);
   f.state.prepare('UPDATE threads SET cwd=? WHERE id=?').run(project, ids.modern);
   const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+Xf2sAAAAASUVORK5CYII=',
     'base64',
   );
   const report = Buffer.alloc(120000, 'a');
+  const reportFile = path.join(external, '测试报告.txt');
+  const privateFile = path.join(external, '.env');
+  const generatedFile = path.join(outputs, 'generated.png');
   writeFileSync(path.join(project, 'shot.png'), png);
-  writeFileSync(path.join(project, 'result.png'), png);
-  writeFileSync(path.join(project, '测试报告.txt'), report);
-  writeFileSync(path.join(project, '.env'), 'PRIVATE_VALUE');
+  writeFileSync(path.join(worktree, 'result.png'), png);
+  writeFileSync(reportFile, report);
+  writeFileSync(privateFile, 'PRIVATE_VALUE');
+  writeFileSync(generatedFile, png);
+  const destination = (file: string) => '<' + file.replaceAll('\\', '/') + '>';
   f.config.pollMs = 40;
   const uploads: { name: string; data: Buffer }[] = [];
   const messages: { receive_id: string; uuid: string; msg_type: string; content: string }[] = [];
@@ -1343,7 +1351,7 @@ test('Lark cards embed remote workspace images at their inline references and se
     uploads.push({ name: file.name, data: Buffer.from(await file.arrayBuffer()) });
     return Response.json({
       code: 0,
-      data: image ? { image_key: file.name === 'shot.png' ? 'img_shot' : 'img_result' } : { file_key: 'file_test' },
+      data: image ? { image_key: 'img_' + path.parse(file.name).name } : { file_key: 'file_test' },
     });
   });
   let client: MonitorClient | undefined;
@@ -1398,11 +1406,12 @@ test('Lark cards embed remote workspace images at their inline references and se
       f,
       'app-turn',
       [
-        '截图前 ![截图](shot.png) 截图后 [配置](.env) [截图副本](shot.png)',
+        '截图前 ![截图](shot.png) 截图后 [配置](' + destination(privateFile) + ') [截图副本](shot.png)',
         '正文'.repeat(600),
         '第二张图 ![结果][result] 后续文字',
-        '[result]: result.png',
-        '[测试报告](测试报告.txt) [代码](secret.txt#L3) ![网络图片](https://example.com/artifact.png)',
+        '[result]: ../project-worktree/result.png',
+        '[测试报告](' + destination(reportFile) + ') [代码](secret.txt#L3) ![网络图片](https://example.com/artifact.png)',
+        '[生成图](' + destination(generatedFile) + ')',
       ].join('\n\n'),
     );
     await until(async () => {
@@ -1426,6 +1435,7 @@ test('Lark cards embed remote workspace images at their inline references and se
     const markdown = completionCard.body.elements[0].content;
     assert.match(markdown, /截图前 !\[截图\]\(img_shot\) 截图后 配置 !\[截图副本\]\(img_shot\)/);
     assert.match(markdown, /第二张图 !\[结果\]\(img_result\) 后续文字/);
+    assert.match(markdown, /!\[生成图\]\(img_generated\)/);
     assert.match(markdown, /\[网络图片\]\(<https:\/\/example\.com\/artifact\.png>\)/);
     assert.doesNotMatch(markdown, /shot\.png|result\.png|\.env/);
     assert.deepEqual(JSON.parse(messages[3].content), { file_key: 'file_test' });
@@ -1433,6 +1443,7 @@ test('Lark cards embed remote workspace images at their inline references and se
       { name: 'shot.png', data: png },
       { name: 'result.png', data: png },
       { name: '测试报告.txt', data: report },
+      { name: 'generated.png', data: png },
     ]);
     assert.match(server.service.notifications.store.history()[0].error, /部分附件无法读取/);
   } finally {

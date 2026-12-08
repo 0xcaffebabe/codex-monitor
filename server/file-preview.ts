@@ -242,21 +242,22 @@ export class SessionFilePreviews {
         .relative(root, target)
         .split(path.sep)
         .every((part) => !part.startsWith('.') && !/\.(pem|key|pfx|p12|kdbx)$/i.test(part));
+    // A configured root can itself be under a hidden directory.
+    const allowedPath = (target: string) =>
+      roots.some((root) => allowed(root.path, target) || allowed(root.real, target)) ||
+      allowed(path.parse(target).root, target);
     const resolve = async (target: string) => {
-      const candidates = roots.filter(
-        (root) => allowed(root.path, target) || allowed(root.real, target),
-      );
-      if (!candidates.length) throw new MediaError(403, '文件不在会话工作目录或输出目录内');
-      const output = candidates.find(
-        (root) => outputRoots.includes(root.path) && root.path === root.real,
+      if (!allowedPath(target)) throw new MediaError(403, '此文件路径不可作为通知附件');
+      const output = roots.find(
+        (root) => outputRoots.includes(root.path) && root.path === root.real && allowed(root.path, target),
       );
       const privatePaths =
         output && path.basename(output.path) === 'generated_images'
           ? this.privatePaths.filter((root) => root !== path.dirname(output.path))
           : this.privatePaths;
       const resolved = await this.resolve(target, privatePaths);
-      if (!(output ? [output] : candidates).some((root) => allowed(root.real, resolved)))
-        throw new MediaError(403, '文件不在会话工作目录或输出目录内');
+      if (output ? !allowed(output.real, resolved) : !allowedPath(resolved))
+        throw new MediaError(403, '此文件路径不可作为通知附件');
       return resolved;
     };
     const { handle, size, name } = await this.openFile(resolveFile(file, cwd), signal, resolve);

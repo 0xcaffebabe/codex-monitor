@@ -5,6 +5,7 @@ import { mkdirSync, realpathSync, rmSync, symlinkSync, truncateSync, writeFileSy
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { createApp } from '../server/app.js';
+import { SessionFilePreviews } from '../server/file-preview.js';
 import { messageFiles } from '../server/source/message-files.js';
 import type { SessionFilePreview } from '../src/file-preview-types.js';
 import { fixture, ids } from './fixture.js';
@@ -45,6 +46,36 @@ test('only Markdown links to local files become session file references', () => 
       ?.path,
     path.resolve('notes.md'),
   );
+});
+
+test('notification attachments check protected real paths and confine generated outputs', async (t) => {
+  const f = fixture();
+  t.after(() => {
+    f.state.close();
+    f.hist.close();
+    rmSync(f.root, { recursive: true, force: true });
+  });
+  const project = path.join(f.root, 'project');
+  const external = path.join(f.root, 'external');
+  const hidden = path.join(external, '.private');
+  const outputs = path.join(f.home, 'generated_images');
+  for (const dir of [project, external, hidden, outputs]) mkdirSync(dir);
+  writeFileSync(path.join(f.data, 'state.txt'), 'protected');
+  writeFileSync(path.join(external, 'report.txt'), 'public output');
+  writeFileSync(path.join(external, 'credentials.PEM'), 'protected');
+  writeFileSync(path.join(hidden, 'notes.txt'), 'protected');
+  const directoryLink = process.platform === 'win32' ? 'junction' : 'dir';
+  symlinkSync(f.data, path.join(external, 'state-alias'), directoryLink);
+  symlinkSync(hidden, path.join(external, 'hidden-alias'), directoryLink);
+  symlinkSync(external, path.join(outputs, 'outside-alias'), directoryLink);
+
+  const previews = new SessionFilePreviews({ fileLink: async () => null }, f.config);
+  const read = (file: string) => previews.attachment(file, project, [outputs], new AbortController().signal);
+  await assert.rejects(read(path.join(external, 'state-alias', 'state.txt')), { status: 403 });
+  await assert.rejects(read(path.join(external, 'hidden-alias', 'notes.txt')), { status: 403 });
+  await assert.rejects(read(path.join(outputs, 'outside-alias', 'report.txt')), { status: 403 });
+  await assert.rejects(read(path.join(external, 'credentials.PEM')), { status: 403 });
+  await assert.rejects(read(external), { status: 415 });
 });
 
 test('signed-in admins can read referenced files outside the project with bounded previews', async () => {

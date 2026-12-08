@@ -332,6 +332,13 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 模拟接口浏览器回归覆盖桌面和 320 像素下的按钮位置、确认及取消、跳过离线和不具备资格的节点、确认时断线、部分失败、派发锁、无合格目标及完成状态。
 - 基线为 `origin/main` 的 `6327cd4`。Apple Silicon Mac mini（macOS 27.2.1，Node 26.14.0）上 `TMPDIR=/private/tmp npm run check` 通过。架构检查覆盖 297 个模块，338 项单元及接口测试和 75 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项沿用现有跳过条件。Windows、Linux、Safari、移动真机及生产节点未验证。
 
+## G58 Lark 完成通知的工作区外附件
+
+- 基线为 `origin/main` 的 `58aad67`。成功轮次引用的外部普通文件由来源 Client 读取，相对路径以会话工作目录为准。引用和真实路径沿用受保护文件、私有目录和普通文件检查，见 ADR-031。
+- 隔离 Client、Server 和 Lark 替身验证工作区内图片、同级 worktree PNG 内嵌、外部绝对路径的普通文件发送、外部 `.env` 拒绝，以及 `generated_images` 例外。定向测试在基线上复现外部文件漏发，修复后通过。文件读取回归检查密钥后缀、私有目标与隐藏目录的符号链接、输出目录别名越界和非普通文件。
+- mac-mini（Apple Silicon macOS 27.2.1，Node 26.14.0）通过 `TMPDIR=/private/tmp npm run check`。架构检查覆盖 299 个模块，339 项单元及接口测试和 77 项桌面及移动 Chromium 测试通过，分别有 3 项和 1 项按条件跳过。
+- `6327cd4` Server 与修复后的 Client 在隔离环境通过混合版本验证。10 MiB 的 PNG 内嵌，超过 10 MiB 且至多 20 MiB 的图片原样另发为文件，超过 20 MiB 的文件在上传前拦截。Windows、Linux、Safari、移动真机和生产投递待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。
