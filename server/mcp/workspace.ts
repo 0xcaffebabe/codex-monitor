@@ -1,3 +1,5 @@
+import { mainNodeChildRoute } from '../main-node-permissions.js';
+import { createMainNodePermissionResolver, type McpCreationOrigin } from './main-node-origin.js';
 import { z } from 'zod';
 import { MAX_UPLOAD_BYTES, attachmentSizeError } from '../../src/attachment-types.js';
 import { hashToken } from '../auth.js';
@@ -159,10 +161,12 @@ export function createMcpWorkspace(
     | 'startLarkSession'
     | 'larkReplyDesktopChannel'
   >,
-  credentials: Pick<McpCredentials, 'identity' | 'reserveRequest'>,
+  credentials: Pick<McpCredentials, 'identity' | 'reserveRequest' | 'bindCreation'>,
+  mainNodeTarget: Parameters<typeof createMainNodePermissionResolver>[1],
 ) {
   const inFlight = new Map<string, number>();
   const sendOnce = createKeyedExecutor();
+  const readMainNodePermissions = createMainNodePermissionResolver(gateway, mainNodeTarget);
   const list = () =>
     gateway
       .list(false)
@@ -303,6 +307,7 @@ export function createMcpWorkspace(
     credentialId: string,
     request: McpWorkspaceRequest,
     signal: AbortSignal,
+    origin?: McpCreationOrigin,
   ): Promise<McpWorkspaceResult> {
     return withWorkspace<McpWorkspaceResult>(
       workspaceId,
@@ -316,6 +321,51 @@ export function createMcpWorkspace(
           return parseReceipt(id, response.body) ?? errorFrom(response);
         };
         const { operation } = request;
+        const creationConflict = () => mcpError(
+          'REQUEST_ID_CONFLICT', '请求 ID 已用于其他来源，请查询原请求回执。',
+        );
+        if (operation === 'createSession' && origin && mainNodeTarget()) {
+          const result = await sendOnce(workspaceId + ':' + request.requestId, async () => {
+            signal.throwIfAborted();
+            if (!credentials.reserveRequest(workspaceId, request.requestId, hashToken(JSON.stringify(request))))
+              return mcpError('REQUEST_ID_CONFLICT', '请求 ID 已被用于其他操作或参数。');
+            const previous = await readReceipt(request.requestId);
+            if (!('operation' in previous)) return { operation, data: previous };
+            if (previous.code !== 'NOT_FOUND') return previous;
+            const inherited = await readMainNodePermissions(
+              origin, { workspaceId, requestId: request.requestId }, authorize, signal,
+            );
+            if (inherited && 'operation' in inherited) return inherited;
+            if (inherited) {
+              if (!credentials.bindCreation(workspaceId, request.requestId, inherited.source))
+                return creationConflict();
+              if (request.channel === 'desktop') {
+                return mcpError(
+                  'MAIN_NODE_PERMISSIONS_UNSUPPORTED',
+                  '桌面通道无法确认继承的权限。请使用 Monitor 通道创建子会话。',
+                );
+              }
+              if (request.attachments?.length && !gateway.supportsAttachmentRequests(workspaceId)) return upgrade();
+              const response = await http('POST', mainNodeChildRoute, {
+                requestId: request.requestId,
+                projectId: request.projectId,
+                prompt: request.prompt,
+                model: request.model,
+                thinking: request.thinking,
+                attachments: request.attachments,
+                asGoal: request.asGoal,
+                literal: true,
+                inheritedPermissions: inherited.permissions,
+              });
+              const receipt = parseReceipt(request.requestId, response.body);
+              if (receipt) return { operation, data: receipt };
+              if (response.status === 404)
+                return mcpError('CLIENT_UPGRADE_REQUIRED', '目标 Client 版本需要更新才能应用继承的权限。');
+              return errorFrom(response);
+            }
+          });
+          if (result) return result;
+        }
         switch (operation) {
           case 'listProjects': {
             const response = await http('GET', '/api/control');
@@ -415,6 +465,8 @@ export function createMcpWorkspace(
               )
             )
               return mcpError('REQUEST_ID_CONFLICT', '请求 ID 已被用于其他操作或参数。');
+            if (operation === 'createSession' && !credentials.bindCreation(workspaceId, requestId, ''))
+              return creationConflict();
             const settings = {
               ...(attachments?.length && { attachments }),
               model,

@@ -6,6 +6,23 @@ import { jsonLines } from '../jsonl.js';
 import { normalizeRecord, rolloutTurnStatus } from '../normalize.js';
 import type { InternalSession } from './session.js';
 
+export function safeRolloutFile(home: string, file: string): string | null {
+  if (!file || !file.endsWith('.jsonl')) return null;
+  const plain = (value: string) => value.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, '');
+  try {
+    const real = plain(realpathSync(plain(file)));
+    for (const dir of ['sessions', 'archived_sessions']) {
+      const root = path.join(home, dir);
+      if (!existsSync(root)) continue;
+      const rel = path.relative(plain(realpathSync(root)), real);
+      if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return real;
+    }
+  } catch {
+    /* An unavailable rollout is reported in the detail response. */
+  }
+  return null;
+}
+
 /** Bounded JSONL reads, pending calls and versioned parsing cache. */
 export class RolloutStore {
   private jsonCache = new Map<
@@ -26,21 +43,8 @@ export class RolloutStore {
   status(id: string): SessionStatus {
     return this.jsonCache.get(id)?.status ?? 'idle';
   }
-  safeFile(file: string): string | null {
-    if (!file || !file.endsWith('.jsonl')) return null;
-    const plain = (value: string) => value.replace(/^\\\\\?\\(?=[A-Za-z]:[\\/])/, '');
-    try {
-      const real = plain(realpathSync(plain(file)));
-      for (const dir of ['sessions', 'archived_sessions']) {
-        const root = path.join(this.home, dir);
-        if (!existsSync(root)) continue;
-        const rel = path.relative(plain(realpathSync(root)), real);
-        if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) return real;
-      }
-    } catch {
-      /* An unavailable rollout is reported in the detail response. */
-    }
-    return null;
+  safeFile(file: string) {
+    return safeRolloutFile(this.home, file);
   }
   async pendingTools(s: InternalSession): Promise<TimelineEvent[]> {
     const file = this.safeFile(s.file);

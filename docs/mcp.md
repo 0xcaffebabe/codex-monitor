@@ -20,6 +20,12 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 
 创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`，默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。创建后可轮询 `codex_monitor_get_session`，`state: "syncing"` 表示本机会话索引正在同步。
 
+### Main Node 子会话权限
+
+通过 Main Node 网页或 Lark 在 Monitor 通道启动主会话时，`codex_monitor_create_session` 会自动沿用发起轮次的生效沙箱、网络、审批策略和审批人。已验证的主会话即使传入 `permissionMode`，也按发起轮次的实际权限创建。工作区写权限使用目标项目目录。子会话的首轮及后续由 Monitor 续接的轮次使用继承的设置，除非用户明确切换权限。普通 MCP 调用仍可指定权限预设。
+
+使用设置页生成的 `codex-monitor` Streamable HTTP 配置。中心 Server、来源与目标 Client 都需要支持本功能，已验证的 CLI 版本为 0.174.0。升级前已运行的主会话需要由新版 Monitor 承载新的轮次后才能提供来源凭据。来源无法验证、目标版本不支持或权限不可等价应用时，工具返回相应反馈。查询或重试时沿用原请求 ID。 [App Server 协议](https://learn.chatgpt.com/docs/app-server)
+
 ### 可执行示例
 
 保存下面的脚本为 `monitor-mcp-example.mjs`。先设置 `MONITOR_MCP_URL` 为完整 `/mcp` 地址并从安全来源设置 `MONITOR_MCP_TOKEN`。直接运行脚本列出工作空间，传入工作空间 ID 列出项目。提供完整参数后，脚本会上传两个文件并请 Codex 分别在首条和追加消息中读取它们。重试时沿用同一个计划文件和原附件。

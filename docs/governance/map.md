@@ -42,6 +42,7 @@ flowchart TD
 | MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/central-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具组合工作空间 API 和中心操作 |
 | Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
 | Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要，为列表批量读取来源计数，浏览器按工作空间和会话隔离详情及处理 |
+| Main Node 子会话权限 | `native-mcp-origin.ts`、`source/turn-permissions.ts`、`mcp/main-node-origin.ts` | 来源 Client 确认运行时、轮次与调用凭据，Server 复核当前项目并经加密网关传递，目标 App Server 确认并保存实际权限 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
 | Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
 | 本机能力装配 | `workspace-runtime.ts` | 创建依赖并负责 close；不把业务继续堆进入口 |

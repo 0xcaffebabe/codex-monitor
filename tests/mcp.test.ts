@@ -835,3 +835,30 @@ test('MCP notification and Sub2API changes share the Server settings and its exi
     401,
   );
 });
+
+test('Main Node permission endpoints require the Server adapter and an attested source', async (t) => {
+  const app = await setup(t);
+  const { token } = await app.issue();
+  const { workspaceId } = await app.connect('fixture Main Node');
+  const headers = { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' };
+  const set = await fetch(app.base + '/api/main-node', {
+    method: 'PUT',
+    headers,
+    body: JSON.stringify({ workspaceId, projectId }),
+  });
+  assert.equal(set.status, 200);
+  for (const route of ['/control/main-node-origin', '/CONTROL/MAIN-NODE-CHILD']) {
+    assert.equal((await fetch(app.base + '/api/workspaces/' + workspaceId + route, {
+      method: 'POST', headers, body: '{}',
+    })).status, 404);
+  }
+  const args = { workspaceId, projectId, prompt: 'isolated task', requestId: randomUUID() };
+  const response = await app.result(await app.rpc(token, 'tools/call', {
+    name: 'codex_monitor_create_session', arguments: args,
+    _meta: { threadId: ids.modern, 'x-codex-turn-metadata': { turn_id: 'malformed' } },
+  }, legacy));
+  assert.equal(response.isError, true);
+  assert.equal(JSON.parse(response.content[0].text).code, 'MAIN_NODE_SOURCE_UNVERIFIED');
+  const ordinary = await app.call(token, 'create_session', { ...args, requestId: randomUUID(), permissionMode: 'read-only' });
+  assert.equal(ordinary.state, 'succeeded');
+});
