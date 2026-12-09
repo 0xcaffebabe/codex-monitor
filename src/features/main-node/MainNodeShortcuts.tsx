@@ -1,4 +1,4 @@
-import { Ellipsis, History, LogOut, Settings2 } from 'lucide-react';
+import { Ellipsis, History, Menu, Settings2 } from 'lucide-react';
 import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
@@ -9,117 +9,131 @@ import {
   WorkspaceActionDialogs,
   type WorkspaceAction,
 } from '../workspace/WorkspaceActions';
+import { useWorkspaceRunningSessions } from '../workspace/useSessionList';
 import { ClientManager } from '../workspaces/ClientManager';
 import type { WorkspacesModel } from '../workspaces/useWorkspaces';
 
 export function MainNodeShortcuts({
+  admin,
+  hasWorkspaces,
+  hasTarget,
+  mobile,
+  detailLabel,
+  onManageWorkspaces,
+  onAction,
+  onSettings,
+}: {
+  admin: boolean;
+  hasWorkspaces: boolean;
+  hasTarget: boolean;
+  mobile: boolean;
+  detailLabel?: string;
+  onManageWorkspaces: () => void;
+  onAction: (action: WorkspaceAction) => void;
+  onSettings: () => void;
+}) {
+  const compact = useMediaQuery('(max-width: 1100px)');
+  const actions = (close?: () => void, showHistory = true) => (
+    <WorkspaceActions
+      admin={admin}
+      hasWorkspaces={hasWorkspaces}
+      showCreate={!hasTarget}
+      showHistory={showHistory}
+      onManageWorkspaces={() => {
+        close?.();
+        onManageWorkspaces();
+      }}
+      onOpen={(next) => {
+        close?.();
+        onAction(next);
+      }}
+    />
+  );
+  const settings = (close?: () => void) => (
+    <button
+      type="button"
+      className={close ? undefined : 'secondary'}
+      aria-haspopup="dialog"
+      onClick={() => {
+        close?.();
+        onSettings();
+      }}
+    >
+      <Settings2 size={16} aria-hidden="true" /> 系统设置
+    </button>
+  );
+
+  const menu = (
+    <Popover
+      label="任务台操作"
+      displayLabel=""
+      placement="below"
+      className="main-node-actions-menu"
+      icon={detailLabel ? <Menu size={21} aria-hidden="true" /> : <Ellipsis size={20} aria-hidden="true" />}
+    >
+      {(close) => (
+        <div className="session-action-options">
+          {mobile
+            ? actions(close)
+            : admin && (
+                <button
+                  type="button"
+                  aria-haspopup="dialog"
+                  onClick={() => {
+                    close();
+                    onAction('history');
+                  }}
+                >
+                  <History size={16} aria-hidden="true" /> 继续历史会话
+                </button>
+              )}
+          {settings(close)}
+        </div>
+      )}
+    </Popover>
+  );
+
+  if (detailLabel) {
+    return (
+      <header className="topbar main-node-detail-topbar" aria-label="Main Node 会话快捷操作">
+        <div className="mobile-topbar-actions" role="group" aria-label="全局快捷操作">{menu}</div>
+        <span className="main-node-detail-location" title={detailLabel}>{detailLabel}</span>
+        <strong>Main Node</strong>
+      </header>
+    );
+  }
+  return (
+    <div className="main-node-actions" role="group" aria-label="全局快捷操作">
+      {!mobile && actions(undefined, !compact)}
+      {compact ? menu : settings()}
+    </div>
+  );
+}
+
+export function MainNodeShortcutDialogs({
   user,
   workspaceId,
   model,
   action,
-  setAction,
-  mobile,
-  onSettings,
-  onLogout,
+  onClose,
 }: {
   user: User;
   workspaceId: string;
   model: WorkspacesModel;
   action?: WorkspaceAction;
-  setAction: (action?: WorkspaceAction) => void;
-  mobile: boolean;
-  onSettings: () => void;
-  onLogout: () => void;
+  onClose: () => void;
 }) {
   const { groups } = useAttention(model.workspaces, user.id, action === 'new');
-  const compact = useMediaQuery('(max-width: 1100px)');
-  const admin = user.role === 'admin';
-  const actions = (close?: () => void, showHistory = true) => (
-    <WorkspaceActions
-      admin={admin}
-      hasWorkspaces={groups.length > 0}
-      showCreate={!workspaceId}
-      showHistory={showHistory}
-      onManageWorkspaces={() => {
-        close?.();
-        model.setManaging(true);
-      }}
-      onOpen={(next) => {
-        close?.();
-        setAction(next);
-      }}
-    />
-  );
-  const accountActions = (close?: () => void) => (
-    <>
-      {admin && (
-        <button
-          type="button"
-          className={close ? undefined : 'secondary'}
-          aria-haspopup="dialog"
-          onClick={() => {
-            close?.();
-            onSettings();
-          }}
-        >
-          <Settings2 size={16} aria-hidden="true" /> 系统设置
-        </button>
-      )}
-      <button
-        type="button"
-        className={close ? undefined : 'secondary'}
-        onClick={() => {
-          close?.();
-          onLogout();
-        }}
-      >
-        {close && <LogOut size={16} aria-hidden="true" />} 退出登录
-      </button>
-    </>
-  );
+  const running = useWorkspaceRunningSessions(model.workspaces, { enabled: model.managing, pageSize: 1 });
   return (
     <>
-      <div className="main-node-actions" role="group" aria-label="全局快捷操作">
-        {!mobile && actions(undefined, !compact)}
-        {compact ? (
-          <Popover
-            label="任务台操作"
-            displayLabel=""
-            placement="below"
-            className="main-node-actions-menu"
-            icon={<Ellipsis size={20} aria-hidden="true" />}
-          >
-            {(close) => (
-              <div className="session-action-options">
-                {mobile
-                  ? actions(close)
-                  : admin && (
-                      <button
-                        type="button"
-                        aria-haspopup="dialog"
-                        onClick={() => {
-                          close();
-                          setAction('history');
-                        }}
-                      >
-                        <History size={16} aria-hidden="true" /> 继续历史会话
-                      </button>
-                    )}
-                {accountActions(close)}
-              </div>
-            )}
-          </Popover>
-        ) : (
-          accountActions()
-        )}
-      </div>
-      {model.managing && <ClientManager model={model} />}
+      {model.managing && <ClientManager model={model} runningCounts={running.workspaceTotals} />}
       <WorkspaceActionDialogs
         action={action}
         user={user}
         groups={groups}
         workspaceId={workspaceId}
-        onClose={() => setAction(undefined)}
+        onClose={onClose}
         onOpenSession={openWorkspaceSession}
         onCreated={(workspace, sessionId, foreground) => {
           if (foreground) openWorkspaceSession(workspace.id, sessionId);

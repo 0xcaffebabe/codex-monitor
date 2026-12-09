@@ -4,13 +4,7 @@
   gap: 12px;
   width: 660px;
   height: min(660px, 90dvh);
-  max-width: calc(100vw - 32px);
-  margin: auto;
-  color: var(--ink);
   overflow: hidden;
-}
-.project-file-dialog::backdrop {
-  background: #172c2866;
 }
 .project-file-dialog > .control-hint,
 .project-file-dialog > .control-error {
@@ -116,7 +110,6 @@
 @media (max-width: 760px) {
   .project-file-dialog[open] {
     padding: 16px;
-    max-width: calc(100vw - 24px);
     height: min(660px, 85dvh);
   }
   .project-file-row {

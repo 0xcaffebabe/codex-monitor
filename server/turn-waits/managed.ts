@@ -61,10 +61,16 @@ function resumePrompt(
     reason,
     requests,
   };
-  return (
-    JSON.stringify(notice) +
-    '\n请用 codex_monitor_wait_for_turns 核实这批投递，按精确轮次用 codex_monitor_read_turn 读取并汇总结果。若有待审批或待答复，提示用户处理后结束本轮。'
-  );
+  const snapshot = '请立即用 codex_monitor_get_turn_wait 和此 batchId 读取当前批次快照。';
+  const instructions = reason === 'blocked'
+    ? [
+        '按 workspaceId、sessionId、turnId 和 blocker.kind 核对具体阻塞。',
+        '遇到分工、共享资源或交接冲突，先在已有授权内敲定分工，用 codex_monitor_append_message 分别通知受影响的原有子会话，并逐一确认投递回执。回执不明时用 codex_monitor_get_request_receipt 核对原请求。',
+        '确需用户审批或补充信息时，说明具体子会话及待处理事项，引导用户从 Main Node 的原执行记录打开该会话。',
+        '用 codex_monitor_read_turn 按精确轮次读取并汇总已完成结果，继续本轮能独立完成的步骤，随后尽快结束本轮。原批次仍由 Server 托管，整批终态时会自动续跑。',
+      ].join('')
+    : '请用 codex_monitor_read_turn 按精确轮次读取并汇总完成、失败和中断结果，同时报告投递失败或取消的项目。';
+  return `${JSON.stringify(notice)}\n${snapshot}${instructions}`;
 }
 
 export class ManagedTurnWaits {

@@ -250,7 +250,9 @@ export class TurnWaits {
             status !== 'running' &&
             status !== 'pending_delivery' &&
             (status !== 'delivery_unconfirmed' || !recovering.has(requests[index]!));
-          const met = mode === 'all' ? results.every(ready) : results.some(ready);
+          const met =
+            results.some(({ status }) => status === 'blocked') ||
+            (mode === 'all' ? results.every(ready) : results.some(ready));
           if (met || timeout) {
             cleanup();
             resolve({

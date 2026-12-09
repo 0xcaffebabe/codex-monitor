@@ -35,7 +35,7 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 }
 ```
 
-`mode` 默认为 `all`，等每项都已有结果或需要调用方处理。`any` 在任一项达到该条件时返回同一批的快照。`timeoutMs` 为 1–45,000，默认 45,000。返回 `{reason, results}`。满足模式时 `reason` 为 `condition_met`，到时仍未满足时为 `timed_out`。用原 `requests` 可以继续等待。关闭 HTTP 调用会释放服务端等待，已派发的工作继续按其原生命周期运行。
+`mode` 默认为 `all`，等每项都已有结果或需要调用方处理。`any` 在任一项达到该条件时返回同一批的快照。任一精确轮次待审批或待答复时，两种模式都会立即返回全批快照，包含仍在运行的目标。`timeoutMs` 为 1–45,000，默认 45,000。返回 `{reason, results}`。达到返回条件时 `reason` 为 `condition_met`，到时仍未达到时为 `timed_out`。用原 `requests` 可以继续等待。关闭 HTTP 调用会释放服务端等待，已派发的工作继续按其原生命周期运行。
 
 | 每项的 `status` | 含义 |
 | --- | --- |
@@ -47,7 +47,7 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 | `delivery_unconfirmed` | 交付不明、缺少回执或无法证实对应轮次。已知时仍返回 `sessionId` 和 `deliveryState`，可查询原回执或会话 |
 | `offline`、`workspace_not_found` | 节点断开连接或登记已移除。已入库结果可在节点离线时返回 |
 
-`running` 和 `pending_delivery` 会继续等待。服务端通过已有的 Client 上报唤醒等待。进入时可按原请求补查一次回执或精确轮次。原生回执可能带已证实的 `turnId`。显式桌面 tools 通道和旧 Client 可能只提供会话 ID。旧 App Server 在追加到活跃轮次时还可能返回临时提交 ID，等待会将其视为候选。 [Codex App Server 上游记录](https://github.com/openai/codex/issues/36866)
+无阻塞时，`running` 和 `pending_delivery` 会继续等待，直到满足所选模式或超时。服务端通过已有的 Client 上报唤醒等待。进入时可按原请求补查一次回执或精确轮次。原生回执可能带已证实的 `turnId`。显式桌面 tools 通道和旧 Client 可能只提供会话 ID。旧 App Server 在追加到活跃轮次时还可能返回临时提交 ID，等待会将其视为候选。 [Codex App Server 上游记录](https://github.com/openai/codex/issues/36866)
 
 拿到三元组 `{workspaceId, sessionId, turnId}` 后，调用 `codex_monitor_read_turn`。它读取该轮状态和已同步的最后回复。`state: "syncing"` 时可以稍后重读同一轮。`truncated: true` 表示正文受 MCP 大小限制，回复仍可在对应会话的轮次历史中查看。
 
@@ -83,7 +83,7 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 Main Node 的项目 `AGENTS.md` 可加入以下调用约定。
 
 1. 用 `codex_monitor_create_session` 或 `codex_monitor_append_message` 派发子任务，保留每项的工作空间和请求 ID。用新 UUID 作为 `batchId`，登记 `codex_monitor_register_turn_wait`。取得登记结果后结束当前轮次。登记结果丢失时用同一 `batchId` 查询或重试。
-2. 收到 `codex_monitor.main_node_resume` 时，用 `codex_monitor_get_turn_wait` 核对批次和续跑的请求 ID，再对原目标调用 `codex_monitor_wait_for_turns`。处理阻塞时用 `mode: "any"` 和短超时取得快照，提示用户完成审批或补充，然后结束本轮。Server 会继续等同一批次。
+2. 收到 `blocked` 续跑后，立即用 `codex_monitor_get_turn_wait` 读取原批次快照，按工作空间、会话、轮次和类型核对阻塞。分工、共享资源或交接冲突由主会话先在已有授权内协调，通过 `codex_monitor_append_message` 分别通知受影响的原有子会话，逐一核对投递回执。确需用户审批或补充信息时，指明待处理的子会话，引导用户从 Main Node 的原执行记录打开它。读取并汇总已完成的精确轮次，完成可独立开展的工作后尽快结束本轮。Server 会继续托管同一批次。
 3. 收到 `all_terminal` 后按每项精确轮次调用 `codex_monitor_read_turn`，汇总完成、失败与中断。用原批次状态和回执排查投递不明。
 
 ### 可执行示例

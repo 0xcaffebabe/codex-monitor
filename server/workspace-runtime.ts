@@ -99,7 +99,7 @@ export function installWorkspaceRuntime(
     control.projectPath,
     desktop.approvals,
   );
-  installWorkspaceExecutionRoutes(app, source);
+  installWorkspaceExecutionRoutes(app, source, control.readSessionInteraction);
   installTurnResultRoute(app, source);
   installUsageRoutes(app, usage);
   const desktopWatchdog = config.desktopAutoStart

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Cpu, MemoryStick } from 'lucide-react';
+import { Cpu, MemoryStick, Radio } from 'lucide-react';
 import { HOST_RESOURCE_STALE_MS, type ManagedWorkspace } from '../../workspaces';
 
 const percent = (value: number | null | undefined) =>
@@ -10,10 +10,12 @@ export function ResourceMetrics({
   workspace,
   compact = false,
   unavailable = false,
+  runningCount,
 }: {
   workspace: ManagedWorkspace;
   compact?: boolean;
   unavailable?: boolean;
+  runningCount?: number | null;
 }) {
   const { resources } = workspace;
   const [expired, setExpired] = useState(false);
@@ -63,6 +65,15 @@ export function ResourceMetrics({
             {!compact && memoryDetail && <small>{memoryDetail}</small>}
           </span>
         </>
+      )}
+      {runningCount !== undefined && (
+        <span className="host-resource-metric host-running-count"
+          title={runningCount == null ? '运行中会话数暂不可用' : '此工作空间所有项目中的运行中会话'}
+        >
+          <Radio size={14} className="host-resource-icon" aria-hidden="true" />
+          <span className="host-resource-label">运行中</span>{' '}
+          <strong>{runningCount ?? '—'}</strong>
+        </span>
       )}
       {state && (
         <span className="host-resource-state">

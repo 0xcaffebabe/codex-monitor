@@ -368,23 +368,14 @@ test('Main Node rolls up every execution page before filtering and sorting paren
   await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
   await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(completedTime));
   const reads = observeMainNodeExecutionReads(page);
-  const filters = overview.getByRole('button', { name: '筛选主会话', exact: true });
-  const filterDialog = overview.getByRole('dialog', { name: '筛选主会话', exact: true });
-  await filters.click();
-  await filterDialog.getByRole('button', { name: '全部', exact: true }).click();
-  await filterDialog.getByRole('button', { name: '关闭筛选主会话' }).click();
 
   complete(first, ids.modern, progressTime);
   touch(first, ids.modern, progressTime);
   await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
   await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
   complete(later, ids.modern, now - 3 * minute);
-  await expect(metadata(pane).getByText('已完成', { exact: true })).toBeVisible();
-  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
-  await filters.click();
-  await filterDialog.getByRole('button', { name: '进行中', exact: true }).click();
-  await filterDialog.getByRole('button', { name: '关闭筛选主会话' }).click();
   await expect(pane).toHaveCount(0);
+  await expect(overview.getByText('暂无运行中的主会话。')).toBeVisible();
   expect(reads).toEqual([]);
   await overview.getByRole('button', { name: '退出全览' }).click();
   await expect(metadata(detail).getByText('已完成', { exact: true })).toBeVisible();

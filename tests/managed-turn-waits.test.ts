@@ -199,12 +199,24 @@ test('managed batches latch an all-terminal result once and retry registration w
   assert.equal(f.submissions.length, 1);
 });
 
-test('repeated approvals produce one wake per blocker, followed by one terminal summary', async (t) => {
+test('approval and input wake a waiting batch once per blocker, followed by one terminal summary', async (t) => {
   const f = fixture(t);
   f.register();
   f.block('same-approval');
   await until(() => f.snapshot().resumes.find(({ state }) => state === 'sent'));
+  assert.equal(f.snapshot().state, 'waiting');
+  assert.deepEqual(f.snapshot().results.map(({ status }) => status), ['blocked', 'running']);
+  const [notice, instructions] = f.submissions[0]!.prompt.split('\n');
+  assert.equal(JSON.parse(notice!).reason, 'blocked');
+  assert.match(instructions!, /codex_monitor_get_turn_wait/);
+  assert.match(instructions!, /sessionId、turnId 和 blocker\.kind 核对具体阻塞/);
+  assert.match(instructions!, /分工、共享资源或交接冲突.*已有授权.*codex_monitor_append_message 分别通知.*逐一确认投递回执.*codex_monitor_get_request_receipt/);
+  assert.match(instructions!, /确需用户审批或补充信息时.*原执行记录打开该会话/);
+  assert.match(instructions!, /codex_monitor_read_turn.*汇总已完成结果.*独立完成.*原批次仍由 Server 托管/);
+  assert.doesNotMatch(instructions!, /codex_monitor_wait_for_turns/);
   f.block();
+  assert.deepEqual(f.snapshot().results.map(({ status }) => status), ['running', 'running']);
+  assert.equal(f.snapshot().resumes.length, 1);
   await f.restart();
   f.block('same-approval');
   f.block('same-approval');

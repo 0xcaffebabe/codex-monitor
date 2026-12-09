@@ -7,12 +7,14 @@ export interface SourceDatabases {
   history?: DatabaseSync;
   columns: Set<string>;
   historyColumns: Set<string>;
+  realtimeColumns: Set<string>;
   warnings: string[];
 }
 export function openCodexDatabases(home: string): SourceDatabases {
   const databases: SourceDatabases = {
     columns: new Set(),
     historyColumns: new Set(),
+    realtimeColumns: new Set(),
     warnings: [],
   };
 
@@ -39,13 +41,17 @@ export function openCodexDatabases(home: string): SourceDatabases {
             .all()
             .map((x) => String(x.name)),
         );
-      else
+      else {
         databases.historyColumns = new Set(
           db
             .prepare('PRAGMA table_info(thread_items)')
             .all()
             .map((row) => String(row.name)),
         );
+        databases.realtimeColumns = new Set(
+          db.prepare('PRAGMA table_info(thread_realtime_items)').all().map((row) => String(row.name)),
+        );
+      }
     } catch {
       databases.warnings.push(
         `无法读取 ${target === 'state' ? '会话索引' : '执行历史'}，将尝试 JSONL 记录。`,

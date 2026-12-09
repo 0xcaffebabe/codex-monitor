@@ -52,7 +52,7 @@ type RunningOverviewProps = {
     id: string;
     tasks: OverviewTask[];
     initialTask?: string;
-    controls: ReactNode;
+    total: number;
     empty: ReactNode;
     loadMore?: () => void;
     loadingMore: boolean;
@@ -75,6 +75,7 @@ export function RunningOverviewDialog({
     <dialog
       ref={dialog}
       className="running-overview-dialog"
+      data-project-overview={props.catalog ? '' : undefined}
       aria-labelledby="running-overview-heading"
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -119,9 +120,7 @@ function RunningOverview({
 }: RunningOverviewProps) {
   const projectMobile = useMediaQuery('(max-width: 760px)') && !!catalog;
   const active = catalog?.tasks ?? overviewTasks(groups);
-  const runningCount = catalog
-    ? active.filter(({ session }) => session.status === 'running').length
-    : runningTasks(groups).length;
+  const runningCount = catalog?.total ?? runningTasks(groups).length;
   const unavailable = groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name);
   const {
     tasks,
@@ -316,7 +315,7 @@ function RunningOverview({
               <span>{focusMode ? '分屏' : '主会话'}</span>
             </button>
           )}
-          {catalog ? catalog.controls : (
+          {!catalog && (
             <WorkspaceActions
               admin={user.role === 'admin'}
               hasWorkspaces={groups.length > 0}
@@ -489,7 +488,7 @@ function RunningOverview({
                   <ChevronLeft size={17} />
                 </button>
                 <span aria-live="polite">
-                  {start + 1}–{start + visible.length} / {tasks.length} 个会话
+                  {start + 1}–{start + visible.length} / {catalog?.total ?? tasks.length} 个会话
                 </span>
                 <button
                   type="button"
@@ -524,7 +523,6 @@ function RunningOverview({
           user={user}
           groups={groups}
           workspaceId={workspaceId}
-          historyContainer={area.current?.closest('dialog') ?? undefined}
           onClose={() => setOverlay(undefined)}
           onOpenSession={onOpenSession}
           onCreated={showCreatedSession}

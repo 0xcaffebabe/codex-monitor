@@ -22,6 +22,7 @@ import { SessionListToggle, SessionPanes } from './SessionPanes';
 import { TaskDock } from './TaskDock';
 import { Sidebar } from './Sidebar';
 import { useWorkspace, WorkspaceProps } from './useWorkspace';
+import type { useWorkspaceRunningSessions } from './useSessionList';
 import { useDesktopLayout } from './useDesktopLayout';
 import type { useAttention } from '../attention/useAttention';
 import type { useTaskWatches } from '../attention/useTaskWatches';
@@ -32,12 +33,13 @@ export function Workspace(
   props: WorkspaceProps & {
     workspaceId: string;
     workspaces: ManagedWorkspace[];
+    runningList: ReturnType<typeof useWorkspaceRunningSessions>;
     attention: ReturnType<typeof useAttention>;
     taskWatches: ReturnType<typeof useTaskWatches>;
   },
 ) {
-  const { user } = props;
-  const model = useWorkspace(props.workspaceId, props.workspaces, user.id);
+  const { user, runningList, onLogout } = props;
+  const model = useWorkspace(props.workspaceId, props.workspaces, user.id, runningList);
   const {
     overview,
     setSidebarView,
@@ -69,7 +71,6 @@ export function Workspace(
     setUsageRevision,
     toast,
     notify,
-    runningList,
     refreshSessionLists,
     loadOverview,
     loadOverviews,
@@ -318,6 +319,7 @@ export function Workspace(
         <Settings
           user={user}
           overview={overview}
+          onLogout={onLogout}
           initialTab={settings === 'sub2api' ? settings : undefined}
           toast={toastMessage}
           onClose={() => setSettings(null)}

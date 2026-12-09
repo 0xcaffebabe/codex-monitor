@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendExecutions, executionEvent, firstDispatch } from '../execution-fixture.js';
+import { appendContextUsage, appendExecutions, executionEvent, firstDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import {
   captureMainNodeList,
+  expectAnchoredExecutionRecords,
   observeMainNodeExecutionReads,
   openMainNodeList,
 } from './main-node-sessions-fixture.js';
@@ -36,6 +37,7 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   for (let index = 1; index <= 18; index++) local.data.append(`主会话甲的验收进展 ${index}`);
   local.data.append(firstBody);
   remote.data.append('执行会话甲的初始动态。');
+  appendContextUsage(remote.data.home, ids.modern, 42_000, 120_000);
   later.data.append('第二页执行会话的对话内容。');
   appendExecutions(
     local.data.home,
@@ -75,10 +77,9 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   await expect(bButton).toHaveAccessibleDescription('1 条执行记录');
   await expect(aButton).toBeInViewport({ ratio: 1 });
   await expect(bButton).toBeInViewport({ ratio: 1 });
-  await expect(
-    archive.locator('.detail-heading-meta').getByText('已归档', { exact: true }),
-  ).toBeVisible();
-  await expect(overview.locator('.running-overview-pane')).toHaveCount(3);
+  await expect(archive).toHaveCount(0);
+  await expect(overview.locator('.running-overview-pane')).toHaveCount(2);
+  await expect(overview.getByText('2 个运行中', { exact: true })).toBeVisible();
   for (const excluded of [remoteTitle, laterTitle, unrelated, '本节点其他项目', '内部子代理任务']) {
     await expect(overview.getByRole('heading', { name: excluded, exact: true })).toHaveCount(0);
   }
@@ -96,13 +97,23 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   await expect(records.getByText(localTitle, { exact: true })).toBeVisible();
   await expect(records.getByText(`${remoteName} / project`, { exact: true })).toBeVisible();
   await expect(records.getByText('执行会话甲的初始动态。', { exact: true })).toBeVisible();
+  const context = records.getByRole('button', { name: '上下文用量', exact: true });
+  await expect(context).toHaveText('上下文 35%');
+  await context.click();
+  await expect(records.getByRole('meter', { name: '上下文使用率' })).toHaveAttribute('aria-valuenow', '35');
+  await page.keyboard.press('Escape');
+  await expect(records.getByRole('meter')).toBeHidden();
+  await expect(records).toBeVisible();
   remote.data.append('执行会话甲的最新动态。');
+  appendContextUsage(remote.data.home, ids.modern, 108_000, 120_000);
   await expect(records.getByText('执行会话甲的最新动态。', { exact: true })).toBeVisible();
+  await expect(context).toHaveText('上下文 90%');
   expect(new Set(reads.map(({ parentId }) => parentId))).toEqual(new Set([ids.modern]));
   await captureMainNodeList(page, info, 'main-node-overview-desktop-children');
   await records.getByRole('button', { name: '下一页', exact: true }).click();
   const laterEntry = records.getByRole('button', { name: laterTitle, exact: true });
   await expect(laterEntry).toBeVisible();
+  await expect(records.getByText('上下文 —', { exact: true })).toBeVisible();
   expect(reads).toContainEqual({ parentId: ids.modern, offset: 10 });
   await laterEntry.click();
   const execution = overview.getByRole('dialog', { name: '执行会话详情', exact: true });
@@ -188,7 +199,7 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   await expect(page).toHaveURL(workspaceUrl);
 });
 
-test('Main Node mounts only the visible detail page and can load older archived parents', async ({
+test('Main Node mounts only the visible detail page and can load older running parents', async ({
   page,
   signedIn: _signedIn,
   local,
@@ -201,13 +212,17 @@ test('Main Node mounts only the visible detail page and can load older archived 
   const add = local.data.state.prepare(`
     INSERT INTO threads
       (id, title, cwd, rollout_path, created_at, updated_at, updated_at_ms, archived, tokens_used, source, history_mode)
-    VALUES (?, ?, ?, '', ?, ?, ?, 1, 0, 'vscode', 'legacy')
+    VALUES (?, ?, ?, '', ?, ?, ?, 0, 0, 'vscode', 'legacy')
   `);
   const now = Math.floor(Date.now() / 1000);
-  const archived = Array.from({ length: 60 }, (_, index) => {
+  const activeTurn = local.data.hist.prepare('INSERT INTO thread_turns VALUES(?, ?, 1, ?, ?, NULL)');
+  activeTurn.run(ids.legacy, 'legacy-running', 'inProgress', now);
+  local.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(now * 1000 - 1, ids.legacy);
+  const pending = Array.from({ length: 61 }, (_, index) => {
     const id = randomUUID();
     const at = now - index - 60;
-    add.run(id, `归档主会话 ${index + 1}`, project, at, at, at * 1000);
+    add.run(id, `运行主会话 ${index + 1}`, project, at, at, at * 1000);
+    activeTurn.run(id, 'fixture-running', 'inProgress', at);
     return id;
   });
   const reads = observeMainNodeExecutionReads(page);
@@ -226,27 +241,120 @@ test('Main Node mounts only the visible detail page and can load older archived 
   await expect(panes).toHaveCount(3);
   await expect
     .poll(() => [...detailReads].sort())
-    .toEqual([ids.modern, ids.legacy, ids.archived].sort());
+    .toEqual([ids.modern, ids.legacy, pending[0]].sort());
   const next = overview.getByRole('button', { name: '下一页', exact: true });
   await next.click();
   await expect(panes.getByRole('heading')).toHaveText([
-    '归档主会话 1',
-    '归档主会话 2',
-    '归档主会话 3',
+    '运行主会话 2',
+    '运行主会话 3',
+    '运行主会话 4',
   ]);
   await expect
     .poll(() => [...detailReads].sort())
-    .toEqual([ids.modern, ids.legacy, ids.archived, ...archived.slice(0, 3)].sort());
+    .toEqual([ids.modern, ids.legacy, ...pending.slice(0, 4)].sort());
   expect(reads).toEqual([]);
 
   await overview.getByRole('button', { name: '加载更多会话', exact: true }).click();
   await expect(overview.getByText('4–6 / 63 个会话', { exact: true })).toBeVisible();
-  const filters = overview.getByRole('button', { name: '筛选主会话', exact: true });
-  await filters.click();
-  const filterDialog = overview.getByRole('dialog', { name: '筛选主会话', exact: true });
-  await filterDialog.getByRole('button', { name: '已归档', exact: true }).click();
-  await filterDialog.getByRole('textbox', { name: '搜索主会话' }).fill('已归档的历史会话');
-  await expect(panes.getByRole('heading')).toHaveText(['已归档的历史会话']);
-  await expect(panes.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
+  await expect(overview.getByText('63 个运行中', { exact: true })).toBeVisible();
   expect(reads).toEqual([]);
+});
+
+test('Main Node overview removes finished parents and shows the zero state', async ({
+  page, signedIn: _signedIn, local, monitor,
+}) => {
+  const child = await monitor.addWorkspace('执行节点', '仍在运行的子会话');
+  const finishParent = local.data.hist.prepare('UPDATE thread_turns SET status=? WHERE thread_id=?');
+  finishParent.run('completed', ids.modern);
+  appendExecutions(local.data.home, ids.legacy, executionEvent(child.id, { source: ids.legacy }));
+  const list = await openMainNodeList(page, local.id);
+  await list.getByRole('button', { name: '全览', exact: true }).click();
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await expect(overview.getByText('1 个运行中', { exact: true })).toBeVisible();
+  await expect(overview.getByRole('heading', { name: otherParent })).toBeVisible();
+  await expect(overview.getByRole('heading', { name: localTitle })).toHaveCount(0);
+  child.data.hist.prepare('UPDATE thread_turns SET status=? WHERE thread_id=?').run('completed', ids.modern);
+  await expect(overview.getByText('暂无运行中的主会话。')).toBeVisible();
+  await expect(overview.getByText('0 个运行中', { exact: true })).toBeVisible();
+  await expect(overview.locator('.running-overview-pane')).toHaveCount(0);
+});
+
+test('execution records anchor to both edges of the Main Node grid and flip above a lower row', async ({
+  page, signedIn: _signedIn, local, monitor,
+}, info) => {
+  await page.setViewportSize({ width: 1280, height: 820 });
+  const targetTitle = '核对浮层打开的真实执行会话';
+  const worker = await monitor.addWorkspace('执行节点', targetTitle);
+  const now = Math.floor(Date.now() / 1000);
+  const project = path.join(local.data.root, 'project');
+  const add = local.data.state.prepare(`
+    INSERT INTO threads
+      (id, title, cwd, rollout_path, created_at, updated_at, updated_at_ms, archived, tokens_used, source, history_mode)
+    VALUES (?, ?, ?, ?, ?, ?, ?, 0, 0, 'vscode', 'legacy')
+  `);
+  const active = local.data.hist.prepare('INSERT INTO thread_turns VALUES(?, ?, 1, ?, ?, NULL)');
+  const docs = [ids.modern];
+  for (let i = 1; i <= 5; i++) {
+    const id = randomUUID();
+    const at = now - i * 2;
+    add.run(id, `浮层验收主会话 ${i}`, project, path.join(local.data.home, 'sessions', `rollout-${id}.jsonl`), at, at, at * 1000);
+    active.run(id, 'popup-layout', 'inProgress', at);
+    docs.push(id);
+  }
+  for (const id of docs) {
+    appendExecutions(
+      local.data.home, id,
+      ...Array.from({ length: 9 }, (_, index) => executionEvent(`offline-${index}`, { source: id, at: firstDispatch + index })),
+      executionEvent(worker.id, { source: id, at: firstDispatch + 10 }),
+    );
+  }
+
+  const reads = observeMainNodeExecutionReads(page);
+  const list = await openMainNodeList(page, local.id);
+  await list.getByRole('button', { name: '全览', exact: true }).click();
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  const panes = overview.locator('.running-overview-pane');
+  await expect(panes).toHaveCount(6);
+  expect(reads).toEqual([]);
+  const records = overview.getByRole('dialog', { name: '执行记录', exact: true });
+  const left = panes.nth(0).getByRole('button', children);
+  const right = panes.nth(2).getByRole('button', children);
+  const lower = panes.nth(3).getByRole('button', children);
+  await expect(left).toBeVisible();
+  await expect(right).toBeVisible();
+  await expect(lower).toBeVisible();
+  expect((await left.boundingBox())!.x).toBeLessThan((await right.boundingBox())!.x);
+  for (const [panel, trigger, placement] of [
+    [0, left, 'below'], [2, right, 'below'],
+  ] as const) {
+    await trigger.click();
+    const title = (await panes.nth(panel).locator('.detail-title-row').getByRole('heading').textContent())!;
+    const task = JSON.parse((await panes.nth(panel).getAttribute('data-overview-task'))!) as [string, string];
+    await expect(records.getByText(title, { exact: true })).toBeVisible();
+    await expect(records.getByRole('listitem')).toHaveCount(10);
+    expect(reads.at(-1)).toEqual({ parentId: task[1], offset: 0 });
+    await expectAnchoredExecutionRecords(page, trigger, records, placement);
+  }
+  await captureMainNodeList(page, info, 'main-node-overview-records-right-column');
+  await overview.getByRole('heading', { name: '任务全览' }).click();
+  await expect(records).toBeHidden();
+  await lower.click();
+  await expect(records.getByRole('listitem')).toHaveCount(10);
+  await expectAnchoredExecutionRecords(page, lower, records, 'above');
+  expect(await records.evaluate((element) => {
+    element.scrollTop = 100;
+    return element.scrollTop;
+  })).toBe(100);
+  await expect(records.getByRole('button', { name: '关闭执行记录' })).toBeInViewport({ ratio: 1 });
+  await captureMainNodeList(page, info, 'main-node-overview-records-above');
+  const entry = records.getByRole('button', { name: targetTitle, exact: true });
+  await entry.click();
+  const child = overview.getByRole('dialog', { name: '执行会话详情', exact: true });
+  await expect(child.getByRole('heading', { name: targetTitle, exact: true })).toBeVisible();
+  await child.getByRole('button', { name: '关闭执行会话详情' }).click();
+  await expect(entry).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(records).toBeHidden();
+  await expect(lower).toBeFocused();
+  await expect(overview).toBeVisible();
 });

@@ -119,6 +119,8 @@ export function MainNodeSessionList({
         {relative(session.updatedAt)}
       </time>
     );
+    const projects = session.executionProjects;
+    const locations = projects?.locations.join(' · ');
     const sessionLink = {
       href,
       'aria-current': session.id === selected ? ('page' as const) : undefined,
@@ -146,6 +148,12 @@ export function MainNodeSessionList({
           </span>
           <span id={metaId} className="main-node-session-meta">
             {status}
+            {projects && locations && (
+              <span className="main-node-session-projects" title={locations}>
+                {locations}
+                {projects.total > projects.locations.length && ` · 等 ${projects.total} 项`}
+              </span>
+            )}
             {updated}
           </span>
         </a>

@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode, type 
 import type { SessionFileLink } from '../../file-preview-types';
 import { cx } from '../../shared/format';
 import { markdownExcerpt } from '../../shared/ui/markdown-excerpt';
+import { pendingStatus } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import { MessageComposer } from '../control/MessageComposer';
 import { NewSessionComposer, type NewSessionOptions } from '../control/NewSessionComposer';
@@ -18,7 +19,7 @@ import { ProcessCleanup } from '../processes/ProcessCleanup';
 import { useSessionActions } from './useSessionActions';
 import { DetailProps, useTimeline } from './useTimeline';
 import { ComputerUseTimeline } from './ComputerUseTimeline';
-import type { AttentionRequest, AttentionSession } from '../../attention-types';
+import type { AttentionRequest, AttentionSession, PendingSessionInteraction } from '../../attention-types';
 import type { Session, User } from '../../types';
 import { TurnResult } from './TurnResult';
 import { useScreenWakeLock } from './useScreenWakeLock';
@@ -60,6 +61,7 @@ export function Detail(
   props: DetailProps & {
     result?: { turn: string | null; observed: number };
     linkedQuestion?: { workspaceName: string; observed: boolean; current?: AttentionRequest };
+    pendingInteraction?: PendingSessionInteraction;
     workspaceName?: string;
     workspaceId?: string;
     offline?: boolean;
@@ -105,6 +107,7 @@ export function Detail(
     overview,
   } = props;
   const offline = !!props.offline || (!!overview && !connected);
+  const questions = offline ? undefined : props.pendingInteraction?.questions;
   const model = useTimeline({
     ...props,
     visible: !overview?.hidden,
@@ -162,6 +165,7 @@ export function Detail(
         offline={offline}
         session={session}
         displayActivity={props.displayActivity}
+        pendingStatus={pendingStatus(props.pendingInteraction)}
         desktopOwned={control.state?.owner === 'desktop'}
         mobileOutline={mobile && session ? (closeMenu) => (
           <MobileOutline
@@ -272,6 +276,24 @@ export function Detail(
         </div>
       ))}
       {page && props.result?.turn && <TurnResult turn={props.result.turn} observed={props.result.observed} page={page} outline={outlineData} error={outlineError} model={model} />}
+      {!!questions?.length && (
+        <section className="turn-result session-pending-questions" aria-label="待答复问题">
+          <div>
+            <h2>待答复问题</h2>
+            {questions.map(({ text, options }, index) => (
+              <div key={index}>
+                <p>{text}</p>
+                {!!options.length && (
+                  <ul className="attention-question-options">
+                    {options.map((option, index) => <li key={index}>{option}</li>)}
+                  </ul>
+                )}
+              </div>
+            ))}
+            <p>请在 {props.workspaceName} 的 Codex 客户端答复。</p>
+          </div>
+        </section>
+      )}
       {props.linkedQuestion && <section className="turn-result" aria-label="待答复问题">
         <div><h2>待答复问题</h2><p>{props.linkedQuestion.current
           ? [markdownExcerpt(props.linkedQuestion.current.title), `请在 ${props.linkedQuestion.workspaceName} 的 Codex 答复。`].filter(Boolean).join(' · ')

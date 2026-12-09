@@ -31,6 +31,7 @@ export function DetailHeader({
   backLabel = '返回会话列表',
   session,
   displayActivity,
+  pendingStatus,
   onComputerUse,
   onTerminal,
   onProcessCleanup,
@@ -51,6 +52,7 @@ export function DetailHeader({
 }: Pick<DetailProps, 'page' | 'onBack'> & {
   session?: Session;
   displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
+  pendingStatus?: 'pending-approval' | 'pending-input';
   backLabel?: string;
   onComputerUse?: () => void;
   onTerminal?: () => void;
@@ -88,7 +90,7 @@ export function DetailHeader({
   const resize = overview?.resize;
   const compactOwner = mobile || !!overview;
   const lastActiveAt = displayActivity?.updatedAt ?? overview?.lastActiveAt;
-  const status = displayActivity?.status ?? session?.status;
+  const status = pendingStatus ?? displayActivity?.status ?? session?.status;
   const updatedAt = displayActivity && lastActiveAt && Number.isFinite(lastActiveAt) &&
     lastActiveAt > 0 && lastActiveAt <= 8.64e15 ? new Date(lastActiveAt) : undefined;
 

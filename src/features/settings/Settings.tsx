@@ -1,4 +1,4 @@
-import { KeyRound, Monitor, Settings2, Shield, Smartphone, X } from 'lucide-react';
+import { KeyRound, LogOut, Monitor, Settings2, Shield, Smartphone, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { date, relative } from '../../shared/format';
 import { useSettings, type SettingsProps } from './useSettings';
@@ -10,8 +10,9 @@ import { MainNodeSettings } from './MainNodeSettings';
 export function Settings({
   initialTab,
   toast,
+  onLogout,
   ...props
-}: SettingsProps & { initialTab?: 'sub2api'; toast?: ReactNode }) {
+}: SettingsProps & { initialTab?: 'sub2api'; toast?: ReactNode; onLogout: () => void }) {
   const { user, overview, onClose, notify, onMainNodeChange, onSub2ApiChange } = props;
   const id = useId();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -357,6 +358,10 @@ export function Settings({
           <Shield size={13} />
           登录凭据保存在当前浏览器
         </span>
+        <button type="button" className="secondary text-danger settings-logout" onClick={onLogout}>
+          <LogOut size={15} aria-hidden="true" />
+          退出登录
+        </button>
         <button type="button" className="secondary" onClick={onClose}>
           完成
         </button>

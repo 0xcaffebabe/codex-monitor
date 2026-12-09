@@ -2,8 +2,8 @@ import { X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef } from 'react';
 import { ContextMeter } from '../../context-meter';
 import { number, reasoningEffortLabel, relative } from '../../shared/format';
-import { Status } from '../../shared/ui/Status';
-import type { SessionPage, SessionStatus } from '../../types';
+import { Status, type DisplayStatus } from '../../shared/ui/Status';
+import type { SessionPage } from '../../types';
 import { SessionUsage } from '../usage/SessionUsage';
 import { SessionTurnTimer } from './SessionTurnTimer';
 
@@ -18,7 +18,7 @@ export function SessionInformation({
   page: SessionPage;
   workspaceId?: string;
   workspaceName?: string;
-  displayStatus?: SessionStatus;
+  displayStatus?: DisplayStatus;
   lastActiveAt?: number;
   onClose: () => void;
 }) {

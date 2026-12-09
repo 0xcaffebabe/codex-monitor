@@ -157,7 +157,7 @@ export function useSessionList<T extends Session = Session>({
   }, [search, pageSize, enabled, workspaceKey, loadList, readOrderedSessions]);
 
   return useMemo(() => {
-    const current = state?.query === search && state.pageSize === pageSize &&
+    const current = enabled && state?.query === search && state.pageSize === pageSize &&
       state.readOrderedSessions === readOrderedSessions ? state : undefined;
     const limit = current?.limit ?? pageSize;
     const available: WorkspaceSession<T>[] = [];
@@ -166,6 +166,7 @@ export function useSessionList<T extends Session = Session>({
       .filter((workspace) => !workspace.online)
       .map((workspace) => `${workspace.name}（离线）`);
     const pendingWorkspaceNames: string[] = [];
+    const workspaceTotals = new Map<string, number>();
     let total = 0;
     let failed = 0;
     let waitingForMore = false;
@@ -181,6 +182,7 @@ export function useSessionList<T extends Session = Session>({
           available.push({ ...session, workspaceId: id, workspaceName: name });
         }
         total += result.total;
+        workspaceTotals.set(id, result.total);
         waitingForMore ||= result.limit < limit && result.sessions.length < result.total;
       }
     }
@@ -189,6 +191,7 @@ export function useSessionList<T extends Session = Session>({
     return {
       sessions,
       total,
+      workspaceTotals,
       error: failed > 0 && failed === online.length ? '暂时无法查询工作空间中的会话，请重试。' : '',
       listWarning: listWarningLabels.length
         ? `暂不可查询：${listWarningLabels.join('、')}。将自动重试。`
@@ -202,4 +205,19 @@ export function useSessionList<T extends Session = Session>({
       loadList,
     };
   }, [state, search, pageSize, workspaces, enabled, sort, loadList, readOrderedSessions]);
+}
+
+export function useWorkspaceRunningSessions(
+  workspaces: ManagedWorkspace[],
+  { enabled, pageSize }: { enabled?: boolean; pageSize?: number } = {},
+) {
+  return useSessionList({
+    query: '',
+    project: '',
+    tab: 'running',
+    subagents: false,
+    workspaces,
+    enabled,
+    pageSize,
+  });
 }

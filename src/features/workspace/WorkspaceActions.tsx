@@ -106,7 +106,6 @@ export function WorkspaceActionDialogs({
   user,
   groups,
   workspaceId,
-  historyContainer,
   onClose,
   onOpenSession,
   onCreated,
@@ -116,7 +115,6 @@ export function WorkspaceActionDialogs({
   user: User;
   groups: AttentionWorkspace[];
   workspaceId: string;
-  historyContainer?: HTMLElement;
   onClose: () => void;
   onOpenSession: (workspaceId: string, sessionId: string) => void;
   onCreated: (workspace: ManagedWorkspace, sessionId: string, foreground: boolean) => void;
@@ -153,7 +151,6 @@ export function WorkspaceActionDialogs({
       <SessionPickerDialog
         mode="history"
         workspaces={groups.map(({ workspace }) => workspace)}
-        portalContainer={historyContainer}
         onSelect={(session) => {
           const workspace = groups.find(
             ({ workspace }) => workspace.id === session.workspaceId,

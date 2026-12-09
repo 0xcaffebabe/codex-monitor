@@ -44,7 +44,7 @@ export async function mockExecutionRecords(page: Page, initial: MainNodeExecutio
 
 export async function expectClippedActivity(card: Locator, location: string, text: RegExp) {
   await expect(card.getByText(location, { exact: true })).toBeVisible();
-  const preview = card.locator('p + .main-node-record-preview:has(+ .main-node-record-status)');
+  const preview = card.locator('.main-node-record-preview');
   await expect(preview).toHaveText(text);
   await expect(preview).toHaveAttribute('title', text);
   await expect(preview).toHaveCSS('white-space', 'nowrap');

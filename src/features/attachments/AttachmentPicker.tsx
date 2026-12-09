@@ -157,7 +157,6 @@ export function AttachmentPicker({
       {referencing && (
         <SessionPickerDialog
           mode="reference"
-          portalContainer={input.current?.closest('dialog') ?? undefined}
           disabled={disabled || attachments.length >= MAX_ATTACHMENTS}
           progress={progress}
           onReference={(session, action) =>

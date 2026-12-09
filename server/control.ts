@@ -344,7 +344,7 @@ export function installControl(
       });
     }
   });
-  installAttentionRoute(app, source, bridge.approvals, authorize, (userId, since) =>
+  const readSessionInteraction = installAttentionRoute(app, source, bridge.approvals, authorize, (userId, since) =>
     recentRequests.all(userId, since).map((row) => {
       const result = row.result_json ? JSON.parse(String(row.result_json)) : {};
       return {
@@ -934,5 +934,5 @@ export function installControl(
     messages.close();
     bridge.close?.();
   };
-  return { close, projectPath, sendLarkReply, larkReplyStatus, larkReplyDesktopChannel, startLarkSession };
+  return { close, projectPath, readSessionInteraction, sendLarkReply, larkReplyStatus, larkReplyDesktopChannel, startLarkSession };
 }

@@ -41,7 +41,7 @@ flowchart TD
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
 | MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/central-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具组合工作空间 API 和中心操作 |
 | Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
-| Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要，为列表批量读取计数与关联目标活动，浏览器按工作空间和会话隔离详情及处理 |
+| Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要及上下文，为列表批量读取计数、关联目标活动和项目，浏览器按工作空间和会话隔离详情及处理 |
 | Main Node 子会话权限 | `native-mcp-origin.ts`、`source/turn-permissions.ts`、`mcp/main-node-origin.ts` | 来源 Client 确认运行时、轮次与调用凭据，Server 复核当前项目并经加密网关传递，目标 App Server 确认并保存实际权限 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |
 | Client 到 Server 的网络连接 | `client/connection.ts`、`client/ssh-proxy.ts` | SOCKS agent 只用于主动 WebSocket，目标域名由 SSH 主机解析，WSS 校验原地址的证书 |
@@ -89,7 +89,8 @@ flowchart TD
 | 主题、布局、新建偏好 | 对应 hook / localStorage | 用户展示偏好，不是服务器业务事实 |
 | 当前列表/详情/查询/展开 | 对应 feature hooks / React | SSE 通知失效，HTTP 重新读取，取消过期请求 |
 | 普通全览面板与排序 | useRunningOverview / localStorage + React | 面板为本次访问状态。只有显式重排写持久偏好，键包含用户与工作空间/会话身份 |
-| Main Node 全览主会话 | useMainNodeSessionList / MainNodeOverview | 全览与列表共用项目查询和筛选。共用详情面板，按可见页挂载。执行明细轮询随对应父会话的记录窗口挂载与取消 |
+| Main Node 全览主会话 | useMainNodeRunningSessions / MainNodeOverview | 全览与手机运行入口共用项目运行查询和总数。共用详情面板，按可见页挂载。执行明细轮询随对应父会话的记录窗口挂载与取消 |
+| 工作空间运行计数 | useWorkspaceRunningSessions / useSessionList | 共用全项目运行查询。成功结果提供分空间总数，未同步、离线或读取失败的空间显示未知 |
 | 会话历史与阅读锚点 | useSessionDetail / DetailLoader、useTimeline | 全览的每个面板独立持有同一套 hooks，隐藏或离线停止详情轮询，放大沿用该面板状态 |
 
 ## 技术方案清单与兼容约束

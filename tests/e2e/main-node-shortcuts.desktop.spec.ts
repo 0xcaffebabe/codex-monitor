@@ -23,7 +23,8 @@ test('the configured Main Node desktop header keeps one row and its actions reac
   const history = desk.trigger('history');
   for (const width of [1440, 900, 761]) {
     await page.setViewportSize({ width, height: 1000 });
-    const actions = width > 1100 ? [history, settings, logout] : [menu];
+    const actions = width > 1100 ? [history, settings] : [menu];
+    await expect(logout).toHaveCount(0);
     const controls = [
       header.getByRole('link', { name: '返回监控首页' }),
       target.getByText('在线', { exact: true }),
@@ -62,11 +63,15 @@ test('the configured Main Node desktop header keeps one row and its actions reac
   await expect(desk.dialog('create')).toBeVisible();
   await desk.closeButton('create').click();
   await menu.click();
+  await expect(logout).toHaveCount(0);
   await settings.click();
-  await expect(page.getByRole('dialog', { name: '设置与访问管理' })).toBeVisible();
-  await page.getByTitle('关闭设置').click();
-  await menu.click();
-  await logout.click();
+  const dialog = page.getByRole('dialog', { name: '设置与访问管理' });
+  await expect(dialog.getByRole('button', { name: '退出登录' })).toBeInViewport({ ratio: 1 });
+  const revoked = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/auth/logout' && response.request().method() === 'POST',
+  );
+  await signedIn.account.logOut();
+  expect((await revoked).ok()).toBe(true);
   await expect(signedIn.account.signInHeading).toBeVisible();
 });
 
@@ -229,7 +234,7 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
   await expect(main.getByRole('tablist')).toHaveCount(0);
 });
 
-test('Main Node and overview give a viewer access to usage only', async ({
+test('Main Node and overview keep administrative actions out of the viewer shortcuts', async ({
   page,
   app,
   monitor,
@@ -249,10 +254,10 @@ test('Main Node and overview give a viewer access to usage only', async ({
   ).toBeOK();
   const desk = new MainNodeShortcutsPage(page);
   await expect(desk.heading).toBeVisible();
-  await page.getByRole('button', { name: '退出登录' }).click();
+  await app.account.logOut();
   await app.account.logIn(viewer);
   await expect(desk.heading).toBeVisible();
-  await expect(desk.toolbar.getByRole('button')).toHaveText(['用量统计', '退出登录']);
+  await expect(desk.toolbar.getByRole('button')).toHaveText(['用量统计', '系统设置']);
   await expect(desk.startMainSession).toHaveCount(0);
   await desk.trigger('usage').click();
   const usage = desk.dialog('usage');

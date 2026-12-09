@@ -475,7 +475,7 @@
   .message-composer:has(textarea:focus) .prompt-count {
     display: none;
   }
-  .composer-popover,
+  .composer-popover:not(.composer-popover-anchored),
   .context-ring-trigger + .composer-popover {
     inset: auto 12px var(--popover-bottom, 12px) !important;
     width: calc(100vw - 24px);

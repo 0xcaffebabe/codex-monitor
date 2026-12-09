@@ -11,10 +11,12 @@ import { useAttention } from '../attention/useAttention';
 import { useTaskWatches } from '../attention/useTaskWatches';
 import { CompletionNotifications } from '../notifications/CompletionNotifications';
 import { RunningOverviewDialog } from '../workspace/RunningOverview';
+import { useWorkspaceRunningSessions } from '../workspace/useSessionList';
 import { closeOverview, isOverviewRoute, openWorkspaceSession, subscribeNavigation } from '../../workspace-scope';
 
 export function WorkspaceHost(props: WorkspaceProps) {
   const model = useWorkspaces(props.user.id);
+  const runningList = useWorkspaceRunningSessions(model.workspaces);
   const attention = useAttention(model.workspaces, props.user.id);
   const overview = useSyncExternalStore(subscribeNavigation, isOverviewRoute);
   const taskWatches = useTaskWatches(props.user.role === 'admin');
@@ -69,6 +71,7 @@ export function WorkspaceHost(props: WorkspaceProps) {
           {...props}
           workspaceId={model.active.id}
           workspaces={model.workspaces}
+          runningList={runningList}
           attention={attention}
           taskWatches={taskWatches}
           workspaceName={model.active.name}
@@ -98,7 +101,6 @@ export function WorkspaceHost(props: WorkspaceProps) {
               </p>
               {controls}
               <button onClick={() => setAccessOpen(true)}>设置与访问管理</button>
-              <button onClick={props.onLogout}>退出登录</button>
             </div>
           </main>
         </div>
@@ -121,11 +123,12 @@ export function WorkspaceHost(props: WorkspaceProps) {
         />
       )}
       <CompletionNotifications key={props.user.id} />
-      {model.managing && <ClientManager model={model} />}
+      {model.managing && <ClientManager model={model} runningCounts={runningList.workspaceTotals} />}
       {accessOpen && (
         <Settings
           user={props.user}
           workspaceAvailable={false}
+          onLogout={props.onLogout}
           onClose={() => setAccessOpen(false)}
           notify={() => {}}
         />

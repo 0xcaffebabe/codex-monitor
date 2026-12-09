@@ -191,6 +191,9 @@
   text-align: right;
   font-weight: 650;
 }
+.host-running-count strong {
+  min-width: 0;
+}
 .host-resources small {
   margin-left: 3px;
   color: var(--muted);

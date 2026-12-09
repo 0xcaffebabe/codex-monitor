@@ -24,7 +24,7 @@ export function registerManagedWaitTools(
     registerTurnWaitTool,
     {
       description:
-        'Register a durable batch from the verified current Main Node turn. The Server will enqueue the next Main Node turn when all requests are terminal or require attention. Reuse the batchId and targets on retry. After registration, finish the current turn.',
+        'Register a durable batch from the verified current Main Node turn. The Server resumes Main Node for a new approval or input blocker on any exact target, and when all targets are terminal. Reuse the batchId and targets on retry. After registration, finish the current turn.',
       inputSchema: managedWaitInput,
       outputSchema: managedWaitStatus,
       annotations: { ...write, destructiveHint: false },

@@ -118,18 +118,17 @@ export function useMainNodeRunningSessions(
   };
 }
 
-export function useLinkedMainNodeSession(
+export function useLinkedRunningMainNodeSession(
   target: NonNullable<MainNodeSettings['target']>,
   workspace: Workspace,
   sessionId: string | undefined,
 ) {
-  const { sessions, busy, cached } = useScopedSessions(
-    target, workspace, sessionId ?? '', 'all', !!sessionId,
+  const { sessions, listBusy } = useProjectSessions(
+    target, workspace, sessionId ?? '', 'running', !!sessionId,
   );
   const session = sessions.find(({ id }) => id === sessionId);
   return {
     session: session && mainNodeSessionPresentation(session, session.executionActivity),
-    busy,
-    cached,
+    busy: listBusy,
   };
 }

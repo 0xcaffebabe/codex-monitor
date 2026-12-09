@@ -13,6 +13,12 @@ const unavailable = {
 
 export type ExecutionCountProps = { count?: MainNodeExecutionCount; state: ExecutionCountState };
 
+export function executionCountDescription({ count, state }: ExecutionCountProps) {
+  return count
+    ? `${state === 'available' ? '' : '上次读取 '}${count.limited ? '至少 ' : ''}${count.count} 条执行记录`
+    : unavailable[state];
+}
+
 export function sessionExecutionCount(
   session: MainNodeSession,
   online: boolean,
@@ -32,9 +38,7 @@ export function ExecutionCount({
 }: ExecutionCountProps & { descriptionId?: string; icon?: boolean }) {
   const stale = !!count && state !== 'available';
   const text = count ? `${stale ? '上次 ' : ''}${count.count}${count.limited ? '+' : ''}` : '—';
-  const label = count
-    ? `${stale ? '上次读取 ' : ''}${count.limited ? '至少 ' : ''}${count.count} 条执行记录`
-    : unavailable[state];
+  const label = executionCountDescription({ count, state });
   return (
     <>
       <span className="main-node-execution-count" aria-hidden="true" title={label}>

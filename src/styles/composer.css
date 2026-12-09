@@ -165,6 +165,19 @@
   overflow: auto;
   padding: 24px;
 }
+dialog.control-dialog {
+  max-width: calc(100vw - 32px);
+  margin: auto;
+  color: var(--ink);
+}
+dialog.control-dialog::backdrop {
+  background: #172c2866;
+}
+@media (max-width: 760px) {
+  dialog.control-dialog {
+    max-width: calc(100vw - 24px);
+  }
+}
 .control-dialog > header {
   display: flex;
   align-items: center;

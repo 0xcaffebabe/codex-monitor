@@ -11,15 +11,18 @@ import {
   type MainNodeExecutionCount,
   type MainNodeExecutionCounts,
   type MainNodeExecutionLink,
+  type MainNodeExecutionProjects,
   type MainNodeExecutions,
   type MainNodeSession,
   type MainNodeTarget,
 } from '../../src/control-types.js';
 import type { Session, SessionStatus } from '../../src/types.js';
 import type { WorkspaceAuth } from '../authorization.js';
+import { ControlError } from '../control-error.js';
 import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
+import type { installAttentionRoute } from './attention-route.js';
 import { OperationError, sendOperation } from './operation.js';
 
 const offset = z.coerce.number().int().min(0).max(4096).default(0);
@@ -36,6 +39,7 @@ const idsQuery = z.strictObject({
 });
 const countQuery = idsQuery.extend({ includeActivity: z.literal('1').optional() });
 const sourceCountQuery = idsQuery.extend({ project, includeTargets: z.literal('1').optional() });
+const targetBatchQuery = idsQuery.extend({ includeProject: z.literal('1').optional() });
 const countRoute = '/api/sessions/main-node/execution-counts';
 const targetBatchRoute = '/api/sessions/main-node/execution-targets';
 const workspaceId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
@@ -83,16 +87,32 @@ const sessionStatus = z.enum([
 ]) satisfies z.ZodType<SessionStatus>;
 const targetUpdatedAt = z.number().positive().max(8.64e15).optional().catch(undefined);
 const targetActivity = z.strictObject({ status: sessionStatus, updatedAt: targetUpdatedAt });
+const projectName = z.string().max(1000);
 const latestActivity = z.strictObject({
   text: z.string().trim().min(1).max(2 * MAIN_NODE_EXECUTION_PREVIEW_LENGTH).transform(mainNodeExecutionPreview),
   occurredAt: z.number().positive().max(8.64e15),
 }).optional().catch(undefined);
+const targetContext = z.strictObject({
+  usedTokens: z.number().nonnegative(),
+  limitTokens: z.number().positive(),
+  percent: z.number().nonnegative(),
+  updatedAt: z.number().positive().max(8.64e15).nullable(),
+}).optional().catch(undefined);
+const targetInteraction = z.strictObject({
+  approval: z.literal(true).optional(),
+  questions: z.array(z.strictObject({
+    text: z.string().min(1).max(600),
+    options: z.array(z.string().max(150)).max(5),
+  })).min(1).max(3).optional(),
+}).optional().catch(undefined);
 const targetSummary = z.strictObject({
   target: targetActivity.extend({
-    title: z.string().max(500), project: z.string().max(1000), latestActivity,
+    title: z.string().max(500), project: projectName, latestActivity, context: targetContext,
+    interaction: targetInteraction,
   }).nullable(),
 });
-const targetBatch = z.strictObject({ targets: z.record(validSessionId, targetActivity) });
+const batchTarget = targetActivity.extend({ project: projectName.optional().catch(undefined) });
+const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
 const listQuery = z.strictObject({
   q: z.string().max(200).optional(),
   project: project.optional(),
@@ -127,6 +147,7 @@ const sourceList = z.object({
 export function installWorkspaceExecutionRoutes(
   app: Express,
   source: Pick<CodexSource, 'getMany' | 'mainNodeExecutions' | 'mainNodeExecutionBatch' | 'mainNodeExecutionTarget'>,
+  readSessionInteraction: ReturnType<typeof installAttentionRoute>,
 ) {
   app.get(
     countRoute,
@@ -141,12 +162,16 @@ export function installWorkspaceExecutionRoutes(
   app.get(
     targetBatchRoute,
     sendOperation(async (req) => {
-      const query = idsQuery.safeParse(req.query);
+      const query = targetBatchQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行会话查询参数无效。', 400);
       const sessions = await source.getMany(query.data.ids);
       return {
-        targets: Object.fromEntries(sessions.map(({ id, status, updatedAt }) => [
-          id, { status, updatedAt: targetUpdatedAt.parse(updatedAt) },
+        targets: Object.fromEntries(sessions.map(({ id, status, updatedAt, project }) => [
+          id, {
+            status,
+            updatedAt: targetUpdatedAt.parse(updatedAt),
+            ...(query.data.includeProject && { project: project.slice(0, 1000) }),
+          },
         ])),
       };
     }),
@@ -167,9 +192,16 @@ export function installWorkspaceExecutionRoutes(
     sendOperation(async (req, signal) => {
       const id = String(req.params.id);
       if (!validId(id)) throw new OperationError('会话 ID 无效。', 400);
-      const summary = await source.mainNodeExecutionTarget(id, req.query.includeLatestActivity === '1', signal);
+      const summary = await source.mainNodeExecutionTarget(
+        id, req.query.includeLatestActivity === '1', signal, req.query.includeContext === '1',
+      );
       if (!summary) return { target: null };
-      const { session, latestActivity } = summary;
+      const { session, latestActivity, context } = summary;
+      const interaction = req.query.includeInteraction === '1'
+        ? await readSessionInteraction(req, session).catch((error: unknown) => {
+            if (!(error instanceof ControlError)) throw error;
+          })
+        : undefined;
       return {
         target: {
           title: session.title.slice(0, 500),
@@ -178,6 +210,13 @@ export function installWorkspaceExecutionRoutes(
           // Older servers request the strict summary without the optional query fields.
           updatedAt: req.query.includeUpdatedAt === '1' ? targetUpdatedAt.parse(session.updatedAt) : undefined,
           latestActivity,
+          context: context?.percent != null ? targetContext.parse({
+            usedTokens: context.usedTokens,
+            limitTokens: context.limitTokens,
+            percent: context.percent,
+            updatedAt: context.updatedAt,
+          }) : undefined,
+          interaction,
         },
       };
     }),
@@ -200,7 +239,11 @@ async function executionTarget(
   if (!workspace.online) return { state: 'offline' };
   try {
     const query = new URLSearchParams({ includeUpdatedAt: '1' });
-    if (includeLatestActivity) query.set('includeLatestActivity', '1');
+    if (includeLatestActivity) {
+      query.set('includeLatestActivity', '1');
+      query.set('includeContext', '1');
+      if (authorize()?.user.role === 'admin') query.set('includeInteraction', '1');
+    }
     const response = await gateway.requestJson(
       entry.workspaceId,
       authorize,
@@ -217,9 +260,14 @@ async function executionTarget(
       return { state: 'offline' };
     const data = targetSummary.safeParse(response.body);
     if (response.status !== 200 || !data.success) return { state: 'unavailable' };
-    return data.data.target
-      ? { state: 'available', session: data.data.target }
-      : { state: 'missing-session' };
+    if (!data.data.target) return { state: 'missing-session' };
+    const { interaction, ...session } = data.data.target;
+    return {
+      state: 'available',
+      session: query.has('includeInteraction') && authorize()?.user.role === 'admin'
+        ? { ...session, interaction }
+        : session,
+    };
   } catch (error) {
     if (!signal.aborted) throw error;
     return { state: 'unavailable' };
@@ -232,18 +280,20 @@ async function readExecutionActivities(
   sourceId: string,
   links: Record<string, ExecutionAddress[]>,
   signal: AbortSignal,
+  includeProjects: boolean,
 ) {
   const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
   const targets = new Map<string, Set<string>>();
   for (const [parent, addresses] of Object.entries(links)) {
     for (const [workspaceId, sessionId] of addresses) {
-      if ((workspaceId === sourceId && sessionId === parent) || !workspaces.get(workspaceId)?.online)
+      if ((!includeProjects && workspaceId === sourceId && sessionId === parent) ||
+          !workspaces.get(workspaceId)?.online)
         continue;
       if (!targets.has(workspaceId)) targets.set(workspaceId, new Set());
       targets.get(workspaceId)!.add(sessionId);
     }
   }
-  const resolved = new Map<string, z.infer<typeof targetActivity>>();
+  const resolved = new Map<string, z.infer<typeof batchTarget>>();
   const batches = [...targets].flatMap(([workspaceId, ids]) =>
     chunks([...ids]).map((ids) => ({ workspaceId, ids })),
   );
@@ -251,9 +301,16 @@ async function readExecutionActivities(
     if (signal.aborted) break;
     await Promise.all(wave.map(async ({ workspaceId, ids }) => {
       const query = new URLSearchParams({ ids: ids.join(',') });
-      const response = await gateway.requestJson(
+      const read = () => gateway.requestJson(
         workspaceId, authorize, 'GET', `${targetBatchRoute}?${query}`, undefined, signal,
       );
+      if (includeProjects) query.set('includeProject', '1');
+      let response = await read();
+      if (response.status === 400 && includeProjects) {
+        // Older Clients validate the original query and can still supply activity.
+        query.delete('includeProject');
+        response = await read();
+      }
       if (response.status === 404) {
         // A Client with the original summary can still report running without a timestamp.
         for (const sessionId of ids) {
@@ -278,19 +335,25 @@ async function readExecutionActivities(
     })));
   }
   const activities: Record<string, MainNodeExecutionActivity> = {};
+  const projects: Record<string, MainNodeExecutionProjects> = {};
   for (const [parent, addresses] of Object.entries(links)) {
     let running = false;
     let updatedAt: number | undefined;
+    const locations = new Set<string>();
     for (const [workspaceId, sessionId] of addresses) {
-      if (workspaceId === sourceId && sessionId === parent) continue;
       const target = resolved.get(`${workspaceId}:${sessionId}`);
       if (!target) continue;
+      const workspace = workspaces.get(workspaceId);
+      if (includeProjects && workspace && target.project)
+        locations.add(`${workspace.name} / ${target.project}`);
+      if (workspaceId === sourceId && sessionId === parent) continue;
       running ||= target.status === 'running';
       if (target.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, target.updatedAt);
     }
     if (running || updatedAt !== undefined) activities[parent] = { running, updatedAt };
+    if (locations.size) projects[parent] = { locations: [...locations].slice(0, 3), total: locations.size };
   }
-  return activities;
+  return { activities, projects: includeProjects ? projects : undefined };
 }
 
 function chunks<T>(items: T[], size = MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE) {
@@ -325,6 +388,7 @@ export function installMainNodeExecutionRoute(
     ids: string[],
     signal: AbortSignal,
     includeActivity: boolean,
+    includeProjects = false,
   ): Promise<MainNodeExecutionCounts> {
     const { saved, authorize, confirm, sourceWorkspace } = source;
     const workspace = sourceWorkspace();
@@ -366,7 +430,7 @@ export function installMainNodeExecutionRoute(
       const state = await read(batch);
       if (state !== 'available') return { state };
     }
-    let activities: Record<string, MainNodeExecutionActivity> | undefined;
+    let summaries: Awaited<ReturnType<typeof readExecutionActivities>> | undefined;
     if (includeActivity) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
       // Counts from an older source identify which parents need the original paged reader.
@@ -390,10 +454,10 @@ export function installMainNodeExecutionRoute(
           if (!deadline.aborted) throw error;
         })));
       }
-      activities = await readExecutionActivities(gateway, authorize, saved.workspaceId, targets, deadline);
+      summaries = await readExecutionActivities(gateway, authorize, saved.workspaceId, targets, deadline, includeProjects);
     }
     confirm();
-    return { state: 'available', counts, activities };
+    return { state: 'available', counts, ...summaries };
   }
 
   app.get(
@@ -438,7 +502,7 @@ export function installMainNodeExecutionRoute(
         }
         if (offset + 100 >= data.data.total) break;
       }
-      const executions = await readCounts(source, [...candidates.keys()], signal, true);
+      const executions = await readCounts(source, [...candidates.keys()], signal, true, true);
       if (!sourceWorkspace()?.online) throw new OperationError('主节点离线。', 503);
       const rows = [...candidates.values()].map((session) => {
         const activity = executions.state === 'available' ? executions.activities?.[session.id] : undefined;
@@ -448,6 +512,7 @@ export function installMainNodeExecutionRoute(
           executionState: executions.state,
           executionCount: executions.state === 'available' ? executions.counts[session.id] : undefined,
           executionActivity: activity,
+          executionProjects: executions.state === 'available' ? executions.projects?.[session.id] : undefined,
         };
         return { row, active: display.status === 'running' || !!session.hasPendingApproval, updatedAt: display.updatedAt };
       });

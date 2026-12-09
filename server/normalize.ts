@@ -2,6 +2,11 @@ import type { TimelineEvent } from '../src/types.js';
 import path from 'node:path';
 import { isComputerUseCall } from './source/computer-use-parser.js';
 const LIMIT = 100_000;
+export function latestActivityTimestamp(...timestamps: unknown[]) {
+  const valid = timestamps.map(Number).filter((time) => time > 0 && time <= 8.64e15);
+  return valid.length ? Math.max(...valid) : undefined;
+}
+
 export function textOf(value: unknown, limit = LIMIT): string {
   if (typeof value === 'string')
     return value.length > limit ? value.slice(0, limit) + '\n…（内容过长，已截断）' : value;
@@ -216,8 +221,12 @@ export function normalizeRecord(record: any, ordinal: number): TimelineEvent | n
       return text ? { id, kind: 'reasoning', text, timestamp } : null;
     }
   }
-  if (record.type === 'event_msg' && p.type === 'item_completed')
-    return normalizeItem(p.item, p.item.id ?? id, timestamp, p.turn_id);
+  if (record.type === 'event_msg' && p.type === 'item_completed') {
+    const event = normalizeItem(p.item, p.item.id ?? id, timestamp, p.turn_id);
+    if (event && (event.kind === 'tool' || event.kind === 'reasoning'))
+      event.lastActivityAt = latestActivityTimestamp(timestamp, p.completed_at_ms, p.updated_at_ms);
+    return event;
+  }
   if (record.type === 'event_msg' && p.type === 'user_message')
     return { id, kind: 'user', text: textOf(p.message), timestamp };
   if (record.type === 'event_msg') {

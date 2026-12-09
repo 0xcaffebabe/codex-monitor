@@ -1,9 +1,172 @@
+import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import { appendExecutions, executionEvent } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
-import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
+import { captureMainNodeList, observeMainNodeExecutionReads, openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('the Main Node sidebar anchors child counts to the same edge as relative times', async ({
+  page,
+  signedIn: _signedIn,
+  local,
+  monitor,
+}, info) => {
+  const shortTitle = '短标题';
+  const longTitle = '核对较长的主会话标题在侧栏里始终使用单行省略并保留计数徽标';
+  const setTitle = local.data.state.prepare('UPDATE threads SET title=? WHERE id=?');
+  setTitle.run(shortTitle, ids.modern);
+  setTitle.run(longTitle, ids.legacy);
+  const left = await monitor.addWorkspace('构建节点', '构建执行');
+  const right = await monitor.addWorkspace('验证节点', '验证执行');
+  appendExecutions(
+    local.data.home, ids.modern,
+    executionEvent(left.id),
+    executionEvent(left.id, { target: ids.legacy }),
+    executionEvent(right.id),
+    ...Array.from({ length: 9 }, () => executionEvent(left.id, { target: randomUUID() })),
+  );
+  appendExecutions(local.data.home, ids.legacy, executionEvent(right.id, { source: ids.legacy }));
+  const reads = observeMainNodeExecutionReads(page);
+  const list = await openMainNodeList(page, local.id);
+  const short = list.getByRole('link', { name: shortTitle, exact: true });
+  const projects = short.locator('.main-node-session-projects');
+  await expect(projects).toHaveText('构建节点 / project · 验证节点 / project');
+  expect(reads).toEqual([]);
+  await list.getByRole('link', { name: shortTitle, exact: true }).click();
+
+  for (const [title, count] of [[shortTitle, '12'], [longTitle, '1'], ['已归档的历史会话', '0']]) {
+    const row = list.getByRole('link', { name: title, exact: true });
+    const badge = row.locator('.main-node-execution-count');
+    await expect(badge).toHaveText(count);
+    const badgeBounds = (await badge.boundingBox())!;
+    const timeBounds = (await row.locator('time').boundingBox())!;
+    expect(badgeBounds.x + badgeBounds.width, title).toBeCloseTo(timeBounds.x + timeBounds.width, 0);
+  }
+  await expect(list.getByRole('link', { name: '已归档的历史会话', exact: true })
+    .locator('.main-node-session-projects')).toHaveCount(0);
+  const meta = await short.locator('.main-node-session-meta').evaluate((element) => ({
+    statusRight: element.querySelector('.status')!.getBoundingClientRect().right,
+    projects: element.querySelector('.main-node-session-projects')!.getBoundingClientRect().toJSON(),
+    timeLeft: element.querySelector('time')!.getBoundingClientRect().left,
+  }));
+  expect(meta.projects.left).toBeGreaterThan(meta.statusRight);
+  expect(meta.projects.right).toBeLessThan(meta.timeLeft);
+  await expect(page.getByRole('complementary', { name: '执行记录' })
+    .getByText('构建节点 / project', { exact: true }).first()).toBeVisible();
+  const longRow = list.getByRole('link', { name: longTitle, exact: true });
+  const title = await longRow.locator('strong').evaluate((element) => ({
+    truncated: element.scrollWidth > element.clientWidth,
+    ellipsis: getComputedStyle(element).textOverflow,
+    whiteSpace: getComputedStyle(element).whiteSpace,
+  }));
+  expect(title).toEqual({ truncated: true, ellipsis: 'ellipsis', whiteSpace: 'nowrap' });
+  await captureMainNodeList(page, info, 'main-node-sidebar-counts');
+  await longRow.locator('.main-node-execution-count').click();
+  await expect(longRow).toHaveAttribute('aria-current', 'page');
+});
+
+test('the Main Node composer opens a centered reference dialog without resizing the page', async ({
+  page,
+  signedIn: _signedIn,
+  local,
+}, info) => {
+  const list = await openMainNodeList(page, local.id);
+  await list.getByRole('link', { name: localTitle, exact: true }).click();
+  const detail = page.getByRole('region', { name: '会话详情', exact: true });
+  const editor = detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
+  await editor.fill('主会话草稿');
+  const documentSize = () => page.evaluate(() => ({
+    width: document.documentElement.scrollWidth,
+    height: document.documentElement.scrollHeight,
+  }));
+  const before = await documentSize();
+  const detailBefore = await detail.boundingBox();
+  const add = detail.getByRole('button', { name: '添加内容', exact: true });
+  const reference = page.getByRole('dialog', { name: '引用会话', exact: true });
+  const open = async () => {
+    await add.click();
+    await detail.getByRole('button', { name: '引用会话', exact: true }).click();
+    await expect(reference.getByRole('textbox')).toBeFocused();
+  };
+  await open();
+  const bounds = (await reference.boundingBox())!;
+  const viewport = page.viewportSize()!;
+  await expect(reference).toHaveCSS('position', 'fixed');
+  expect(await reference.evaluate((element) => element.matches(':modal'))).toBe(true);
+  expect(await documentSize()).toEqual(before);
+  expect(await detail.boundingBox()).toEqual(detailBefore);
+  expect(bounds.x + bounds.width / 2).toBeCloseTo(viewport.width / 2, 0);
+  expect(bounds.y + bounds.height / 2).toBeCloseTo(viewport.height / 2, 0);
+  await captureMainNodeList(page, info, 'main-node-reference-desktop');
+  await page.keyboard.press('Escape');
+  await expect(reference).toBeHidden();
+  await open();
+  await page.mouse.click(2, 2);
+  await expect(reference).toBeHidden();
+  await open();
+  await reference.getByRole('button', { name: '引用会话 检查旧版本会话解析（本机工作空间）' }).click();
+  await expect(reference).toBeHidden();
+  await expect(detail.getByRole('list', { name: '待发送附件' })).toContainText(
+    '会话-本机工作空间-检查旧版本会话解析.md',
+  );
+  await expect(editor).toHaveValue('主会话草稿');
+
+  await page.goto(`/?workspace=${local.id}&session=${ids.modern}`);
+  await open();
+  await expect(reference).toHaveCSS('position', 'fixed');
+  await reference.getByRole('button', { name: '关闭引用会话', exact: true }).click();
+  await expect(reference).toBeHidden();
+});
+
+test('activity headings count visible reasoning and use the latest recorded activity time in both details', async ({
+  page, signedIn: _signedIn, local,
+}, info) => {
+  const base = Date.now() - 30_000;
+  const add = local.data.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)');
+  local.data.hist.prepare('DELETE FROM thread_items WHERE thread_id=? AND rollout_ordinal>=3').run(ids.modern);
+  function item(ordinal: number, type: string, end?: number) {
+    const timestamp = base + ordinal * 1000;
+    add.run(ids.modern, 'turn-1', `activity-${ordinal}`, ordinal, timestamp,
+      JSON.stringify({ type, summary: [`摘要 ${ordinal}`], command: 'echo fixture', text: '下一段活动' }),
+      timestamp, end ? base + end * 1000 : null);
+  }
+  item(3, 'commandExecution', 4);
+  item(4, 'reasoning', 5);
+  item(5, 'commandExecution', 6);
+  item(6, 'reasoning', 8);
+  item(7, 'agentMessage');
+  item(8, 'reasoning');
+  item(9, 'commandExecution', 10);
+  item(10, 'agentMessage');
+  item(11, 'commandExecution', 12);
+  item(12, 'agentMessage');
+  item(13, 'reasoning');
+  const list = await openMainNodeList(page, local.id);
+  await list.getByRole('link', { name: localTitle, exact: true }).click();
+
+  async function checkGroups() {
+    const groups = page.locator('.activity-group');
+    await expect(groups).toHaveCount(4);
+    await expect(groups.locator('.activity-summary > small')).toHaveText([
+      '2 次工具调用 · 2 条思考摘要', '1 次工具调用 · 1 条思考摘要', '1 次工具调用', '1 条摘要',
+    ]);
+    for (const [group, end] of [[0, 8], [1, 10], [2, 12]]) {
+      await expect(groups.nth(group).locator('.activity-time time').last())
+        .toHaveAttribute('datetime', new Date(base + end * 1000).toISOString());
+    }
+    await expect(groups.nth(3).locator('.activity-label')).toHaveText('思考摘要');
+    const mixed = groups.first();
+    await mixed.locator('.activity-summary').click();
+    expect(await mixed.locator('.activity-items > details').evaluateAll((elements) =>
+      elements.map((element) => element.classList.contains('reasoning-card') ? 'reasoning' : 'tool'),
+    )).toEqual(['tool', 'reasoning', 'tool', 'reasoning']);
+  }
+  await checkGroups();
+  await captureMainNodeList(page, info, 'main-node-timeline-activity');
+  await page.goto(`/?workspace=${local.id}&session=${ids.modern}`);
+  await checkGroups();
+});
 
 test('Main Node uses the session drawer and keeps child previews accessible at narrow desktop widths', async ({
   page,
@@ -102,7 +265,7 @@ test('Main Node uses the available width while keeping list, editor and records 
   const editor = detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
   const code = detail.locator('pre').filter({ hasText: longLine });
   const aside = page.getByRole('complementary', { name: '执行记录', exact: true });
-  const trigger = detail.getByRole('button', { name: '子会话', exact: true });
+  const trigger = page.getByRole('button', { name: '子会话', exact: true });
   const toggle = page.getByRole('button', { name: '切换会话列表' });
   const sheet = page.getByRole('dialog', { name: '执行记录', exact: true });
   const draft = '复核小屏会话中长段落、代码和编辑器的显示效果';

@@ -492,7 +492,7 @@
 
   .running-overview-actions > button > span,
   .running-overview-header h2 svg,
-  .running-overview-scope {
+  .running-overview-dialog:not([data-project-overview]) .running-overview-scope {
     display: none;
   }
 
@@ -501,6 +501,10 @@
     min-width: 40px;
     min-height: 40px;
     padding: 4px;
+  }
+  [data-project-overview] .running-overview-actions > button {
+    min-width: 44px;
+    min-height: 44px;
   }
 
   .running-overview-area[data-layout='focus'] {

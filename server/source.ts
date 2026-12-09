@@ -9,7 +9,7 @@ import type {
 } from '../src/types.js';
 import { metadataFromRollout } from './context.js';
 import { localImage, normalizeImagePath } from './media.js';
-import { normalizeItem } from './normalize.js';
+import { latestActivityTimestamp, normalizeItem } from './normalize.js';
 import type { SourceDatabases } from './source/databases.js';
 import { openCodexDatabases } from './source/databases.js';
 import { savedImage } from './source/images.js';
@@ -85,13 +85,19 @@ export class CodexSource {
     const session = await this.mainNodeExecutionSession(id, project);
     if (session) return this.executionReader.read(session, offset);
   }
-  async mainNodeExecutionTarget(id: string, includeLatestActivity: boolean, signal: AbortSignal) {
+  async mainNodeExecutionTarget(
+    id: string,
+    includeLatestActivity: boolean,
+    signal: AbortSignal,
+    includeContext = false,
+  ) {
     const session = await this.get(id);
     if (!session) return;
     const latestActivity = includeLatestActivity
       ? await this.executionActivityReader.read(session, signal)
       : undefined;
-    return { session, latestActivity };
+    const context = includeContext ? (await this.rolloutMetadata(session))?.context : undefined;
+    return { session, latestActivity, context };
   }
   async mainNodeExecutionBatch(ids: string[], project: string, signal: AbortSignal, includeTargets = false) {
     const counts: Record<string, MainNodeExecutionCount> = {};
@@ -144,6 +150,9 @@ export class CodexSource {
       since,
     );
   }
+  currentInputQuestions(session: InternalSession) {
+    return this.inputRequestReader.current(session);
+  }
   activity(id: string): { turnId: string; compacting: boolean; running: boolean } | undefined {
     if (!validId(id) || (this.scope && !this.scope.allows(id)) || !this.databases.history) return;
     const turn = this.databases.history
@@ -179,6 +188,10 @@ export class CodexSource {
       fingerprint = `${stat.size}-${stat.mtimeMs}`;
     }
     return JSON.stringify([s.updatedAt, s.status, s.title, s.cwd, fingerprint, s.reasoningEffort]);
+  }
+  private async rolloutMetadata(session: InternalSession) {
+    const file = this.rollouts.safeFile(session.file);
+    return file ? metadataFromRollout(file).catch(() => undefined) : undefined;
   }
   private sessionContext(s: InternalSession, context?: SessionContext): SessionContext | undefined {
     const { history, historyColumns } = this.databases;
@@ -218,6 +231,8 @@ export class CodexSource {
     let turnTiming: SessionTurnTiming | undefined;
     if (this.databases.history && s.historyMode !== 'legacy') {
       try {
+        const { historyColumns, realtimeColumns } = this.databases;
+        const historyUpdated = historyColumns.has('updated_at_ms') ? 'i.updated_at_ms' : 'NULL';
         total = Number(
           this.databases.history
             .prepare('SELECT count(*) AS n FROM thread_items WHERE thread_id=?')
@@ -225,7 +240,8 @@ export class CodexSource {
         );
         const rows = this.databases.history
           .prepare(
-            `SELECT i.item_id,${displayItemSql('i.item_json')} AS item_json,i.rollout_ordinal,i.created_at_ms,i.turn_id,i.started_at_ms,i.completed_at_ms
+            `SELECT i.item_id,${displayItemSql('i.item_json')} AS item_json,i.rollout_ordinal,i.created_at_ms,i.turn_id,i.started_at_ms,i.completed_at_ms,
+               ${historyUpdated} AS updated_at_ms
              FROM (SELECT turn_id,item_id FROM thread_items WHERE thread_id=? AND rollout_ordinal<? ORDER BY rollout_ordinal DESC LIMIT ?) AS page
              JOIN thread_items i ON i.thread_id=? AND i.turn_id=page.turn_id AND i.item_id=page.item_id
              ORDER BY i.rollout_ordinal DESC`,
@@ -243,6 +259,8 @@ export class CodexSource {
               String(row.turn_id),
             );
             if (e) {
+              if (e.kind === 'tool' || e.kind === 'reasoning')
+                e.lastActivityAt = latestActivityTimestamp(row.completed_at_ms, row.updated_at_ms);
               e.durationMs ??=
                 row.completed_at_ms && row.started_at_ms
                   ? Number(row.completed_at_ms) - Number(row.started_at_ms)
@@ -257,9 +275,14 @@ export class CodexSource {
         turnTiming = historyTurnTiming(this.databases, s);
         if (before === undefined) {
           try {
+            const updated = realtimeColumns.has('updated_at_ms') ? 'updated_at_ms' : 'NULL';
+            const completed = realtimeColumns.has('completed_at_ms') ? 'completed_at_ms' : 'NULL';
+            const turn = realtimeColumns.has('turn_id') ? 'turn_id' : 'NULL';
             const live = this.databases.history
               .prepare(
-                `SELECT item_id,${displayItemSql('item_json')} AS item_json,created_at_ms FROM thread_realtime_items WHERE thread_id=? ORDER BY rollout_ordinal`,
+                `SELECT item_id,${displayItemSql('item_json')} AS item_json,created_at_ms,
+                   ${updated} AS updated_at_ms, ${completed} AS completed_at_ms, ${turn} AS turn_id
+                 FROM thread_realtime_items WHERE thread_id=? ORDER BY rollout_ordinal`,
               )
               .all(id);
             for (const row of live) {
@@ -268,9 +291,19 @@ export class CodexSource {
                   JSON.parse(String(row.item_json)),
                   String(row.item_id),
                   Number(row.created_at_ms),
+                  typeof row.turn_id === 'string' ? row.turn_id : undefined,
                 );
                 if (e) {
                   const i = events.findIndex((x) => x.id === e.id);
+                  if (e.kind === 'tool' || e.kind === 'reasoning') {
+                    const previous = events[i];
+                    e.lastActivityAt = latestActivityTimestamp(
+                      e.timestamp, row.updated_at_ms, row.completed_at_ms,
+                      previous?.timestamp, previous?.lastActivityAt,
+                    );
+                    e.timestamp = previous?.timestamp ?? e.timestamp;
+                    e.turnId = previous?.turnId ?? e.turnId;
+                  }
                   if (i >= 0) events[i] = e;
                   else events.push(e);
                 }
@@ -303,8 +336,7 @@ export class CodexSource {
       events.sort((a, b) => a.timestamp - b.timestamp);
     }
     const version = await this.version(id);
-    const file = this.rollouts.safeFile(s.file);
-    const metadata = file ? await metadataFromRollout(file).catch(() => undefined) : undefined;
+    const metadata = await this.rolloutMetadata(s);
     return {
       session: publicSession(s),
       reasoningEffort: s.reasoningEffort ?? metadata?.reasoningEffort,

@@ -1,11 +1,13 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../../api';
+import type { PendingSessionInteraction } from '../../attention-types';
 import {
   MAIN_NODE_EXECUTION_PAGE_SIZE,
   type MainNodeExecution,
   type MainNodeExecutions,
   type MainNodeExecutionTarget,
 } from '../../control-types';
+import { workspaceUrl } from '../../workspace-scope';
 
 type RecordWithHistory = MainNodeExecution & { lastKnown?: MainNodeExecutionTarget };
 export type ExecutionSelection = {
@@ -22,6 +24,7 @@ type Snapshot = {
   limited?: boolean;
   error?: string;
 };
+const refreshMs = 4500;
 
 export function useMainNodeExecutions(
   revision: string,
@@ -71,7 +74,7 @@ export function useMainNodeExecutions(
       }
     };
     void read();
-    const timer = setInterval(() => void read(), 4500);
+    const timer = setInterval(() => void read(), refreshMs);
     return () => {
       clearInterval(timer);
       controller.abort();
@@ -86,4 +89,34 @@ export function useMainNodeExecutions(
     previousPage: () => setOffset(Math.max(0, offset - MAIN_NODE_EXECUTION_PAGE_SIZE)),
     nextPage: () => setOffset(offset + MAIN_NODE_EXECUTION_PAGE_SIZE),
   } as const;
+}
+
+export function useExecutionInteraction(workspaceId: string, sessionId: string, enabled: boolean) {
+  const [interaction, setInteraction] = useState<PendingSessionInteraction>();
+  useEffect(() => {
+    setInteraction(undefined);
+    if (!enabled) return;
+    const controller = new AbortController();
+    const url = workspaceUrl(`/api/sessions/${encodeURIComponent(sessionId)}/attention`, workspaceId);
+    let timer: ReturnType<typeof setTimeout>;
+    const read = async () => {
+      try {
+        const result = await api<{ interaction?: PendingSessionInteraction }>(url, {
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+        });
+        if (!controller.signal.aborted) setInteraction(result.interaction);
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        setInteraction(undefined);
+        if (error instanceof ApiError && error.status === 404) return;
+      }
+      if (!controller.signal.aborted) timer = setTimeout(() => void read(), refreshMs);
+    };
+    void read();
+    return () => {
+      controller.abort();
+      clearTimeout(timer);
+    };
+  }, [enabled, sessionId, workspaceId]);
+  return enabled ? interaction : undefined;
 }

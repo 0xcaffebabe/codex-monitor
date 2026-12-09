@@ -1,5 +1,5 @@
 import { ChevronRight, LayoutGrid, Layers3, ListTodo, Radio, X } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { cx, relative } from '../../shared/format';
 import { workspaceSessionKey, type WorkspaceSession } from './session-list-model';
 import type { useSessionList } from './useSessionList';
@@ -16,6 +16,7 @@ export function TaskDock({
   onSelectSession,
   onOpenOverview,
   scopeLabel = '全部工作空间',
+  trailingAction,
 }: {
   mobile: boolean;
   runningList: Pick<
@@ -31,6 +32,7 @@ export function TaskDock({
   onSelectSession: (session: WorkspaceSession) => void;
   onOpenOverview?: () => void;
   scopeLabel?: string;
+  trailingAction?: ReactNode;
 }) {
   const [opened, setOpened] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
@@ -105,6 +107,7 @@ export function TaskDock({
           {mobile && '运行中'}
           {(!mobile || total > 0) && <span>{total}</span>}
         </button>
+        {mobile && trailingAction}
       </nav>
       {opened && (
         <dialog

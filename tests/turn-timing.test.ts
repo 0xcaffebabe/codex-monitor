@@ -5,6 +5,46 @@ import test from 'node:test';
 import { CodexSource } from '../server/source.js';
 import { fixture, ids } from './fixture.js';
 
+test('activity timestamps follow SQLite updates and JSONL completions without reordering reasoning', async (t) => {
+  const f = fixture();
+  f.hist.exec('ALTER TABLE thread_realtime_items ADD COLUMN updated_at_ms INTEGER');
+  const source = new CodexSource(f.home);
+  t.after(() => {
+    source.close();
+    f.close();
+    rmSync(f.root, { recursive: true, force: true });
+  });
+  const startedAt = Date.now() - 10_000;
+  f.hist.prepare('UPDATE thread_items SET created_at_ms=? WHERE item_id=?').run(startedAt, 'reasoning-1');
+  f.hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?,?)').run(
+    ids.modern, 'reasoning-1', 4, startedAt,
+    JSON.stringify({ type: 'reasoning', summary: ['更新后的思考摘要'] }),
+    startedAt + 9500,
+  );
+  const reasoning = (await source.detail(ids.modern))?.events.find(({ id }) => id === 'reasoning-1');
+  assert.equal(reasoning?.timestamp, startedAt);
+  assert.equal(reasoning?.lastActivityAt, startedAt + 9500);
+  assert.equal(reasoning?.turnId, 'turn-1');
+  assert.equal(reasoning?.text, '更新后的思考摘要');
+
+  const file = path.join(f.home, 'sessions', `rollout-${ids.legacy}.jsonl`);
+  const record = (offset: number, type: string, payload: unknown) =>
+    JSON.stringify({ timestamp: new Date(startedAt + offset).toISOString(), type, payload });
+  writeFileSync(file, [
+    record(0, 'response_item', { type: 'reasoning', id: 'reasoning', summary: ['第一段'] }),
+    record(100, 'response_item', { type: 'function_call', call_id: 'call', name: 'fixture' }),
+    record(200, 'response_item', { type: 'function_call_output', call_id: 'call', output: 'fixture' }),
+    record(300, 'event_msg', { type: 'item_completed', item: { type: 'reasoning', id: 'reasoning', summary: ['完整摘要'] } }),
+    record(400, 'response_item', { type: 'reasoning', id: 'legacy-reasoning', summary: ['只有记录时间'] }),
+  ].join('\n') + '\n');
+  const events = (await source.detail(ids.legacy))?.events ?? [];
+  assert.deepEqual(events.map(({ id, timestamp, lastActivityAt }) => [id, timestamp, lastActivityAt]), [
+    ['reasoning', startedAt, startedAt + 300],
+    ['call', startedAt + 100, startedAt + 200],
+    ['legacy-reasoning', startedAt + 400, undefined],
+  ]);
+});
+
 for (const metadata of [true, false])
   test(`turn timing follows the latest human prompt across history pages (${metadata ? 'current' : 'legacy'} schema)`, async () => {
     const f = fixture();

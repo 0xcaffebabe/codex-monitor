@@ -5,7 +5,7 @@ import { preferredNewSessionWorkspace } from '../control/new-session-preferences
 import { sessionRows, type SessionGroup, type WorkspaceSession } from './session-list-model';
 import { useOverview } from './useOverview';
 import { useRealtime } from './useRealtime';
-import { useSessionList } from './useSessionList';
+import { useSessionList, type useWorkspaceRunningSessions } from './useSessionList';
 import type { ReactNode } from 'react';
 import type { ManagedWorkspace } from '../../workspaces';
 import { navigateWorkspace, subscribeNavigation } from '../../workspace-scope';
@@ -30,7 +30,12 @@ function tabFromParams(params: URLSearchParams) {
     : 'attention';
 }
 
-export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[], userId: string) {
+export function useWorkspace(
+  workspaceId: string,
+  workspaces: ManagedWorkspace[],
+  userId: string,
+  runningList: ReturnType<typeof useWorkspaceRunningSessions>,
+) {
   const [initialParams] = useState(() => new URLSearchParams(location.search));
   const [sidebarView, setSidebarView] = useState<'recent' | 'projects'>('recent'),
     [tab, setTab] = useState(() => tabFromParams(initialParams)),
@@ -57,13 +62,6 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
   const workspaceScope = project
     ? workspaceId
     : workspaces.some((workspace) => workspace.id === scope) ? scope : '';
-  const runningList = useSessionList({
-    query: '',
-    project: '',
-    tab: 'running',
-    subagents: false,
-    workspaces,
-  });
   const usingRunningList = tab === 'running' && !query && !workspaceScope && !subagents;
   const filteredList = useSessionList({
     query,
@@ -286,7 +284,6 @@ export function useWorkspace(workspaceId: string, workspaces: ManagedWorkspace[]
     searchRef,
     notify,
     loadList,
-    runningList,
     refreshSessionLists,
     loadOverview,
     loadOverviews,

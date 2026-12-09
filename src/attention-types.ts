@@ -17,6 +17,10 @@ export type AttentionRequest = {
   questions?: { text: string; options: string[] }[];
   createdAt: number;
 };
+export type PendingSessionInteraction = {
+  approval?: true;
+  questions?: NonNullable<AttentionRequest['questions']>;
+};
 export type AttentionReceipt = {
   id: string;
   threadId?: string;

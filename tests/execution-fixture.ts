@@ -74,3 +74,16 @@ export function appendExecutions(home: string, source: string, ...events: unknow
     events.map((event) => JSON.stringify(event) + '\n').join(''),
   );
 }
+
+export function appendContextUsage(home: string, sessionId: string, used: number, window: number) {
+  const at = Date.now();
+  appendExecutions(home, sessionId, {
+    type: 'event_msg',
+    timestamp: new Date(at).toISOString(),
+    payload: {
+      type: 'token_count',
+      info: { last_token_usage: { total_tokens: used }, model_context_window: window },
+    },
+  });
+  return at;
+}

@@ -483,7 +483,8 @@
   border-radius: 50%;
 }
 .status.running,
-.status.pending-approval {
+.status.pending-approval,
+.status.pending-input {
   padding: 1px 6px;
   border-radius: 5px;
 }
@@ -491,7 +492,8 @@
   color: var(--success);
   background: var(--success-bg);
 }
-.status.pending-approval {
+.status.pending-approval,
+.status.pending-input {
   color: var(--warning);
   background: var(--warning-bg);
 }

@@ -208,6 +208,10 @@
   font-size: var(--font-meta);
   overflow-wrap: anywhere;
 }
+.session-pending-questions {
+  max-height: 35%;
+  overflow: auto;
+}
 @media (min-width: 1360px) {
   .attention-grid {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);

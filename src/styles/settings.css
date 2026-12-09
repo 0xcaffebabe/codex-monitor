@@ -230,6 +230,22 @@
   min-height: 32px;
   padding: 7px 20px;
 }
+.access-settings > footer {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+.access-settings > footer > span {
+  flex: 1 0 140px;
+}
+.access-settings .settings-logout {
+  color: var(--danger);
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .access-settings > footer .secondary {
+    min-height: 44px;
+  }
+}
 .access-settings > .toast {
   position: static;
   transform: none;

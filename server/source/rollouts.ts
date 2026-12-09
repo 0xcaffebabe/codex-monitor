@@ -3,7 +3,7 @@ import { open } from 'node:fs/promises';
 import path from 'node:path';
 import type { SessionStatus, SessionTurnTiming, TimelineEvent } from '../../src/types.js';
 import { jsonLines } from '../jsonl.js';
-import { normalizeRecord, rolloutTurnStatus } from '../normalize.js';
+import { latestActivityTimestamp, normalizeRecord, rolloutTurnStatus } from '../normalize.js';
 import type { InternalSession } from './session.js';
 
 export function safeRolloutFile(home: string, file: string): string | null {
@@ -139,6 +139,7 @@ export class RolloutStore {
           const tool = byId.get(p.call_id);
           if (tool) {
             tool.status = 'completed';
+            tool.lastActivityAt = latestActivityTimestamp(tool.lastActivityAt, Date.parse(r.timestamp));
           }
           if (e?.kind !== 'user') continue;
         }
@@ -152,8 +153,16 @@ export class RolloutStore {
           !(previous?.kind === 'user' && previous.text === e.text)
         )
           turnTiming = { startedAt: e.timestamp, finishedAt: null };
-        if (byId.has(e.id)) Object.assign(byId.get(e.id)!, e);
-        else {
+        const existing = byId.get(e.id);
+        if (existing) {
+          if (existing.kind === e.kind && (e.kind === 'tool' || e.kind === 'reasoning')) {
+            e.lastActivityAt = latestActivityTimestamp(
+              existing.timestamp, existing.lastActivityAt, e.timestamp, e.lastActivityAt,
+            );
+            e.timestamp = existing.timestamp || e.timestamp;
+          }
+          Object.assign(existing, e);
+        } else {
           events.push(e);
           byId.set(e.id, e);
         }

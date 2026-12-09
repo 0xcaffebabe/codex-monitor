@@ -92,7 +92,9 @@ for (const viewport of [
     const input = detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
     await expect(input).toBeInViewport();
     await input.fill('窄屏主会话草稿');
-    const toolbar = detail.getByRole('button', { name: '子会话', exact: true });
+    const dock = page.getByRole('navigation', { name: '任务导航' });
+    const toolbar = dock.getByRole('button', { name: '子会话', exact: true });
+    await expect(detail.getByRole('button', { name: '子会话', exact: true })).toHaveCount(0);
     const back = detail.getByRole('button', { name: '返回会话列表' });
     await expect(toolbar).toHaveAccessibleDescription('12 条执行记录');
     if (viewport.width === 390) await page.unroute(listRequest);
@@ -100,11 +102,15 @@ for (const viewport of [
       await expect(control).toBeInViewport({ ratio: 1 });
       expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
-    const timer = (await detail.getByRole('timer').boundingBox())!;
-    expect((await toolbar.boundingBox())!.y).toBeGreaterThanOrEqual(timer.y + timer.height);
+    const buttons = dock.getByRole('button');
+    await expect(buttons).toHaveCount(3);
+    const boxes = await buttons.evaluateAll((elements) => elements.map((el) => el.getBoundingClientRect().toJSON()));
+    expect(boxes.map(({ y }) => y)).toEqual([boxes[0].y, boxes[0].y, boxes[0].y]);
+    expect(boxes[2].right).toBeLessThanOrEqual(viewport.width);
+    expect(boxes[2].x).toBeGreaterThanOrEqual(boxes[1].right);
     const timeline = detail.locator('.timeline-scroll');
     const before = (await timeline.boundingBox())!;
-    expect(before.y).toBeLessThan(130);
+    expect(before.y).toBeLessThan(160);
     expect(before.height).toBeGreaterThan(300);
     await desk.screenshot(info, 'main-node-session-mobile');
 
@@ -131,7 +137,7 @@ for (const viewport of [
     await expect(record).toBeInViewport({ ratio: 1 });
     expect((await record.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     const activity = card.locator('.main-node-record-status time');
-    const preview = card.locator('p + .main-node-record-preview:has(+ .main-node-record-status)');
+    const preview = card.locator('.main-node-record-preview');
     const delivery = card.locator('.main-node-record-delivery time');
     await expect(preview).toHaveText('这是执行节点的会话内容');
     await expect(activity).toHaveText('刚刚');
@@ -184,6 +190,13 @@ for (const viewport of [
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(viewport.width);
     await back.tap();
     await expect(source).toBeVisible();
+    await list.getByRole('link', { name: '检查旧版本会话解析', exact: true }).tap();
+    await expect(toolbar).toHaveAccessibleDescription('0 条执行记录');
+    await toolbar.tap();
+    await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
+    await records.getByRole('button', { name: '关闭执行记录' }).tap();
+    await expect(toolbar).toBeFocused();
+    await back.tap();
 
     await page.getByRole('button', { name: '新建会话', exact: true }).tap();
     await desk.startMainSession.tap();

@@ -269,7 +269,7 @@ export function createMonitorMcpTools(
     'codex_monitor_wait_for_turns',
     {
       description:
-        'Wait on Server for create/append requests across workspaces. Pass their workspaceId and requestId. Default all and 45000 ms. Stops on a turn outcome or an actionable state such as a blocker, offline node or missing turn proof. Use read_turn with the exact returned turnId.',
+        'Wait on Server for create/append requests across workspaces. Pass their workspaceId and requestId. Default all and 45000 ms. An exact turn awaiting approval or input immediately returns the full batch in either mode, including running items. Otherwise wait until all or any items are ready, according to mode. Use read_turn with the exact returned turnId.',
       inputSchema: turnWaitInputSchema,
       outputSchema: turnWaitOutputSchema,
       annotations: readOnly,

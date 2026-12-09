@@ -2,15 +2,16 @@ import { ChevronRight, X } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { mainNodeExecutionPreview } from '../../control-types';
 import { date, relative, time } from '../../shared/format';
-import { Status } from '../../shared/ui/Status';
+import { pendingStatus, Status } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import type { useTaskWatches } from '../attention/useTaskWatches';
+import { ContextUsageRing } from '../control/ContextUsageRing';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
-import { useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
+import { useExecutionInteraction, useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
 
 const unavailable = {
   offline: '目标节点离线',
@@ -106,6 +107,12 @@ export function MainNodeExecutionRecords({
                 state === 'available' && target.state === 'available' && target.session.latestActivity
                   ? mainNodeExecutionPreview(target.session.latestActivity.text)
                   : '';
+              const context = state === 'available' && target.state === 'available'
+                ? target.session.context
+                : undefined;
+              const status = state === 'available' && target.state === 'available'
+                ? pendingStatus(target.session.interaction) ?? session?.status
+                : session?.status;
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
               const updatedAt = session?.updatedAt ?? 0;
               const lastActive = new Date(updatedAt);
@@ -142,7 +149,7 @@ export function MainNodeExecutionRecords({
                           {state === 'source-offline' || target.state !== 'available'
                             ? '上次会话状态'
                             : '会话状态'}
-                          <Status status={session.status} />
+                          {status && <Status status={status} />}
                         </span>
                         {lastActive.getTime() > 0 && (
                           <time
@@ -154,6 +161,11 @@ export function MainNodeExecutionRecords({
                         )}
                       </div>
                     )}
+                    <div className="main-node-record-context">
+                      {context?.percent != null
+                        ? <ContextUsageRing context={context} showPercent />
+                        : <span>上下文 —</span>}
+                    </div>
                   </div>
                   <div className="main-node-record-delivery">
                     <span>投递 {dispatchCount} 次</span>
@@ -225,6 +237,7 @@ export function MainNodeExecutionDetail({
   taskWatches,
   onClose,
   onOpenOverview,
+  mobileTopbar,
   suspended = false,
 }: {
   execution: ExecutionSelection;
@@ -233,6 +246,7 @@ export function MainNodeExecutionDetail({
   taskWatches: ReturnType<typeof useTaskWatches>;
   onClose: () => void;
   onOpenOverview?: () => void;
+  mobileTopbar?: ReactNode;
   suspended?: boolean;
 }) {
   const [notice, setNotice] = useState('');
@@ -241,6 +255,7 @@ export function MainNodeExecutionDetail({
   const name = workspace?.name ?? workspaceName;
   const online = !!workspace?.online;
   const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online && !suspended });
+  const interaction = useExecutionInteraction(workspaceId, sessionId, online && !suspended && user.role === 'admin');
   const { page } = detail;
   useLayoutEffect(() => {
     mounted.current = true;
@@ -259,11 +274,13 @@ export function MainNodeExecutionDetail({
       hideHeader={mobile}
       onClose={onClose}
     >
+      {mobile && mobileTopbar}
       <Detail
         user={user}
         page={page}
         workspaceId={workspaceId}
         workspaceName={name}
+        pendingInteraction={interaction}
         showWorkspaceInHeader
         onBack={mobile ? onClose : undefined}
         backLabel="关闭执行会话详情"

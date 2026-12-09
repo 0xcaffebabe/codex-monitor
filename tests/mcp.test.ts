@@ -655,8 +655,10 @@ test('MCP batch waits share encrypted terminal reports and bind active input and
 test('MCP returns actionable approvals, structured input, failed delivery and cancellations without conflating turn failure or disconnect', async (t) => {
   const app = await setup(t);
   const a = await app.connect('actionable');
+  const b = await app.connect('parallel');
   const turns = holdFixtureTurns(a);
-  await until(() => !!a.client.notifications.completions.state());
+  const parallel = holdFixtureTurns(b);
+  await until(() => !!a.client.notifications.completions.state() && !!b.client.notifications.completions.state());
   const { token } = await app.issue();
   const workspaceId = a.workspaceId;
   const sessionId = ids.modern;
@@ -667,6 +669,21 @@ test('MCP returns actionable approvals, structured input, failed delivery and ca
   const requestId = randomUUID();
   await send(requestId);
   const turnId = turns.latest(sessionId);
+  const sibling = { workspaceId: b.workspaceId, requestId: randomUUID() };
+  const siblingStarted = await app.call(token, 'create_session', { ...sibling, projectId, prompt: 'independent' });
+  assert.equal(siblingStarted.state, 'succeeded');
+  assert.ok(siblingStarted.turnId);
+  const waitBatch = (timeoutMs = 1000) => app.call(token, 'wait_for_turns', {
+    requests: [{ workspaceId, requestId }, sibling], mode: 'all', timeoutMs,
+  });
+  const checkBlocker = async (kind: 'approval' | 'input') => {
+    const batch = await waitBatch();
+    assert.equal(batch.reason, 'condition_met');
+    assert.deepEqual(batch.results.map(({ status }: { status: string }) => status), ['blocked', 'running']);
+    assert.equal(batch.results[0].turnId, turnId);
+    assert.equal(batch.results[0].blocker.kind, kind);
+    assert.equal(batch.results[1].turnId, siblingStarted.turnId);
+  };
   const approval = new AbortController();
   t.after(() => approval.abort());
   const reply = a.control.approvals.request('item/commandExecution/requestApproval', {
@@ -674,7 +691,7 @@ test('MCP returns actionable approvals, structured input, failed delivery and ca
   }, approval.signal);
   void reply.catch(() => {});
   await a.client.notifications.poll();
-  assert.equal((await waitFor(requestId)).results[0].blocker.kind, 'approval');
+  await checkBlocker('approval');
   approval.abort();
   a.local.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)').run(
     sessionId, turnId, randomUUID(), 1000, Date.now(),
@@ -682,7 +699,7 @@ test('MCP returns actionable approvals, structured input, failed delivery and ca
     null, null,
   );
   await a.client.notifications.poll();
-  assert.equal((await waitFor(requestId)).results[0].blocker.kind, 'input');
+  await checkBlocker('input');
   const queued = randomUUID();
   assert.equal((await send(queued, true)).state, 'queued');
   assert.equal((await waitFor(queued, 50)).results[0].status, 'pending_delivery');
@@ -692,6 +709,10 @@ test('MCP returns actionable approvals, structured input, failed delivery and ca
   turns.status(sessionId, turnId, 'failed');
   await a.client.notifications.poll();
   assert.equal((await waitFor(requestId)).results[0].status, 'failed');
+  assert.equal((await waitBatch(50)).reason, 'timed_out');
+  parallel.status(siblingStarted.sessionId, siblingStarted.turnId, 'completed');
+  await b.client.notifications.poll();
+  assert.deepEqual((await waitBatch()).results.map(({ status }: { status: string }) => status), ['failed', 'completed']);
   const failed = randomUUID();
   a.control.send = async () => { throw new ControlError('fixture rejected the send'); };
   assert.equal((await send(failed)).state, 'failed');

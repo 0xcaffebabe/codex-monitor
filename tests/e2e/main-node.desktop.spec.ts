@@ -74,7 +74,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   });
   const entry = card.getByRole('button', { name: executionTitle, exact: true });
   const status = card.getByText('进行中', { exact: true });
-  const preview = card.locator('p + .main-node-record-preview:has(+ .main-node-record-status)');
+  const preview = card.locator('.main-node-record-preview');
   const activity = card.locator('.main-node-record-status time');
   const delivery = card.locator('.main-node-record-delivery time');
   const deliveryDateTime = new Date(firstDispatch + 1000).toISOString();
@@ -383,7 +383,7 @@ test('Main Node persists a fixed project and creates and continues only on that 
 
   await page.reload();
   await expect(page.getByText('测试回复：更新检查结果')).toBeVisible();
-  await page.getByRole('button', { name: '退出登录' }).click();
+  await signedIn.account.logOut();
   await signedIn.account.logIn(monitor.credentials);
   await expect(page.getByText('测试回复：更新检查结果')).toBeVisible();
   await page.getByRole('button', { name: '系统设置' }).click();
@@ -482,13 +482,12 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await expect(page.getByText('请联系管理员配置工作空间和项目。')).toBeVisible();
   await expect(page.getByRole('button', { name: '配置工作空间和项目' })).toHaveCount(0);
 
-  const logout = page.getByRole('button', { name: '退出登录', exact: true });
-  await logout.click();
+  await signedIn.account.logOut();
   await signedIn.account.logIn(monitor.credentials);
   await page.getByRole('button', { name: '配置工作空间和项目' }).click();
   await saveTarget(page, local.id);
   await page.getByTitle('关闭设置').click();
-  await logout.click();
+  await signedIn.account.logOut();
   await signedIn.account.logIn(viewer);
   const returnHome = page.getByRole('link', { name: '返回监控首页' });
   await returnHome.click();
@@ -498,7 +497,10 @@ test('viewers can read the configured project and see when it becomes unavailabl
     page.getByRole('region', { name: '会话详情' }).getByRole('heading', { name: localTitle }),
   ).toBeVisible();
   await expect(page.getByRole('textbox', { name: '发送给 Codex 的消息' })).toHaveCount(0);
-  await expect(page.getByRole('button', { name: '系统设置' })).toHaveCount(0);
+  await page.getByRole('button', { name: '系统设置', exact: true }).click();
+  await expect(settings.getByRole('tab', { name: 'Main Node', exact: true })).toHaveCount(0);
+  await expect(settings.getByRole('button', { name: '退出登录', exact: true })).toBeVisible();
+  await page.getByTitle('关闭设置').click();
   await expect(page.getByRole('link', { name: '新建主会话' })).toHaveCount(0);
 
   await page

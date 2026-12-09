@@ -100,7 +100,11 @@ function UpdateConfirmation({
   );
 }
 
-function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: WorkspacesModel }) {
+function ClientRow({ workspace, model, runningCount }: {
+  workspace: ManagedWorkspace;
+  model: WorkspacesModel;
+  runningCount: number | null;
+}) {
   const [name, setName] = useState(workspace.name);
   const [confirming, setConfirming] = useState<'rotate' | 'remove' | 'update' | ''>('');
   const [cleaning, setCleaning] = useState(false);
@@ -161,7 +165,7 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
           <span>最后连接 {relative(workspace.lastSeen)}</span>
         )}
       </p>
-      <ResourceMetrics workspace={workspace} unavailable={!!model.error} />
+      <ResourceMetrics workspace={workspace} unavailable={!!model.error} runningCount={runningCount} />
       <code className="client-id">{workspace.id}</code>
       <div className="client-actions">
         <input
@@ -262,7 +266,10 @@ function ClientRow({ workspace, model }: { workspace: ManagedWorkspace; model: W
   );
 }
 
-export function ClientManager({ model }: { model: WorkspacesModel }) {
+export function ClientManager({ model, runningCounts }: {
+  model: WorkspacesModel;
+  runningCounts: ReadonlyMap<string, number>;
+}) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [confirmingServerUpdate, setConfirmingServerUpdate] = useState(false);
   const [confirmingClientUpdates, setConfirmingClientUpdates] = useState(false);
@@ -439,7 +446,12 @@ export function ClientManager({ model }: { model: WorkspacesModel }) {
           </section>
         )}
         {model.workspaces.map((workspace) => (
-          <ClientRow key={workspace.id} workspace={workspace} model={model} />
+          <ClientRow
+            key={workspace.id}
+            workspace={workspace}
+            model={model}
+            runningCount={runningCounts.get(workspace.id) ?? null}
+          />
         ))}
       </div>
     </dialog>

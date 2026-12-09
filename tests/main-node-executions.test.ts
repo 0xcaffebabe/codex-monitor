@@ -14,6 +14,7 @@ import { CodexSource } from '../server/source.js';
 import type { MainNodeExecutions, MainNodeSettings } from '../src/control-types.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import {
+  appendContextUsage,
   appendExecutions,
   executionEvent,
   executionLog,
@@ -173,6 +174,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const parentUpdatedAt = Date.now() - 30_000;
   const targetSummary = { title: '更新任务台布局', project: 'codex-monitor', status: 'running' };
   const latestActivity = { text: '正在核对目标工作空间。', occurredAt: Date.now() };
+  const context = { usedTokens: 48_000, limitTokens: 120_000, percent: 40 };
   main.state.prepare('UPDATE threads SET cwd=?,updated_at_ms=? WHERE id=?')
     .run(sourceProject, parentUpdatedAt, ids.modern);
   main.hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=?')
@@ -182,6 +184,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
     .run(path.join(worker.root, 'codex-monitor'), targetSummary.title, targetUpdatedAt, ids.modern);
   worker.hist.prepare('UPDATE thread_items SET item_json=?,created_at_ms=? WHERE thread_id=? AND item_id=?')
     .run(JSON.stringify({ type: 'agentMessage', phase: 'commentary', text: latestActivity.text }), latestActivity.occurredAt, ids.modern, 'agent-1');
+  const contextAt = appendContextUsage(worker.home, ids.modern, context.usedTokens, context.limitTokens);
   const config = {
     ...main.config,
     dataDir: path.join(main.root, 'central'),
@@ -252,7 +255,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const parents = prefix.slice(0, -1);
   const summaryPath = `/api/sessions/${ids.modern}/main-node-execution-target`;
   const activityPath = `${summaryPath}?includeUpdatedAt=1`;
-  const previewPath = `${activityPath}&includeLatestActivity=1`;
+  const previewPath = `${activityPath}&includeLatestActivity=1&includeContext=1`;
   const expectedCounts = {
     state: 'available',
     counts: { [ids.modern]: { count: 1, limited: false } },
@@ -310,11 +313,44 @@ test('Main Node execution API enforces the configured source and obtains a scope
         dispatchedAt: firstDispatch,
         target: {
           state: 'available',
-          session: { ...targetSummary, updatedAt: targetUpdatedAt, latestActivity },
+          session: {
+            ...targetSummary, updatedAt: targetUpdatedAt, latestActivity,
+            context: { ...context, updatedAt: contextAt },
+          },
         },
       },
     ],
   });
+  const detail = await (await get(`/api/workspaces/${to.workspace.id}/sessions/${ids.modern}`)).json();
+  assert.equal(detail.context.percent, context.percent);
+  assert.equal(detail.context.updatedAt, contextAt);
+
+  const attentionRoute = `/api/workspaces/${to.workspace.id}/sessions/${ids.modern}/attention`;
+  const question = { text: '确认发布方式', options: ['创建 PR', '直接推送'] };
+  const questionItem = (title: string) => JSON.stringify({
+    type: 'agentMessage', questions: [{ title, options: question.options }],
+  });
+  const questionAt = Date.now();
+  const olderTurnQuestion = '此前轮次的问题';
+  worker.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)').run(
+    ids.modern, 'previous-turn', 'old-question', 100, questionAt, questionItem(olderTurnQuestion), null, null,
+  );
+  worker.hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?)').run(
+    ids.modern, 'live-question', 99, questionAt, questionItem(question.text),
+  );
+  const interaction = { questions: [question] };
+  assert.equal((await get(attentionRoute, '')).status, 401);
+  assert.equal((await get(attentionRoute)).status, 403);
+  assert.deepEqual(await (await get(attentionRoute, owner.token)).json(), { interaction });
+  const addressed = (await (await get(executions, owner.token)).json()) as MainNodeExecutions;
+  assert.equal(addressed.state, 'available');
+  const addressedTarget = addressed.records[0]?.target;
+  assert.equal(addressedTarget?.state, 'available');
+  assert.deepEqual(addressedTarget.session.interaction, interaction);
+  const readOnly = await (await get(executions)).text();
+  assert.ok(!readOnly.includes('interaction') && !readOnly.includes(question.text));
+  worker.hist.prepare('DELETE FROM thread_realtime_items WHERE item_id=?').run('live-question');
+  assert.deepEqual(await (await get(attentionRoute, owner.token)).json(), {});
 
   const forward = monitor.gateway.requestJson.bind(monitor.gateway);
   const active = { running: true, updatedAt: targetUpdatedAt };
@@ -337,6 +373,9 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(scoped.sessions[0].status, 'completed');
   assert.equal(scoped.sessions[0].updatedAt, parentUpdatedAt);
   assert.deepEqual(scoped.sessions[0].executionActivity, active);
+  assert.deepEqual(scoped.sessions[0].executionProjects, {
+    locations: ['mac-mini fixture / codex-monitor'], total: 1,
+  });
   const rawParent = await (await get(`/api/workspaces/${from.workspace.id}/sessions/${ids.modern}`)).json();
   assert.equal(rawParent.session.status, 'completed');
   assert.equal(rawParent.session.updatedAt, parentUpdatedAt);
@@ -364,6 +403,16 @@ test('Main Node execution API enforces the configured source and obtains a scope
   });
   oldTarget.mock.restore();
 
+  const previousBatch = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[0] === to.workspace.id && args[3].includes('includeProject=1')
+      ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  const previousList = await (await get(parents + '?status=running')).json();
+  assert.equal(previousList.total, 1);
+  assert.deepEqual(previousList.sessions[0].executionActivity, active);
+  assert.equal(previousList.sessions[0].executionProjects, undefined);
+  previousBatch.mock.restore();
+
   const oldSource = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[0] === from.workspace.id && args[3].includes('includeTargets=1')
       ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
@@ -384,6 +433,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
     { target: { ...targetSummary, latestActivity: { ...latestActivity, text: ' ' } } },
     { target: { ...targetSummary, latestActivity: { ...latestActivity, occurredAt: -1 } } },
     { target: { ...targetSummary, latestActivity: { ...latestActivity, text: 'a'.repeat(1000) } } },
+    { target: { ...targetSummary, context: { ...context, limitTokens: null, updatedAt: contextAt } } },
   ]) {
     const responseOverride = t.mock.method(
       monitor.gateway,
@@ -434,6 +484,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const hidden = (await (await get(executions)).json()) as MainNodeExecutions;
   assert.equal(hidden.state, 'available');
   assert.deepEqual(hidden.records[0]?.target, { state: 'missing-session' });
+  assert.equal((await get(attentionRoute, owner.token)).status, 404);
   await mainClient.close();
   mainClient = undefined;
   await until(

@@ -26,7 +26,11 @@ export class AccountPage {
   }
 
   async logOut() {
-    await this.page.getByTitle('退出登录', { exact: true }).click();
+    const settings = this.page.getByRole('dialog', { name: '设置与访问管理', exact: true });
+    if (!(await settings.isVisible())) {
+      await this.page.getByRole('button', { name: /^(系统设置|设置与访问管理)$/ }).click();
+    }
+    await settings.getByRole('button', { name: '退出登录', exact: true }).click();
   }
 
   private async fillCredentials(credentials: Credentials) {

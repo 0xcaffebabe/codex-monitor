@@ -1,25 +1,20 @@
-import { ListFilter } from 'lucide-react';
-import { useMemo, useRef, useState } from 'react';
-import type { MainNodeTarget } from '../../control-types';
+import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import type { MainNodeSession, MainNodeTarget } from '../../control-types';
 import { Popover } from '../../shared/ui/Popover';
-import type { Session, User } from '../../types';
+import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { useAttention } from '../attention/useAttention';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { RunningOverviewDialog } from '../workspace/RunningOverview';
 import { overviewTasks, taskKey } from '../workspace/running-overview-model';
-import { sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
+import { ExecutionCount, executionCountDescription, sessionExecutionCount } from './ExecutionCount';
 import {
   MainNodeExecutionDetail,
   MainNodeExecutionRecords,
-  MainNodeExecutionTrigger,
 } from './MainNodeExecutionRecords';
-import { MainNodeSessionFilters } from './MainNodeSessionList';
 import { isMainNodeSession } from './useMainNode';
 import type { ExecutionSelection } from './useMainNodeExecutions';
-import { useLinkedMainNodeSession, type useMainNodeSessionList } from './useMainNodeSessionList';
-
-type OverviewParent = { session: Session; count: ExecutionCountProps; pendingApproval?: boolean };
+import { useLinkedRunningMainNodeSession, type useMainNodeRunningSessions } from './useMainNodeSessionList';
 
 export function MainNodeOverview({
   user,
@@ -28,7 +23,7 @@ export function MainNodeOverview({
   workspaces,
   list,
   selected,
-  selectedParent,
+  executionTopbar,
   canSend,
   composeUrl,
   taskWatches,
@@ -39,18 +34,16 @@ export function MainNodeOverview({
   target: MainNodeTarget;
   workspace: ManagedWorkspace | null;
   workspaces: ManagedWorkspace[];
-  list: ReturnType<typeof useMainNodeSessionList>;
+  list: ReturnType<typeof useMainNodeRunningSessions>;
   selected?: string;
-  selectedParent?: OverviewParent;
+  executionTopbar?: (workspaceId: string, label: string) => ReactNode;
   canSend: boolean;
   composeUrl: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
 }) {
-  const searchRef = useRef<HTMLInputElement>(null);
-  const [parent, setParent] = useState<OverviewParent>();
-  const [execution, setExecution] = useState<ExecutionSelection>();
+  const [ready, setReady] = useState(false);
   const online = !!workspace?.online;
   const sources = useMemo(() => (workspace ? [workspace] : []), [workspace]);
   const attention = useAttention(sources, user.id);
@@ -58,53 +51,32 @@ export function MainNodeOverview({
     overviewTasks(attention.groups).map((task) => [taskKey(task), task]),
   );
   const linkedId =
-    list.filter === 'all' && !list.query && !list.sessions.some(({ id }) => id === selected)
+    online && list.sessions.length < list.total && !list.sessions.some(({ id }) => id === selected)
       ? selected
       : undefined;
-  const linked = useLinkedMainNodeSession(
-    target,
-    workspace,
-    list.total === undefined ? undefined : linkedId,
+  const linked = useLinkedRunningMainNodeSession(target, workspace, linkedId);
+  const loadingLinkedParent = !ready && !!linkedId && !linked.session && linked.busy;
+  const parents = new Map(
+    [...(linked.session ? [linked.session] : []), ...list.sessions]
+      .filter((session) => !session.archived && isMainNodeSession(session, target.projectPath))
+      .map((session) => [session.id, session]),
   );
-  const loadingLinkedParent =
-    !!linkedId && online && !linked.session &&
-    (list.total === undefined ? list.busy : linked.busy);
-  const parents = new Map<string, OverviewParent>();
-  if (linkedId && linked.session) {
-    parents.set(linkedId, {
-      session: linked.session,
-      count: sessionExecutionCount(linked.session, online, linked.cached),
-      pendingApproval: online && linked.session.hasPendingApproval,
-    });
-  } else if (linkedId && !online && selectedParent) {
-    parents.set(linkedId, selectedParent);
-  }
-  for (const { session } of list.rows) {
-    if (!isMainNodeSession(session, target.projectPath)) continue;
-    parents.set(session.id, {
-      session,
-      count: sessionExecutionCount(session, online, list.cached),
-      pendingApproval: online && session.hasPendingApproval,
-    });
-  }
   const tasks = workspace && !loadingLinkedParent
-    ? [...parents.values()].map(({ session, pendingApproval }) => {
+    ? [...parents.values()].map((session) => {
         const task = { workspace, session };
         const live = taskAttention.get(taskKey(task));
         return {
           ...task,
-          approval: pendingApproval || live?.approval ? (true as const) : undefined,
+          approval: session.hasPendingApproval || live?.approval ? (true as const) : undefined,
           questions: live?.questions,
         };
       })
     : [];
-  const currentParent = parent && (parents.get(parent.session.id) ?? parent);
-  const loadMore =
-    online &&
-    !list.cached &&
-    !list.error &&
-    list.total !== undefined &&
-    list.rows.length < list.total;
+  const loaded = list.workspaceTotals.has(target.workspaceId) && !loadingLinkedParent;
+  useEffect(() => {
+    if (loaded) setReady(true);
+  }, [loaded]);
+  const loadMore = online && !list.error && list.sessions.length < list.total;
   const empty = list.error ? (
     <div role="alert">
       {list.error}{' '}
@@ -114,7 +86,9 @@ export function MainNodeOverview({
     </div>
   ) : (
     <span role="status">
-      {list.busy || loadingLinkedParent ? '正在读取主会话…' : online ? '没有匹配的主会话。' : '节点连接后将读取主会话。'}
+      {list.listBusy || loadingLinkedParent
+        ? '正在读取主会话…'
+        : online ? '暂无运行中的主会话。' : '节点连接后将读取主会话。'}
     </span>
   );
 
@@ -136,68 +110,87 @@ export function MainNodeOverview({
         id: `main-node.${target.revision}`,
         tasks,
         initialTask: selected ? JSON.stringify([target.workspaceId, selected]) : undefined,
-        controls: (
-          <Popover
-            label="筛选主会话"
-            displayLabel="筛选"
-            icon={<ListFilter size={16} aria-hidden="true" />}
-            className="main-node-overview-filter"
-            active={!!list.query || list.filter !== 'all'}
-            placement="below"
-          >
-            {() => <MainNodeSessionFilters list={list} searchRef={searchRef} />}
-          </Popover>
-        ),
+        total: list.total,
         empty,
         loadMore: loadMore ? () => void list.loadList(true) : undefined,
-        loadingMore: list.busy,
+        loadingMore: list.listBusy,
         paneOptions: (sessionId) => {
           const item = parents.get(sessionId);
           return {
             acceptsSession: (session) => !!item && isMainNodeSession(session, target.projectPath),
-            displayActivity: item?.session,
+            displayActivity: item,
             canSend,
             messageUrl: `${composeUrl}/${sessionId}/messages`,
             draftKey: `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}`,
             headerActions: item && (
-              <MainNodeExecutionTrigger
-                executionCount={item.count}
-                open={currentParent?.session.id === sessionId}
-                onOpen={() => setParent(item)}
+              <OverviewExecutionPopover
+                session={item}
+                revision={target.revision}
+                online={online}
+                workspaces={workspaces}
+                user={user}
+                taskWatches={taskWatches}
+                executionTopbar={executionTopbar}
               />
             ),
           };
         },
       }}
+    />
+  );
+}
+
+type OverviewExecutionProps = {
+  session: MainNodeSession;
+  revision: string;
+  online: boolean;
+  workspaces: ManagedWorkspace[];
+  user: User;
+  taskWatches: ReturnType<typeof useTaskWatches>;
+  executionTopbar?: (workspaceId: string, label: string) => ReactNode;
+};
+
+function OverviewExecutionPopover(props: OverviewExecutionProps) {
+  const count = sessionExecutionCount(props.session, props.online, false);
+  return (
+    <Popover
+      label="子会话"
+      panelLabel="执行记录"
+      description={executionCountDescription(count)}
+      suffix={<ExecutionCount {...count} />}
+      className="main-node-children-trigger"
+      panelClassName="main-node-execution-popover"
+      placement="auto"
     >
-      {currentParent && (
-        <MainNodeExecutionRecords
-          key={currentParent.session.id}
-          revision={target.revision}
-          sessionId={currentParent.session.id}
-          sessionTitle={currentParent.session.title || '未命名会话'}
-          online={online}
-          executionCount={currentParent.count}
-          sheet={{
-            open: true,
-            onClose: () => {
-              setExecution(undefined);
-              setParent(undefined);
-            },
-          }}
-          onOpen={setExecution}
-        />
-      )}
+      {(_, open) => open && <OverviewExecutionList {...props} />}
+    </Popover>
+  );
+}
+
+function OverviewExecutionList({ session, revision, online, workspaces, user, taskWatches, executionTopbar }: OverviewExecutionProps) {
+  const [execution, setExecution] = useState<ExecutionSelection>();
+  const workspace = execution && workspaces.find(({ id }) => id === execution.workspaceId);
+  const title = session.title || '未命名会话';
+  return (
+    <>
+      <p className="main-node-execution-popover-title" title={title}>{title}</p>
+      <MainNodeExecutionRecords
+        revision={revision}
+        sessionId={session.id}
+        online={online}
+        executionCount={sessionExecutionCount(session, online, false)}
+        onOpen={setExecution}
+      />
       {execution && (
         <MainNodeExecutionDetail
-          key={JSON.stringify([execution.workspaceId, execution.sessionId])}
           execution={execution}
-          workspace={workspaces.find(({ id }) => id === execution.workspaceId)}
+          workspace={workspace}
           user={user}
           taskWatches={taskWatches}
           onClose={() => setExecution(undefined)}
+          mobileTopbar={executionTopbar?.(execution.workspaceId, workspace?.name ?? execution.workspaceName)}
         />
       )}
-    </RunningOverviewDialog>
+    </>
   );
 }

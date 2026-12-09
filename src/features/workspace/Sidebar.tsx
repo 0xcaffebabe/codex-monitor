@@ -3,7 +3,6 @@ import {
   ArrowUpRight,
   Layers3,
   LoaderCircle,
-  LogOut,
   Moon,
   ListTodo,
   Monitor,
@@ -27,7 +26,6 @@ import { WorkspaceProps } from './useWorkspace';
 
 export function Sidebar({
   user,
-  onLogout,
   dark,
   setDark,
   model,
@@ -207,9 +205,6 @@ export function Sidebar({
             onClick={() => setDark(!dark)}
           >
             {dark ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
-          <button className="icon-button" title="退出登录" onClick={onLogout}>
-            <LogOut size={16} />
           </button>
         </div>
       </div>

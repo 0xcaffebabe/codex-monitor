@@ -39,7 +39,12 @@ export type MainNodeLatestActivity = { text: string; occurredAt: number };
 export type MainNodeExecutionTarget = Pick<
   import('./types').Session,
   'title' | 'project' | 'status'
-> & { updatedAt?: number; latestActivity?: MainNodeLatestActivity };
+> & {
+  updatedAt?: number;
+  latestActivity?: MainNodeLatestActivity;
+  context?: import('./types').SessionContext;
+  interaction?: import('./attention-types').PendingSessionInteraction;
+};
 
 export type MainNodeExecution = MainNodeExecutionLink & {
   workspaceName: string | null;
@@ -58,11 +63,13 @@ export type MainNodeExecutions =
 
 export type MainNodeExecutionCount = { count: number; limited: boolean };
 export type MainNodeExecutionActivity = { running: boolean; updatedAt?: number };
+export type MainNodeExecutionProjects = { locations: string[]; total: number };
 export type MainNodeExecutionCounts =
   | {
       state: 'available';
       counts: Record<string, MainNodeExecutionCount>;
       activities?: Record<string, MainNodeExecutionActivity>;
+      projects?: Record<string, MainNodeExecutionProjects>;
     }
   | MainNodeExecutionSourceUnavailable;
 
@@ -70,6 +77,7 @@ export type MainNodeSession = import('./types').Session & {
   executionState: MainNodeExecutionCounts['state'];
   executionCount?: MainNodeExecutionCount;
   executionActivity?: MainNodeExecutionActivity;
+  executionProjects?: MainNodeExecutionProjects;
 };
 
 export function mainNodeSessionPresentation<T extends { status?: import('./types').SessionStatus; updatedAt: number }>(

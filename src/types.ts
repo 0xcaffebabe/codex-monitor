@@ -55,6 +55,7 @@ export interface TimelineEvent {
   id: string;
   kind: 'user' | 'assistant' | 'tool' | 'reasoning' | 'system' | 'plan';
   timestamp: number;
+  lastActivityAt?: number;
   text: string;
   name?: string;
   title?: string;

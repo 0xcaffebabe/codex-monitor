@@ -65,7 +65,11 @@ export class InputRequestReader {
     private rollouts: RolloutStore,
   ) {}
 
-  async read(sessions: InternalSession[], since: number) {
+  async current(session: InternalSession) {
+    return (await this.read([session], session.createdAt, true)).at(-1)?.questions;
+  }
+
+  async read(sessions: InternalSession[], since: number, currentTurnOnly = false) {
     const requests = new Map<string, SessionInputRequest>();
     const history = this.databases.history;
     const itemType = this.databases.historyColumns.has('item_type')
@@ -79,9 +83,11 @@ export class InputRequestReader {
       requests.set(key, { key, session, requestId: id, createdAt: at, questions, turnId });
     };
     for (const session of sessions) {
+      const latestTurn = currentTurnOnly ? session.latestTurn : undefined;
       if (
         session.subagent ||
         session.archived ||
+        (latestTurn && ['completed', 'failed', 'interrupted'].includes(session.status)) ||
         (session.status !== 'running' && session.updatedAt < since - 15000)
       )
         continue;
@@ -97,10 +103,11 @@ export class InputRequestReader {
               'name',json_extract(item_json,'$.name'),'status',json_extract(item_json,'$.status'),
               'arguments',json_extract(item_json,'$.arguments')) END AS request_json
           FROM thread_items WHERE thread_id=? AND created_at_ms>=?
+          ${latestTurn ? 'AND turn_id=?' : ''}
           AND lower(replace(${itemType},'_','')) IN ('agentmessage','dynamictoolcall')
           ORDER BY rollout_ordinal`,
           )
-          .all(session.id, since);
+          .all(session.id, since, ...(latestTurn ? [latestTurn] : []));
         let lastUser = Number(
           history
             .prepare(
@@ -138,9 +145,12 @@ export class InputRequestReader {
           }
         }
         try {
+          const liveTurn = this.databases.realtimeColumns.has('turn_id')
+            ? "coalesce(turn_id,json_extract(item_json,'$.turnId'))"
+            : "json_extract(item_json,'$.turnId')";
           const live = history
             .prepare(
-            `SELECT item_id,rollout_ordinal,created_at_ms,json_extract(item_json,'$.turnId') AS turn_id,
+            `SELECT item_id,rollout_ordinal,created_at_ms,${liveTurn} AS turn_id,
             json_object('type',json_extract(item_json,'$.type'),'questions',json_extract(item_json,'$.questions')) AS request_json
             FROM thread_realtime_items WHERE thread_id=? AND created_at_ms>=?
             AND lower(replace(json_extract(item_json,'$.type'),'_',''))='agentmessage'`,
@@ -150,12 +160,14 @@ export class InputRequestReader {
             if (Number(row.rollout_ordinal) <= lastUser) continue;
             try {
             const previous = requests.get(`input:${session.id}:${row.item_id}`);
-            add(
+              const turnId = typeof row.turn_id === 'string' ? row.turn_id : previous?.turnId;
+              if (latestTurn && turnId && turnId !== latestTurn) continue;
+              add(
                 session,
                 String(row.item_id),
                 Number(row.created_at_ms),
                 inputQuestions(JSON.parse(String(row.request_json))),
-              typeof row.turn_id === 'string' ? row.turn_id : previous?.turnId,
+                turnId,
               );
             } catch {
               /* Realtime projections are replaced by the persisted item with the same ID. */
@@ -231,7 +243,10 @@ export class InputRequestReader {
           /* Concurrent partial JSONL writes are retried on the next poll. */
         }
       }
-      for (const request of pending.values()) requests.set(request.key, request);
+      for (const request of pending.values()) {
+        if (!currentTurnOnly || !request.turnId || request.turnId === turnId)
+          requests.set(request.key, request);
+      }
     }
     return [...requests.values()].sort((a, b) => a.createdAt - b.createdAt);
   }
