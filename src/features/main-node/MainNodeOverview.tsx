@@ -17,7 +17,7 @@ import {
 import { MainNodeSessionFilters } from './MainNodeSessionList';
 import { isMainNodeSession } from './useMainNode';
 import type { ExecutionSelection } from './useMainNodeExecutions';
-import type { useMainNodeSessionList } from './useMainNodeSessionList';
+import { useLinkedMainNodeSession, type useMainNodeSessionList } from './useMainNodeSessionList';
 
 type OverviewParent = { session: Session; count: ExecutionCountProps; pendingApproval?: boolean };
 
@@ -57,7 +57,28 @@ export function MainNodeOverview({
   const taskAttention = new Map(
     overviewTasks(attention.groups).map((task) => [taskKey(task), task]),
   );
+  const linkedId =
+    list.filter === 'all' && !list.query && !list.sessions.some(({ id }) => id === selected)
+      ? selected
+      : undefined;
+  const linked = useLinkedMainNodeSession(
+    target,
+    workspace,
+    list.total === undefined ? undefined : linkedId,
+  );
+  const loadingLinkedParent =
+    !!linkedId && online && !linked.session &&
+    (list.total === undefined ? list.busy : linked.busy);
   const parents = new Map<string, OverviewParent>();
+  if (linkedId && linked.session) {
+    parents.set(linkedId, {
+      session: linked.session,
+      count: sessionExecutionCount(linked.session, online, linked.cached),
+      pendingApproval: online && linked.session.hasPendingApproval,
+    });
+  } else if (linkedId && !online && selectedParent) {
+    parents.set(linkedId, selectedParent);
+  }
   for (const { session } of list.rows) {
     if (!isMainNodeSession(session, target.projectPath)) continue;
     parents.set(session.id, {
@@ -66,16 +87,7 @@ export function MainNodeOverview({
       pendingApproval: online && session.hasPendingApproval,
     });
   }
-  // A detail link can point past the first page of the unfiltered project list.
-  if (
-    selectedParent &&
-    list.filter === 'all' &&
-    !list.query &&
-    !parents.has(selectedParent.session.id)
-  ) {
-    parents.set(selectedParent.session.id, selectedParent);
-  }
-  const tasks = workspace
+  const tasks = workspace && !loadingLinkedParent
     ? [...parents.values()].map(({ session, pendingApproval }) => {
         const task = { workspace, session };
         const live = taskAttention.get(taskKey(task));
@@ -102,7 +114,7 @@ export function MainNodeOverview({
     </div>
   ) : (
     <span role="status">
-      {list.busy ? '正在读取主会话…' : online ? '没有匹配的主会话。' : '节点连接后将读取主会话。'}
+      {list.busy || loadingLinkedParent ? '正在读取主会话…' : online ? '没有匹配的主会话。' : '节点连接后将读取主会话。'}
     </span>
   );
 

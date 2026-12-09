@@ -1,4 +1,5 @@
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Locator } from '@playwright/test';
@@ -9,7 +10,7 @@ import {
   observeMainNodeExecutionReads,
   openMainNodeList,
 } from './main-node-sessions-fixture.js';
-import { expect, test } from './monitor.js';
+import { expect, localTitle, test } from './monitor.js';
 
 const more = { name: '更多会话操作', exact: true };
 const outlineButton = { name: '展开对话目录', exact: true };
@@ -58,6 +59,68 @@ async function jumpToFirstPrompt(detail: Locator, outline: Locator, prompt: stri
   await expect(detail.getByText(prompt, { exact: true })).toBeVisible();
   await expect(detail.getByRole('button', outlineButton)).toBeFocused();
 }
+
+test('Main Node restores a linked parent beyond the first batch on mobile', async ({
+  page,
+  signedIn: _signedIn,
+  local,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const project = path.join(local.data.root, 'project');
+  const now = Math.floor(Date.now() / 1000);
+  local.data.state
+    .prepare('UPDATE threads SET updated_at=?, updated_at_ms=? WHERE id=?')
+    .run(now - 120, (now - 120) * 1000, ids.archived);
+  local.data.state
+    .prepare('UPDATE threads SET cwd=? WHERE id=?')
+    .run(path.join(local.data.root, 'other-project'), ids.outside);
+  const insert = local.data.state.prepare(`
+    INSERT INTO threads
+      (id, title, cwd, rollout_path, created_at, updated_at, updated_at_ms, archived, tokens_used, source, history_mode)
+    VALUES (?, ?, ?, '', ?, ?, ?, 1, 0, 'vscode', 'legacy')
+  `);
+  for (let index = 0; index < 60; index++) {
+    const at = now - index - 1;
+    insert.run(randomUUID(), `较新的归档主会话 ${index + 1}`, project, at, at, at * 1000);
+  }
+
+  const list = await openMainNodeList(page, local.id);
+  await expect(list.getByText('63 条', { exact: true })).toBeVisible();
+  await expect(list.getByRole('link', { name: /已归档的历史会话/ })).toHaveCount(0);
+  const detailReads = new Set<string>();
+  page.on('request', (request) => {
+    const match = new URL(request.url()).pathname.match(
+      /^\/api\/workspaces\/local\/sessions\/([a-f0-9-]{36})$/,
+    );
+    if (match && request.method() === 'GET') detailReads.add(match[1]);
+  });
+  const reads = observeMainNodeExecutionReads(page);
+  const url = new URL('/main-node', page.url());
+  url.search = new URLSearchParams({ workspace: local.id, session: ids.archived, overview: '1' }).toString();
+  await page.goto(url.toString());
+
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  const pane = overview.getByRole('region');
+  await expect(pane.getByRole('heading', { name: '已归档的历史会话', exact: true })).toBeVisible();
+  await expect(pane.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
+  const switcher = overview.getByRole('navigation', { name: '全览会话' });
+  await expect(switcher.getByRole('button', { name: /已归档的历史会话/ })).toHaveAttribute(
+    'aria-current', 'true',
+  );
+  expect(detailReads).toEqual(new Set([ids.archived]));
+  expect(reads).toEqual([]);
+  await pane.getByRole('button', { name: '子会话', exact: true }).tap();
+  await expect(overview.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
+  expect(reads).toEqual([{ parentId: ids.archived, offset: 0 }]);
+
+  url.searchParams.set('session', ids.outside);
+  detailReads.clear();
+  await page.goto(url.toString());
+  await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
+  await expect(pane.getByText('已接入本机会话。', { exact: true })).toBeVisible();
+  expect(detailReads).toEqual(new Set([ids.modern]));
+  expect(reads).toEqual([{ parentId: ids.archived, offset: 0 }]);
+});
 
 for (const width of [320, 390]) {
   test(`Main Node overview reads one parent at a time and loads its children on demand at ${width}px`, async ({

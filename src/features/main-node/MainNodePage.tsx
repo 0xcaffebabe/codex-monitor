@@ -253,7 +253,11 @@ function MainNodeWorkspace({
     ? detail.page
     : undefined;
   const listed = list.sessions.find(({ id }) => id === selected);
-  const counts = useMainNodeExecutionCounts(target.revision, online, selected && !listed ? [selected] : []);
+  const counts = useMainNodeExecutionCounts(
+    target.revision,
+    online,
+    selected && !listed && !overview ? [selected] : [],
+  );
   const executionCount = listed
     ? sessionExecutionCount(listed, online, list.cached)
     : { count: selected ? counts.counts[selected] : undefined, state: counts.state };

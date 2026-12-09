@@ -117,3 +117,19 @@ export function useMainNodeRunningSessions(
     sessions: list.sessions.map((session) => mainNodeSessionPresentation(session, session.executionActivity)),
   };
 }
+
+export function useLinkedMainNodeSession(
+  target: NonNullable<MainNodeSettings['target']>,
+  workspace: Workspace,
+  sessionId: string | undefined,
+) {
+  const { sessions, busy, cached } = useScopedSessions(
+    target, workspace, sessionId ?? '', 'all', !!sessionId,
+  );
+  const session = sessions.find(({ id }) => id === sessionId);
+  return {
+    session: session && mainNodeSessionPresentation(session, session.executionActivity),
+    busy,
+    cached,
+  };
+}
