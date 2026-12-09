@@ -32,10 +32,9 @@ export function useSessionControl(
     if (!threadId) return;
     const controller = new AbortController();
     const route = `/api/sessions/${threadId}/control`;
-    let busy = false;
+    let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
-      if (busy) return;
-      busy = true;
+      let compacting = false;
       try {
         const state = await api<SessionControlState>(
           workspaceId ? workspaceUrl(route, workspaceId) : route,
@@ -43,6 +42,7 @@ export function useSessionControl(
             signal: controller.signal,
           },
         );
+        compacting = state.compacting === true;
         if (!controller.signal.aborted) setSnapshot({ threadId, workspaceId, state });
       } catch (error) {
         if (!controller.signal.aborted)
@@ -52,14 +52,14 @@ export function useSessionControl(
             state: { available: false, reason: (error as Error).message },
           });
       } finally {
-        busy = false;
+        if (!controller.signal.aborted)
+          timer = setTimeout(() => void load(), compacting ? 1000 : 10000);
       }
     };
     void load();
-    const timer = setInterval(() => void load(), 10000);
     return () => {
-      clearInterval(timer);
       controller.abort();
+      clearTimeout(timer);
     };
   }, [threadId, refresh, sessionStatus, workspaceId]);
 

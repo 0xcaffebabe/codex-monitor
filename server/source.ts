@@ -213,6 +213,9 @@ export class CodexSource {
     const itemType = this.databases.historyColumns.has('item_type')
       ? 'item_type'
       : "json_extract(item_json,'$.type')";
+    const pendingItem = this.databases.historyColumns.has('completed_at_ms')
+      ? 'AND completed_at_ms IS NULL'
+      : '';
     const running = ['inProgress', 'in_progress'].includes(String(turn.status));
     return {
       turnId: String(turn.turn_id),
@@ -222,7 +225,7 @@ export class CodexSource {
         !!this.databases.history
           .prepare(
             `SELECT 1 FROM thread_items WHERE thread_id=? AND turn_id=?
-             AND lower(replace(${itemType},'_',''))='contextcompaction' LIMIT 1`,
+             AND lower(replace(${itemType},'_',''))='contextcompaction' ${pendingItem} LIMIT 1`,
           )
           .get(id, turn.turn_id!),
     };

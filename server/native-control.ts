@@ -25,6 +25,10 @@ import {
 } from './native-permissions.js';
 
 type Activity = { turnId: string; running: boolean; compacting: boolean };
+type LiveTurn = Pick<Activity, 'turnId' | 'running'> & {
+  observed?: true;
+  compactions?: Map<string, 'started' | 'completed'>;
+};
 type Options = {
   codexHome: string;
   activity: (id: string) => Activity | undefined;
@@ -75,8 +79,8 @@ export class NativeDesktopControl implements DesktopControl {
   private desktop: Pick<DesktopControl, 'projects' | 'state' | 'send' | 'create' | 'markRead' | 'close'>;
   private runtimes = new Map<string, NativeControl>();
   private pendingRuntimes = new Set<NativeControl>();
-  private turns = new Map<string, Activity & { observed?: true }>();
-  private compacting = new Set<string>();
+  private turns = new Map<string, LiveTurn>();
+  private manualCompactions = new Map<string, string | null>();
   private closed = false;
   private inLane = createKeyedExecutor();
   private titleJobs = new Map<string, AbortController>();
@@ -182,6 +186,7 @@ export class NativeDesktopControl implements DesktopControl {
   private createRuntime() {
     if (this.closed) throw new ControlError('客户端正在停止。', false, 503);
     const identity: { id?: string } = {};
+    const observedTurns = new Set<string>();
     let reconnectingTurn: string | undefined;
     const clearReconnect = (id: string) => {
       if (!reconnectingTurn) return;
@@ -214,7 +219,7 @@ export class NativeDesktopControl implements DesktopControl {
               if (identity.id && this.runtimes.get(identity.id) === runtime) {
                 this.runtimes.delete(identity.id);
                 this.turns.delete(identity.id);
-                this.compacting.delete(identity.id);
+                this.manualCompactions.delete(identity.id);
               }
             },
             notification: (method, params) => {
@@ -272,29 +277,43 @@ export class NativeDesktopControl implements DesktopControl {
                   params.changes,
                 );
               }
+              if (!id || params?.threadId !== id || this.runtimes.get(id) !== runtime) return;
+              const turn = this.turns.get(id);
               if (method === 'turn/started' || method === 'turn/completed') {
-                if (method === 'turn/completed') {
-                  this.approvals.cancelTurn(params.threadId, params.turn.id);
+                const turnId: unknown = params.turn?.id;
+                if (typeof turnId !== 'string' || !turnId) return;
+                if (method === 'turn/started') {
+                  if (observedTurns.has(turnId)) return;
+                  observedTurns.add(turnId);
+                  // Keep new input queued until the standalone compaction turn ends.
+                  if (this.manualCompactions.get(id) === null) this.manualCompactions.set(id, turnId);
+                  else this.manualCompactions.delete(id);
+                  this.turns.set(id, {
+                    turnId,
+                    running: true,
+                    observed: true,
+                    compactions: turn?.turnId === turnId ? turn.compactions : undefined,
+                  });
+                } else {
+                  observedTurns.add(turnId);
+                  this.approvals.cancelTurn(id, turnId);
                   for (const key of this.fileChanges.keys())
-                    if (key.startsWith(`${params.threadId}:${params.turn.id}:`))
-                      this.fileChanges.delete(key);
+                    if (key.startsWith(`${id}:${turnId}:`)) this.fileChanges.delete(key);
+                  if (turn && turn.turnId !== turnId) return;
+                  if (this.manualCompactions.get(id) === turnId) this.manualCompactions.delete(id);
+                  this.turns.set(id, { turnId, running: false, observed: true });
+                  void this.releaseIdle(id, turnId).catch(() => {});
                 }
-                this.turns.set(params.threadId, {
-                  turnId: params.turn.id,
-                  running: method === 'turn/started',
-                  compacting: false,
-                  observed: true,
-                });
-                if (method === 'turn/completed') this.compacting.delete(params.threadId);
-                if (method === 'turn/completed')
-                  void this.releaseIdle(params.threadId, params.turn.id).catch(() => {});
-              }
-              if (method === 'item/started' && params.item?.type === 'contextCompaction') {
-                this.turns.set(params.threadId, {
-                  turnId: params.turnId,
-                  running: true,
-                  compacting: true,
-                });
+              } else if (
+                (method === 'item/started' || method === 'item/completed') &&
+                params.item?.type === 'contextCompaction' &&
+                typeof params.item.id === 'string' &&
+                turn?.running &&
+                params.turnId === turn.turnId
+              ) {
+                const items = (turn.compactions ??= new Map());
+                if (method === 'item/completed') items.set(params.item.id, 'completed');
+                else if (!items.has(params.item.id)) items.set(params.item.id, 'started');
               }
             },
           });
@@ -365,6 +384,7 @@ export class NativeDesktopControl implements DesktopControl {
     return this.serial(id, async () => {
       if (
         !this.runtimes.has(id) ||
+        this.manualCompactions.has(id) ||
         this.turns.get(id)?.turnId !== turnId ||
         this.turns.get(id)?.running
       )
@@ -430,21 +450,28 @@ export class NativeDesktopControl implements DesktopControl {
     }
     const { thread } = result;
     if (thread?.id !== threadId) throw new ControlError('Codex 返回了错误的会话。', false, 502);
-    const local = this.turns.get(threadId) ?? this.options.activity(threadId);
+    const turn = this.turns.get(threadId);
     if (this.runtimes.has(threadId) && thread.status?.type !== 'notLoaded') {
+      const active = thread.status.type === 'active';
+      const activity =
+        !turn || (active && turn.running && !turn.compactions)
+          ? this.options.activity(threadId)
+          : undefined;
+      // History can retain completed items in the active turn.
+      const compacting = turn?.compactions
+        ? Array.from(turn.compactions.values()).includes('started')
+        : !!activity?.compacting && (!turn || activity.turnId === turn.turnId);
       return {
         status: thread.status.type,
         owner: 'monitor',
         permissionMode: this.savedPermission(threadId),
-        turnId: local?.turnId,
-        compacting:
-          this.compacting.has(threadId) ||
-          (thread.status.type === 'active' &&
-            (!!local?.compacting || !!this.options.activity(threadId)?.compacting)),
+        turnId: turn?.turnId ?? activity?.turnId,
+        compacting: this.manualCompactions.has(threadId) || (active && compacting),
       };
     }
     if (runtime && this.runtimes.get(threadId) === runtime) {
       this.runtimes.delete(threadId);
+      this.manualCompactions.delete(threadId);
       await (runtime.dispose?.() ?? runtime.close());
     }
     const persisted = this.options.activity(threadId);
@@ -480,7 +507,7 @@ export class NativeDesktopControl implements DesktopControl {
       if (!noOwner(error)) throw error;
       return {
         status: 'notLoaded',
-        turnId: local?.turnId,
+        turnId: turn?.turnId ?? persisted?.turnId,
         compacting: false,
         canAttemptResume: true,
         permissionMode: this.savedPermission(threadId),
@@ -580,7 +607,11 @@ export class NativeDesktopControl implements DesktopControl {
     }
     if (permissionMode) {
       const { thread } = await runtime.request('thread/read', { threadId, includeTurns: false });
-      if (thread?.id !== threadId || thread.status?.type !== 'idle' || this.compacting.has(threadId))
+      if (
+        thread?.id !== threadId ||
+        thread.status?.type !== 'idle' ||
+        this.manualCompactions.has(threadId)
+      )
         throw new ControlError('仅可在会话空闲时切换权限，消息未发送。', false, 409);
     }
     const { turn } = await runtime.request('turn/start', {
@@ -603,7 +634,6 @@ export class NativeDesktopControl implements DesktopControl {
       this.turns.set(threadId, {
         turnId: turn.id,
         running: turn.status === 'inProgress',
-        compacting: false,
       });
     if (permissionMode) {
       try {
@@ -819,11 +849,11 @@ export class NativeDesktopControl implements DesktopControl {
         throw error;
       }
     }
-    this.compacting.add(threadId);
+    this.manualCompactions.set(threadId, null);
     try {
       await runtime.request('thread/compact/start', { threadId });
     } catch (error) {
-      this.compacting.delete(threadId);
+      this.manualCompactions.delete(threadId);
       throw error;
     }
   }
@@ -882,5 +912,6 @@ export class NativeDesktopControl implements DesktopControl {
     }
     this.runtimes.clear();
     this.pendingRuntimes.clear();
+    this.manualCompactions.clear();
   }
 }

@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
 import { rmSync } from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import express from 'express';
 import { AuthStore } from '../server/auth.js';
+import { createApp } from '../server/app.js';
 import { authenticate } from '../server/http/access.js';
 import { NativeDesktopControl } from '../server/native-control.js';
 import { ControlError } from '../server/control-error.js';
@@ -13,7 +15,7 @@ import { installSessionRoutes } from '../server/http/session-routes.js';
 import { CodexSource } from '../server/source.js';
 import { EventEmitter, once } from 'node:events';
 import { PassThrough, Writable } from 'node:stream';
-import { setImmediate as nextTick } from 'node:timers/promises';
+import { setImmediate as nextTick, setTimeout as delay } from 'node:timers/promises';
 import type { ChildProcessWithoutNullStreams } from 'node:child_process';
 import type { generateSessionTitle } from '../server/session-title.js';
 import { fixture as sessionFixture, ids } from './fixture.js';
@@ -21,6 +23,7 @@ import { fixture as sessionFixture, ids } from './fixture.js';
 class AppServerProcess extends EventEmitter {
   stdout = new PassThrough();
   stderr = new PassThrough();
+  status = 'active';
   requests: { id?: number | string; method?: string; params?: any; result?: any; error?: any }[] =
     [];
   stdin = new Writable({
@@ -30,20 +33,29 @@ class AppServerProcess extends EventEmitter {
       if (request.id !== undefined && request.method) {
         const result =
           request.method === 'thread/start' || request.method === 'thread/read'
-            ? { thread: { id: this.threadId, status: { type: 'active' } } }
+            ? { thread: { id: this.threadId, status: { type: this.status } } }
             : request.method === 'turn/start'
-              ? { turn: { id: 'turn', status: 'inProgress' } }
+              ? { turn: { id: this.turnId, status: 'inProgress' } }
               : {};
         queueMicrotask(() => this.send({ id: request.id, result }));
       }
       done();
     },
   });
-  constructor(readonly threadId: string) {
+  constructor(readonly threadId: string, readonly turnId = 'turn') {
     super();
   }
   send(value: object) {
     this.stdout.write(JSON.stringify(value) + '\n');
+  }
+  turn(method: 'turn/started' | 'turn/completed', id = this.turnId) {
+    this.send({ method, params: { threadId: this.threadId, turn: { id } } });
+  }
+  compaction(method: 'item/started' | 'item/completed', id: string, turnId = this.turnId) {
+    this.send({
+      method,
+      params: { threadId: this.threadId, turnId, item: { type: 'contextCompaction', id } },
+    });
   }
   kill() {
     this.emit('exit', 0);
@@ -1043,6 +1055,174 @@ test('accepted native compaction blocks new input immediately, including before 
   await f.control.compact('thread');
   assert.equal((await f.control.state('context', 'thread')).compacting, true);
   assert.equal(f.calls.at(-2)!.method, 'thread/compact/start');
+});
+
+test('automatic compaction releases the control API and queued input within the same running turn', { timeout: 12000 }, async () => {
+  const data = sessionFixture();
+  const f = fixture();
+  const child = new AppServerProcess(ids.modern, 'turn-1');
+  const control: NativeDesktopControl = new NativeDesktopControl(
+    { codexHome: data.home, activity: (id) => application.source.activity(id) },
+    {
+      native: f.native,
+      launch: () => child as unknown as ChildProcessWithoutNullStreams,
+      generateTitle: async () => undefined,
+    },
+  );
+  const application = createApp(data.config, { control });
+  const server = application.app.listen(0, '127.0.0.1');
+  try {
+    await once(server, 'listening');
+    const { port } = server.address() as { port: number };
+    const owner = await application.auth.setup('owner', 'a-long-password');
+    const { token } = application.auth.issue(owner, 'compaction test');
+    const api = async (route: string, input?: object) => {
+      const response = await fetch(`http://127.0.0.1:${port}/api${route}`, {
+        method: input ? 'POST' : 'GET',
+        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        body: input ? JSON.stringify(input) : undefined,
+        signal: AbortSignal.timeout(3000),
+      });
+      return { status: response.status, body: await response.json() };
+    };
+    const session = `/sessions/${ids.modern}`;
+    const compaction = { type: 'contextCompaction', id: 'compact-1' };
+    const sentInputs = () => child.requests
+      .filter(({ method }) => method === 'turn/start')
+      .map(({ params }) => params.input[0].text);
+    await control.create('', 'project', 'initial input');
+    child.turn('turn/started');
+    child.compaction('item/started', compaction.id);
+    data.hist.prepare(
+      'INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)',
+    ).run(ids.modern, child.turnId, compaction.id, 100, Date.now(), JSON.stringify(compaction), Date.now(), null);
+
+    const during = (await api(session + '/control')).body;
+    assert.equal(during.owner, 'monitor');
+    assert.equal(during.turnId, child.turnId);
+    assert.equal(during.running, false);
+    assert.equal(during.compacting, true);
+    assert.match(during.reason, /正在压缩上下文.*排队/);
+    const queuedInput = { requestId: randomUUID(), prompt: 'queue during compaction' };
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const queued = await api(session + '/messages', queuedInput);
+      assert.equal(queued.status, 202);
+      assert.equal(queued.body.state, 'queued');
+    }
+    assert.deepEqual(sentInputs(), ['initial input']);
+
+    data.hist.prepare('UPDATE thread_items SET completed_at_ms=? WHERE item_id=?').run(Date.now(), compaction.id);
+    child.compaction('item/completed', compaction.id);
+    const after = (await api(session + '/control')).body;
+    assert.equal(after.owner, 'monitor');
+    assert.equal(after.turnId, child.turnId);
+    assert.equal(after.running, true);
+    assert.equal(!!after.compacting, false);
+
+    const receiptPath = `/control/requests/${queuedInput.requestId}`;
+    let receipt = (await api(receiptPath)).body;
+    for (let attempt = 0; attempt < 50 && ['queued', 'pending'].includes(receipt.state); attempt++) {
+      await delay(100);
+      receipt = (await api(receiptPath)).body;
+    }
+    assert.equal(receipt.state, 'succeeded');
+    assert.equal(receipt.mode, 'append');
+    assert.equal(receipt.turnId, child.turnId);
+    const appended = await api(session + '/messages', { requestId: randomUUID(), prompt: 'append after compaction' });
+    assert.equal(appended.status, 200);
+    assert.equal(appended.body.mode, 'append');
+    assert.equal(appended.body.turnId, child.turnId);
+    assert.equal((await api(session + '/messages', queuedInput)).body.state, 'succeeded');
+    assert.deepEqual(sentInputs(), ['initial input', queuedInput.prompt, 'append after compaction']);
+  } finally {
+    await application.close();
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    data.close();
+    f.control.close();
+    rmSync(data.root, { recursive: true, force: true });
+  }
+});
+
+test('compaction notifications are idempotent and scoped to their current turn and item', async () => {
+  const f = fixture();
+  const child = new AppServerProcess('thread');
+  const control = new NativeDesktopControl(
+    { codexHome: '/unused/codex', activity: () => f.activity },
+    {
+      native: f.native,
+      launch: () => child as unknown as ChildProcessWithoutNullStreams,
+      generateTitle: async () => undefined,
+    },
+  );
+  const state = () => control.state('', child.threadId);
+  try {
+    await control.create('', 'project', 'initial input');
+    child.turn('turn/started');
+    f.activity.compacting = true;
+    assert.equal((await state()).compacting, true);
+    child.compaction('item/completed', 'first');
+    child.compaction('item/started', 'first');
+    assert.equal((await state()).compacting, false);
+
+    child.compaction('item/started', 'second');
+    child.turn('turn/started');
+    child.compaction('item/completed', 'first');
+    assert.equal((await state()).compacting, true);
+
+    child.turn('turn/started', 'next');
+    child.turn('turn/completed');
+    child.turn('turn/started');
+    child.compaction('item/started', 'old');
+    const next = await state();
+    assert.equal(next.turnId, 'next');
+    assert.equal(next.compacting, false);
+
+    child.compaction('item/started', 'third', 'next');
+    child.compaction('item/completed', 'second');
+    assert.equal((await state()).compacting, true);
+    child.turn('turn/completed', 'next');
+    child.compaction('item/started', 'late', 'next');
+    assert.equal((await state()).compacting, false);
+  } finally {
+    control.close();
+    f.control.close();
+  }
+});
+
+test('manual compaction waits for its standalone turn, even if the previous turn ends after submission', async () => {
+  const f = fixture();
+  const child = new AppServerProcess('thread');
+  const control = new NativeDesktopControl(
+    { codexHome: '/unused/codex', activity: () => f.activity },
+    {
+      native: f.native,
+      launch: () => child as unknown as ChildProcessWithoutNullStreams,
+      generateTitle: async () => undefined,
+    },
+  );
+  const state = () => control.state('', child.threadId);
+  try {
+    await control.create('', 'project', 'initial input');
+    child.turn('turn/started');
+    child.status = 'idle';
+    await control.compact(child.threadId);
+    child.turn('turn/completed');
+    assert.equal((await state()).compacting, true);
+
+    child.status = 'active';
+    child.turn('turn/started', 'manual');
+    child.compaction('item/started', 'compact', 'manual');
+    child.compaction('item/completed', 'compact', 'manual');
+    assert.equal((await state()).compacting, true);
+    assert.equal((await state()).turnId, 'manual');
+
+    child.status = 'idle';
+    child.turn('turn/completed', 'manual');
+    assert.equal((await state()).compacting, false);
+  } finally {
+    control.close();
+    f.control.close();
+  }
 });
 
 test('stopping does not pause a replacement goal and reports an unconfirmed goal pause', async () => {

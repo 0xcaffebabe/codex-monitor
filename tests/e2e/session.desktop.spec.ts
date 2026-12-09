@@ -224,6 +224,26 @@ test('session information displays the completed context compaction count', asyn
   await expect(compactions).toBeInViewport();
 });
 
+test('the composer returns to append when compaction ends in the active turn', async ({
+  signedIn: { session },
+  local,
+}) => {
+  local.data.state.prepare("UPDATE threads SET source='cli' WHERE id=?").run(ids.modern);
+  local.control.compacting = true;
+  await session.open(local.id, ids.modern);
+  await session.writeDraft('draft to append');
+  const hint = session.detail.getByText(/正在压缩上下文.*排队/);
+  await expect(hint).toBeVisible();
+  await expect(session.detail.getByRole('button', { name: '加入队列', exact: true })).toBeEnabled();
+
+  local.control.compacting = false;
+  await expect(session.detail.getByRole('button', { name: '追加消息', exact: true })).toBeEnabled({
+    timeout: 4000,
+  });
+  await expect(hint).toBeHidden();
+  await expect(session.draft).toHaveValue('draft to append');
+});
+
 test('opening a failed-turn notice and closing a completion marks the session read on its workspace', async ({
   signedIn: { browserPage, session },
   local,

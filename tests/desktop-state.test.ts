@@ -144,6 +144,11 @@ test('oversized turn contents cannot disable control, live status, or compaction
       (await (await api(`/api/control/requests/${requestId}/cancel`, {})).json()).state,
       'cancelled',
     );
+    f.hist.prepare("UPDATE thread_items SET completed_at_ms=? WHERE item_id='compact'").run(Date.now());
+    const after = await (await api(controlRoute)).json();
+    assert.equal(after.turnId, 'turn-1');
+    assert.equal(after.running, true);
+    assert.equal(!!after.compacting, false);
     f.hist.prepare("UPDATE thread_turns SET status='completed' WHERE thread_id=?").run(ids.modern);
     assert.equal((await bridge.state(ids.modern, ids.modern)).compacting, false);
     assert.ok(!tools.includes('read_thread'));
@@ -200,8 +205,9 @@ test('live state follows list pagination and rejects missing, remote, and unreco
 });
 
 test('legacy item schemas preserve compaction detection and only use the newest turn', () => {
-  const f = fixture(),
-    source = new CodexSource(f.home);
+  const f = fixture();
+  f.hist.exec('ALTER TABLE thread_items DROP COLUMN completed_at_ms');
+  const source = new CodexSource(f.home);
   try {
     assert.equal(source.activity(ids.legacy), undefined);
     f.hist
