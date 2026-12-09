@@ -1,4 +1,7 @@
 import { randomBytes, randomUUID } from 'node:crypto';
+import { appendFile } from 'node:fs/promises';
+import type { Page } from '@playwright/test';
+import { ControlError } from '../../server/control-error.js';
 import type { DesktopControl } from '../../server/desktop.js';
 import { mainNodeOriginHeader } from '../../server/main-node-permissions.js';
 import { larkCardFromMarkdown } from '../../server/notifications/lark.js';
@@ -11,6 +14,81 @@ type Card = ReturnType<typeof larkCardFromMarkdown>;
 const appId = 'cli_fixture';
 const recipient = 'ou_fixture';
 const chatId = 'oc_fixture';
+
+async function configureNotifications(
+  page: Page,
+  workspaceId: string,
+  publicUrl: string,
+  completionMode: 'all' | 'watched',
+) {
+  const token = await page.evaluate(
+    () =>
+      localStorage.getItem('codex-monitor.auth.v1') ??
+      sessionStorage.getItem('codex-monitor.auth.v1'),
+  );
+  const admin = { Authorization: 'Bearer ' + token };
+  const select = await page.request.put('/api/main-node', {
+    headers: admin,
+    data: { workspaceId, projectId },
+  });
+  expect(select.ok(), await select.text()).toBe(true);
+  const settings = await page.request.put('/api/notifications', {
+    headers: admin,
+    data: {
+      provider: 'lark',
+      appId,
+      appSecret: 'fixture',
+      enabled: true,
+      completionMode,
+      replyOpenIds: [recipient],
+      publicUrl,
+    },
+  });
+  expect(settings.ok(), await settings.text()).toBe(true);
+  const issued = await page.request.post('/api/mcp/settings', { headers: admin });
+  expect(issued.status()).toBe(201);
+  const credential = (await issued.json()).token;
+  const rpc = async (
+    tool: string,
+    args: object,
+    origin?: { key: string; callId: string; turnId: string },
+  ) => {
+    const response = await page.request.post('/mcp', {
+      headers: {
+        Authorization: 'Bearer ' + credential,
+        Accept: 'application/json, text/event-stream',
+        'MCP-Protocol-Version': '2025-11-25',
+        ...(origin && { [mainNodeOriginHeader]: workspaceId + '.' + origin.key }),
+      },
+      data: {
+        id: 1,
+        jsonrpc: '2.0',
+        method: 'tools/call',
+        params: {
+          name: 'codex_monitor_' + tool,
+          arguments: args,
+          ...(origin && {
+            _meta: {
+              threadId: ids.modern,
+              callId: origin.callId,
+              'x-codex-turn-metadata': { thread_id: ids.modern, turn_id: origin.turnId },
+            },
+          }),
+        },
+      },
+    });
+    const body = await response.text();
+    expect(response.ok(), body).toBe(true);
+    const json = response.headers()['content-type']?.includes('text/event-stream')
+      ? body
+          .split('\n')
+          .find((line) => line.startsWith('data: '))!
+          .slice(6)
+      : body;
+    return JSON.parse(json).result.structuredContent;
+  };
+  return { admin, rpc };
+}
 
 for (const fails of [false, true]) {
   test(`Main Node publishes one visible ${fails ? 'mixed result' : 'success'} after both executions end`, async ({
@@ -71,33 +149,12 @@ for (const fails of [false, true]) {
       updated.set(messageId, JSON.parse(JSON.parse(String(init?.body)).content));
       return Response.json({ code: 0 });
     };
-    const token = await page.evaluate(
-      () =>
-        localStorage.getItem('codex-monitor.auth.v1') ??
-        sessionStorage.getItem('codex-monitor.auth.v1'),
+    const { admin, rpc: callMcp } = await configureNotifications(
+      page,
+      local.id,
+      monitor.url,
+      fails ? 'watched' : 'all',
     );
-    const admin = { Authorization: 'Bearer ' + token };
-    const select = await page.request.put('/api/main-node', {
-      headers: admin,
-      data: { workspaceId: local.id, projectId },
-    });
-    expect(select.ok(), await select.text()).toBe(true);
-    const settings = await page.request.put('/api/notifications', {
-      headers: admin,
-      data: {
-        provider: 'lark',
-        appId,
-        appSecret: 'fixture',
-        enabled: true,
-        completionMode: fails ? 'watched' : 'all',
-        replyOpenIds: [recipient],
-        publicUrl: monitor.url,
-      },
-    });
-    expect(settings.ok(), await settings.text()).toBe(true);
-    const issued = await page.request.post('/api/mcp/settings', { headers: admin });
-    expect(issued.status()).toBe(201);
-    const credential = (await issued.json()).token;
     // The disposable desktop stands in for App Server. The source route still checks
     // the runtime proof, configured workspace/project and exact session and turn.
     const parent = randomUUID();
@@ -123,41 +180,8 @@ for (const fails of [false, true]) {
       };
     };
     Object.assign(local.control, { mainNodeMcpOrigin: attest });
-    const rpc = async (tool: string, args: object, callId?: string) => {
-      const response = await page.request.post('/mcp', {
-        headers: {
-          Authorization: 'Bearer ' + credential,
-          Accept: 'application/json, text/event-stream',
-          'MCP-Protocol-Version': '2025-11-25',
-          ...(callId && { [mainNodeOriginHeader]: local.id + '.' + key }),
-        },
-        data: {
-          id: 1,
-          jsonrpc: '2.0',
-          method: 'tools/call',
-          params: {
-            name: 'codex_monitor_' + tool,
-            arguments: args,
-            ...(callId && {
-              _meta: {
-                threadId: ids.modern,
-                callId,
-                'x-codex-turn-metadata': { thread_id: ids.modern, turn_id: parent },
-              },
-            }),
-          },
-        },
-      });
-      const body = await response.text();
-      expect(response.ok(), body).toBe(true);
-      const json = response.headers()['content-type']?.includes('text/event-stream')
-        ? body
-            .split('\n')
-            .find((line) => line.startsWith('data: '))!
-            .slice(6)
-        : body;
-      return JSON.parse(json).result.structuredContent;
-    };
+    const rpc = (tool: string, args: object, callId?: string) =>
+      callMcp(tool, args, callId ? { key, callId, turnId: parent } : undefined);
     const latest = (peer: typeof left) =>
       String(
         peer.data.hist
@@ -358,3 +382,196 @@ for (const fails of [false, true]) {
     }
   });
 }
+
+test('a managed create after two rejected appends publishes the same successful resume on Web and Lark', async ({
+  page,
+  monitor,
+  local,
+  signedIn: _signedIn,
+}) => {
+  const child = await monitor.addWorkspace('执行工作空间', '执行会话');
+  const cards: Card[] = [];
+  monitor.lark.send = async (url, init) => {
+    const pathname = new URL(String(url)).pathname;
+    if (pathname.includes('/auth/'))
+      return Response.json({ code: 0, tenant_access_token: 'test', expire: 7200 });
+    expect(pathname).toBe('/open-apis/im/v1/messages');
+    const { content, receive_id } = JSON.parse(String(init?.body));
+    expect(receive_id).toBe(recipient);
+    cards.push(JSON.parse(content) as Card);
+    return Response.json({
+      code: 0,
+      data: { message_id: 'om_fixture_' + cards.length, chat_id: chatId },
+    });
+  };
+  const { rpc } = await configureNotifications(page, local.id, monitor.url, 'all');
+  const title = '检查本机是否安装 Lark CLI';
+  const parent = randomUUID();
+  const key = randomBytes(32).toString('base64url');
+  const cwd = (await local.control.projects())[0]!.path;
+  const file = String(
+    local.data.state.prepare('SELECT rollout_path FROM threads WHERE id=?').get(ids.modern)!
+      .rollout_path,
+  );
+  local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(title, ids.modern);
+  local.data.hist
+    .prepare('INSERT INTO thread_turns VALUES (?,?,?,?,?,NULL)')
+    .run(ids.modern, parent, 2, 'inProgress', Math.floor(Date.now() / 1000));
+  await appendFile(
+    file,
+    JSON.stringify({
+      type: 'turn_context',
+      payload: {
+        cwd,
+        turn_id: parent,
+        sandbox_policy: { type: 'danger-full-access' },
+        permission_profile: { type: 'disabled' },
+        approval_policy: 'on-request',
+        approvals_reviewer: 'user',
+      },
+    }) + '\n',
+  );
+
+  const calls = new Map<string, { workspaceId: string; requestId: string }>();
+  const attest: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (input) => {
+    const call = calls.get(input.callId ?? '');
+    if (
+      input.key !== key ||
+      input.threadId !== ids.modern ||
+      input.turnId !== parent ||
+      !call ||
+      call.workspaceId !== input.workspaceId ||
+      call.requestId !== input.requestId
+    )
+      return;
+    return {
+      bound: true,
+      cwd,
+      call: { file, readNetworkRequirements: async () => ({ requirements: null }) },
+    };
+  };
+  Object.assign(local.control, { mainNodeMcpOrigin: attest });
+  const invoke = (tool: string, workspaceId: string, requestId: string, args: object) => {
+    const callId = randomUUID();
+    calls.set(callId, { workspaceId, requestId });
+    return rpc(tool, args, { key, callId, turnId: parent });
+  };
+  Object.assign(child.control, { inheritedCreationPermissions: true });
+  const send = child.control.send.bind(child.control);
+  child.control.send = async (...args) => {
+    if (args[1] === ids.legacy) throw new ControlError('no-handler-for-request', false, 502);
+    return send(...args);
+  };
+  const create = child.control.create.bind(child.control);
+  child.control.create = async (...args) => {
+    const result = await create(...args);
+    const { turnId } = await child.control.state('', result.threadId);
+    return { ...result, turnId };
+  };
+  const sendResume = local.control.send.bind(local.control);
+  local.control.send = async (...args) => {
+    const result = await sendResume(...args);
+    const { turnId } = await local.control.state('', result.threadId);
+    return { ...result, turnId };
+  };
+  const failedAppends = [randomUUID(), randomUUID()].map((requestId) => ({
+    workspaceId: child.id,
+    requestId,
+  }));
+  const failedReceipts = [];
+  for (const [i, target] of failedAppends.entries()) {
+    const receipt = await invoke('append_message', child.id, target.requestId, {
+      ...target,
+      sessionId: ids.legacy,
+      prompt: '登录后试读，尝试 ' + (i + 1),
+    });
+    expect(receipt).toMatchObject({
+      requestId: target.requestId,
+      state: 'failed',
+      error: 'no-handler-for-request',
+    });
+    expect(receipt.turnId).toBeUndefined();
+    failedReceipts.push(receipt);
+  }
+  const target = { workspaceId: child.id, requestId: randomUUID() };
+  const created = await invoke('create_session', child.id, target.requestId, {
+    ...target,
+    projectId,
+    prompt: '在新会话验证登录与试读',
+  });
+  expect(created.state).toBe('succeeded');
+  expect(created.sessionId).not.toBe(ids.legacy);
+  expect(created.turnId).toBeTruthy();
+  const batchId = randomUUID();
+  const batch = await invoke('register_turn_wait', local.id, batchId, {
+    batchId,
+    requests: [target],
+  });
+  expect(batch.origin).toMatchObject({
+    workspaceId: local.id,
+    sessionId: ids.modern,
+    turnId: parent,
+  });
+  expect(batch.results).toEqual([expect.objectContaining(target)]);
+  await expect
+    .poll(async () => (await rpc('get_turn_wait', { batchId })).resumes[0]?.state)
+    .toBe('queued');
+  local.data.hist
+    .prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE turn_id=?")
+    .run(Math.floor(Date.now() / 1000), parent);
+  await expect
+    .poll(async () => (await rpc('get_turn_wait', { batchId })).resumes[0]?.state)
+    .toBe('sent');
+  const ready = await rpc('get_turn_wait', { batchId });
+  expect(ready.results).toEqual([
+    expect.objectContaining({
+      ...target,
+      status: 'completed',
+      turnId: created.turnId,
+    }),
+  ]);
+  expect(ready.resumes).toEqual([
+    {
+      requestId: expect.any(String),
+      reason: 'all_terminal',
+      state: 'sent',
+    },
+  ]);
+  const resume = { workspaceId: local.id, requestId: ready.resumes[0].requestId };
+  const waited = await rpc('wait_for_turns', { requests: [resume], timeoutMs: 5000 });
+  const resumedTurn = waited.results[0]?.turnId;
+  expect(waited.results).toEqual([
+    expect.objectContaining({
+      ...resume,
+      sessionId: ids.modern,
+      status: 'completed',
+      turnId: expect.any(String),
+    }),
+  ]);
+  expect(resumedTurn).not.toBe(parent);
+
+  const notice = page
+    .getByRole('region', { name: '任务通知' })
+    .locator('article')
+    .filter({ hasText: title });
+  await expect(notice).toHaveCount(1);
+  await expect.soft(notice).toHaveAttribute('data-status', 'completed', { timeout: 1000 });
+  await expect.soft(notice).not.toContainText(/子任务未成功|投递失败/, { timeout: 1000 });
+  const href = await notice.getByRole('link', { name: new RegExp(title) }).getAttribute('href');
+  expect(href).toBeTruthy();
+  expect(new URL(href!, monitor.url).searchParams.get('result')).toBe(resumedTurn);
+  const parentCards = () => cards.filter(({ header }) => header?.title.content.includes(title));
+  await expect.poll(() => parentCards().length).toBe(1);
+  const [card] = parentCards();
+  expect.soft(card!.header).toMatchObject({
+    template: 'purple',
+    title: {
+      content: expect.stringContaining(title + ' · 已结束'),
+    },
+  });
+  expect(card!.body.elements[0]?.content).toContain('result=' + resumedTurn);
+  expect.soft(JSON.stringify(card)).not.toMatch(/子任务未成功|投递失败 ·/);
+  expect(JSON.stringify(card)).not.toContain(ids.legacy);
+  for (const [i, append] of failedAppends.entries())
+    expect(await rpc('get_request_receipt', append)).toEqual(failedReceipts[i]);
+});

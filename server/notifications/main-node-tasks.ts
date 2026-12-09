@@ -13,7 +13,11 @@ import type { BrowserTurnEnd, TurnEndEvent } from './events.js';
 type Workspace = { id: string; name: string };
 type DispatchTarget = TurnWaitTarget & { rejectedAt?: number | null };
 type AppendIdentity = { sessionId: string; messageDigest: string };
-type Dispatch = DispatchTarget & { appendSessionId: string | null; retryOf: string | null };
+type Dispatch = DispatchTarget & {
+  seq: number;
+  appendSessionId: string | null;
+  retryOf: string | null;
+};
 type TaskResult = MainNodeCompletion & { failed: boolean; finishedAt: number };
 type Report = {
   turnId: string;
@@ -225,10 +229,11 @@ export class MainNodeTasks {
   private dispatches(turn: WorkspaceTurn) {
     return this.db
       .prepare(
-        `SELECT d.target_workspace_id AS workspaceId, d.request_id AS requestId, d.rejected_at AS rejectedAt,
+        `SELECT d.rowid AS seq, d.target_workspace_id AS workspaceId,
+      d.request_id AS requestId, d.rejected_at AS rejectedAt,
       a.session_id AS appendSessionId, a.retry_of AS retryOf FROM main_node_task_dispatches d
       LEFT JOIN main_node_task_appends a USING (target_workspace_id, request_id)
-      WHERE d.workspace_id=? AND d.session_id=? AND d.turn_id=?`,
+      WHERE d.workspace_id=? AND d.session_id=? AND d.turn_id=? ORDER BY d.rowid`,
       )
       .all(...address(turn)) as Dispatch[];
   }
@@ -268,6 +273,7 @@ export class MainNodeTasks {
     if (!initial) return;
     const issues = new Map<string, MainNodeCompletion['issues'][number]>();
     const recoveredRejections = new Set<string>();
+    const managedTargets = new Set<string>();
     const visited = new Set<string>();
     let final = { turnId: root.turnId, finishedAt: initial.finishedAt, seq: 0 };
     let finishedAt = initial.finishedAt;
@@ -296,18 +302,26 @@ export class MainNodeTasks {
       if (visited.has(turn.turnId)) return true;
       visited.add(turn.turnId);
       const dispatches = this.dispatches(turn);
+      const batches = this.managed.notificationBatches(turn);
+      const selected = new Set(batches.flatMap(({ targets }) => targets.map(requestKey)));
+      for (const key of selected) managedTargets.add(key);
+
       const deliveredRetries: Dispatch[] = [];
+      const latestManagedCreate = new Map<string, number>();
       for (const dispatch of dispatches) {
         const result = checkTarget(dispatch);
         if (!result) return false;
         if (
-          dispatch.retryOf &&
-          result.deliveryState === 'succeeded' &&
-          result.sessionId === dispatch.appendSessionId &&
-          result.turnId &&
-          result.finishedAt !== undefined
+          result.deliveryState !== 'succeeded' ||
+          !result.sessionId ||
+          !result.turnId ||
+          result.finishedAt === undefined
         )
+          continue;
+        if (dispatch.retryOf && result.sessionId === dispatch.appendSessionId)
           deliveredRetries.push(dispatch);
+        if (dispatch.appendSessionId === null && selected.has(requestKey(dispatch)))
+          latestManagedCreate.set(dispatch.workspaceId, dispatch.seq);
       }
       if (deliveredRetries.length) {
         const byRequest = new Map(dispatches.map((dispatch) => [requestKey(dispatch), dispatch]));
@@ -322,7 +336,17 @@ export class MainNodeTasks {
           }
         }
       }
-      for (const batch of this.managed.notificationBatches(turn)) {
+      if (latestManagedCreate.size) {
+        for (const dispatch of dispatches) {
+          const laterCreate = latestManagedCreate.get(dispatch.workspaceId);
+          if (!dispatch.appendSessionId || laterCreate === undefined || dispatch.seq >= laterCreate)
+            continue;
+          const key = requestKey(dispatch);
+          const issue = issues.get(key);
+          if (issue?.status === 'delivery_failed' && !issue.turnId) recoveredRejections.add(key);
+        }
+      }
+      for (const batch of batches) {
         if (batch.state === 'waiting' || !batch.targets.every(checkTarget)) return false;
         if (batch.state === 'cancelled') resumeFailed = true;
         for (const resume of batch.resumes) {
@@ -365,7 +389,10 @@ export class MainNodeTasks {
       return true;
     };
     if (!checkTurn(root)) return;
-    for (const key of recoveredRejections) issues.delete(key);
+    // A target explicitly selected by any reached batch remains part of the result.
+    for (const key of recoveredRejections) {
+      if (!managedTargets.has(key)) issues.delete(key);
+    }
     return {
       turnId: final.turnId,
       finishedAt,

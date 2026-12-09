@@ -13,8 +13,9 @@ import type {
   NotificationReport,
   TurnEndEvent,
 } from '../server/notifications/events.js';
+import type { ManagedTurnWaits } from '../server/turn-waits/managed.js';
+import type { TurnDelivery, TurnWaitTarget, WorkspaceTurn } from '../server/turn-waits/protocol.js';
 import { TurnWaits } from '../server/turn-waits/service.js';
-import type { TurnDelivery } from '../server/turn-waits/protocol.js';
 
 test('a staged Main Node result survives restart and out-of-order exact outcomes, interruptions and cancellation', async (t) => {
   const db = new DatabaseSync(':memory:');
@@ -273,4 +274,132 @@ test('append retry evidence survives restart and late reports while retaining in
   assert.equal(waits.snapshot(original).status, 'delivery_failed');
   assert.equal(waits.snapshot(rejectedRetry).status, 'delivery_failed');
   assert.equal(waits.snapshot(confirmedRetry).status, 'completed');
+});
+
+test('managed summaries retain failures selected across batches and exact executions started in a resume', (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY);
+    INSERT INTO monitor_workspaces VALUES ('main'), ('child'), ('other');`);
+  const waits = new TurnWaits(db, () => 'online');
+  t.after(() => {
+    waits.close();
+    db.close();
+  });
+  const root = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
+  const resume = { ...root, turnId: randomUUID() };
+  const final = { ...root, turnId: randomUUID() };
+  const origins = new Map<string, string>();
+  const batches = new Map<string, ReturnType<ManagedTurnWaits['notificationBatches']>>();
+  const tasks = new MainNodeTasks(db, waits, {
+    notificationBatches: ({ turnId }) => batches.get(turnId) ?? [],
+    notificationOrigin: (_turn, requestId) => origins.get(requestId),
+  });
+  const oldSessionId = randomUUID();
+  const begin = (origin: WorkspaceTurn, workspaceId: string, append = false) => {
+    const target = { workspaceId, requestId: randomUUID() };
+    waits.begin(target, append ? oldSessionId : undefined);
+    tasks.begin(
+      origin,
+      target,
+      append ? { sessionId: oldSessionId, messageDigest: 'a'.repeat(64) } : undefined,
+    );
+    return target;
+  };
+  const reject = (target: TurnWaitTarget) =>
+    waits.recordDelivery(target.workspaceId, { requestId: target.requestId, state: 'failed' });
+  const rejectedAppend = (origin: WorkspaceTurn, workspaceId = 'child') => {
+    const target = begin(origin, workspaceId, true);
+    reject(target);
+    return target;
+  };
+  const displaced = rejectedAppend(root);
+  const selectedOnRoot = rejectedAppend(root);
+  const selectedOnResume = rejectedAppend(root);
+  const otherWorkspace = rejectedAppend(root, 'other');
+  const failedCreate = begin(root, 'child');
+  reject(failedCreate);
+  const created = begin(root, 'child');
+  const laterAppend = rejectedAppend(root);
+  const fromResume = rejectedAppend(resume);
+  const execution = begin(resume, 'child');
+  const createdTurn = { sessionId: randomUUID(), turnId: randomUUID() };
+  const executedTurn = { sessionId: randomUUID(), turnId: randomUUID() };
+  const finishedAt = Date.now();
+  waits.recordDelivery('child', { ...created, ...createdTurn, state: 'succeeded' });
+  waits.recordOutcome('child', { ...createdTurn, status: 'completed', finishedAt });
+  waits.recordDelivery('child', { ...execution, ...executedTurn, state: 'succeeded' });
+
+  const continuation = (origin: WorkspaceTurn, seq: number, next?: WorkspaceTurn) => {
+    const requestId = randomUUID();
+    waits.begin({ workspaceId: origin.workspaceId, requestId }, origin.sessionId);
+    waits.recordDelivery(origin.workspaceId, {
+      requestId,
+      sessionId: origin.sessionId,
+      turnId: next?.turnId,
+      state: next ? 'succeeded' : 'failed',
+    });
+    origins.set(requestId, origin.turnId);
+    return { seq, requestId, reason: 'all_terminal', state: next ? 'sent' : 'failed' } as const;
+  };
+  batches.set(root.turnId, [
+    { state: 'ready', targets: [created], resumes: [continuation(root, 1, resume)] },
+    { state: 'ready', targets: [selectedOnRoot], resumes: [continuation(root, 2)] },
+  ]);
+  batches.set(resume.turnId, [
+    {
+      state: 'ready',
+      targets: [selectedOnResume],
+      resumes: [continuation(resume, 3, final)],
+    },
+  ]);
+  for (const turn of [root, resume, final]) {
+    waits.recordOutcome(turn.workspaceId, { ...turn, status: 'completed', finishedAt });
+    assert.ok(
+      tasks.defer(
+        { id: turn.workspaceId, name: 'Main Node' },
+        {
+          ...turn,
+          title: 'Main Node',
+          project: 'fixture',
+          summary: '',
+          occurredAt: finishedAt,
+          kind: 'session.completed',
+        },
+      ),
+    );
+  }
+  const summaries: (MainNodeCompletion & { failed: boolean })[] = [];
+  const drain = () =>
+    tasks.drain(({ result }) => {
+      summaries.push(result);
+    });
+  drain();
+  assert.equal(summaries.length, 0);
+  waits.recordOutcome('child', { ...executedTurn, status: 'failed', finishedAt });
+  drain();
+  assert.equal(summaries.length, 1);
+  const [summary] = summaries;
+  assert.equal(summary?.turnId, final.turnId);
+  assert.equal(summary.failed, true);
+  assert.equal(summary.resumeFailed, true);
+  assert.equal(summary.issueCount, 7);
+  assert.deepEqual(
+    new Map(summary.issues.map(({ requestId, status }) => [requestId, status])),
+    new Map([
+      ...[
+        selectedOnRoot,
+        selectedOnResume,
+        otherWorkspace,
+        failedCreate,
+        laterAppend,
+        fromResume,
+      ].map(({ requestId }) => [requestId, 'delivery_failed'] as const),
+      [execution.requestId, 'failed'],
+    ]),
+  );
+  assert.equal(
+    summary.issues.find(({ requestId }) => requestId === execution.requestId)?.turnId,
+    executedTurn.turnId,
+  );
+  assert.equal(waits.snapshot(displaced).status, 'delivery_failed');
 });
