@@ -1,8 +1,11 @@
 import { RefreshCw } from 'lucide-react';
 import { useId } from 'react';
-import { PromptForm } from './PromptForm';
+import { PromptFormFields } from './PromptForm';
+import { usePromptForm, type PromptFormProps } from './usePromptForm';
 import { useNewSession, type NewSessionProps } from './useNewSession';
 import { NewSessionPicker } from './NewSessionPicker';
+import { MemoryTopicPicker } from './MemoryTopicPicker';
+import { useProjectMemoryTopics } from './useProjectMemoryTopics';
 import { ModelSettings } from './ModelSettings';
 import { writeNewSessionPreference } from './new-session-preferences';
 import type { SessionPermissionMode } from '../../approval-types';
@@ -44,6 +47,7 @@ export function NewSessionComposer(props: NewSessionOptions & {
     selectProject,
     error,
     loading,
+    refresh,
     setRefresh,
     modelSettings,
     creationPermissions,
@@ -59,7 +63,39 @@ export function NewSessionComposer(props: NewSessionOptions & {
   const project = projects.find(
     (item) => item.id === selected && (!fixed || item.path === fixed.fixedProject.path),
   );
-  const refresh = () => setRefresh((value) => value + 1);
+  const retry = () => setRefresh((value) => value + 1);
+  const memory = useProjectMemoryTopics(
+    fixed && available && project
+      ? workspaceUrl(`/api/control/projects/${project.id}/memory-topics`, workspaceId)
+      : undefined,
+    refresh,
+  );
+  const formProps: PromptFormProps = {
+    storageKey: props.draftKey ?? `codex-monitor.draft.${user.id}.new`,
+    workspaceId,
+    submitOnEnter: true,
+    allowAttachments: true,
+    projectFilesUrl: selected
+      ? workspaceUrl(`/api/control/projects/${selected}/files`, workspaceId)
+      : undefined,
+    allowGoal: !fixed,
+    attachmentControls: (
+      <ModelSettings compact settings={modelSettings} prefix="新会话" onRetry={retry} />
+    ),
+    url: fixed?.url ?? '/api/sessions',
+    extra: {
+      projectId: selected,
+      ...modelSettings.overrides,
+      ...(creationPermissions ? { permissionMode } : {}),
+      ...(memory.selected.length ? { memoryTopicIds: memory.selected.map(({ id }) => id) } : {}),
+    },
+    enabled: available && !loading && !!project && !error,
+    label: '创建并发送',
+    onAccepted: ({ threadId }) => {
+      if (threadId) onCreated(threadId);
+    },
+  };
+  const form = usePromptForm(formProps);
   return (
     <>
       {hasPicker && (
@@ -76,13 +112,13 @@ export function NewSessionComposer(props: NewSessionOptions & {
           onProjectChange={selectProject}
           loading={loading}
           error={error}
-          onRetry={refresh}
+          onRetry={retry}
         />
       )}
       <div className="message-composer new-session-composer" aria-label="编写新会话">
         <div className="composer-heading">
           <strong>首条消息</strong>
-          <button type="button" className="icon-button" title="刷新发送状态" onClick={refresh}>
+          <button type="button" className="icon-button" title="刷新发送状态" onClick={retry}>
             <RefreshCw size={13} />
           </button>
         </div>
@@ -131,30 +167,13 @@ export function NewSessionComposer(props: NewSessionOptions & {
             activeSessions={props.activeSessions}
           />
         )}
-        <PromptForm
-          storageKey={props.draftKey ?? `codex-monitor.draft.${user.id}.new`}
-          workspaceId={workspaceId}
-          submitOnEnter
-          allowAttachments
-          projectFilesUrl={
-            selected ? workspaceUrl(`/api/control/projects/${selected}/files`, workspaceId) : undefined
-          }
-          allowGoal={!fixed}
-          attachmentControls={
-            <ModelSettings compact settings={modelSettings} prefix="新会话" onRetry={refresh} />
-          }
-          url={fixed?.url ?? '/api/sessions'}
-          extra={{
-            projectId: selected,
-            ...modelSettings.overrides,
-            ...(creationPermissions ? { permissionMode } : {}),
-          }}
-          enabled={available && !loading && !!project && !error}
-          label="创建并发送"
-          onAccepted={({ threadId }) => {
-            if (threadId) onCreated(threadId);
-          }}
-        />
+        {memory.topics.length > 0 && (
+          <MemoryTopicPicker
+            {...memory}
+            disabled={!formProps.enabled || form.busy || !!form.draft.requestId}
+          />
+        )}
+        <PromptFormFields {...formProps} form={form} />
       </div>
     </>
   );

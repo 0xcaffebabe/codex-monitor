@@ -14,6 +14,16 @@ export type MainNodeSettings = {
   workspace: import('./workspaces').ManagedWorkspace | null;
 };
 
+export type ProjectMemoryTopic = {
+  id: string;
+  name: string;
+  scope: string;
+  shortTermPath: string;
+  longTermPath: string;
+};
+
+export type ProjectMemoryTopics = { topics: ProjectMemoryTopic[] };
+
 export type MainNodeMergeCandidate = Pick<
   import('./types').Session,
   'id' | 'title' | 'cwd' | 'project' | 'preview' | 'status' | 'updatedAt' | 'archived' | 'parentId' | 'hasPendingApproval'

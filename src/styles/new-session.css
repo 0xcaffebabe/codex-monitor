@@ -240,6 +240,48 @@
   flex-shrink: 0;
 }
 
+.new-session-memory {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 10px;
+  min-width: 0;
+  margin: 4px 0 8px;
+}
+
+.new-session-memory > .composer-tool {
+  min-height: 40px;
+  border: 1px solid var(--line);
+}
+
+.new-session-memory > .control-hint {
+  flex: 1 1 10rem;
+  min-width: 0;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.memory-topic-options {
+  display: grid;
+  padding: 0 8px 8px;
+}
+
+.memory-topic-option {
+  min-height: 44px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.memory-topic-option:hover,
+.memory-topic-option:focus-within {
+  background: var(--surface2);
+}
+
+.memory-topic-option > input {
+  flex-shrink: 0;
+  accent-color: var(--accent);
+}
+
 .new-session-composer > .prompt-form {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

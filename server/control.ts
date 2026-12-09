@@ -17,7 +17,9 @@ import { reasoningEfforts, type SessionModelSettings } from '../src/types.js';
 import { validateModelSettings } from './model-settings.js';
 import { sessionPermissionModes } from '../src/approval-types.js';
 import { isAuthorizedDevice, MCP_OPERATOR_NAME, type ControlAuthorization } from './authorization.js';
-import { ProjectFiles } from './project-files.js';
+import { ProjectFileError, ProjectFiles } from './project-files.js';
+import { memoryTopicIds, readProjectMemoryTopics, withProjectMemory } from './project-memory.js';
+import type { ProjectMemoryTopics } from '../src/control-types.js';
 import { installProjectFileRoutes } from './http/project-file-routes.js';
 import { installApprovalRoutes } from './http/approval-routes.js';
 import { installAttentionRoute } from './http/attention-route.js';
@@ -330,6 +332,28 @@ export function installControl(
       project: projectPath,
     }),
   );
+  app.get('/api/control/projects/:id/memory-topics', admin, async (req, res) => {
+    const id = String(req.params.id);
+    if (!validId(id)) return fail(res, 400, '项目 ID 无效');
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    res.once('close', abort);
+    try {
+      const cwd = await projectPath(id);
+      if (controller.signal.aborted) return;
+      if (!cwd) return fail(res, 404, '找不到此项目');
+      const topics = await readProjectMemoryTopics(cwd, controller.signal);
+      if (!controller.signal.aborted)
+        res.set('Cache-Control', 'no-store').json({ topics } satisfies ProjectMemoryTopics);
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      if (error instanceof ProjectFileError || error instanceof ControlError)
+        return fail(res, error.status, error.message);
+      throw error;
+    } finally {
+      res.off('close', abort);
+    }
+  });
   app.get('/api/control', admin, async (_req, res) => {
     try {
       res.json({
@@ -641,6 +665,7 @@ export function installControl(
       attachments?: string[];
       turnId?: string;
       asGoal?: boolean;
+      memoryTopicIds?: string[];
     } & NativeCreationSettings,
     target: string,
     operation: () => Promise<unknown>,
@@ -657,6 +682,7 @@ export function installControl(
           ...(input.asGoal ? [{ asGoal: true }] : []),
           ...(input.permissionMode ? [{ permissionMode: input.permissionMode }] : []),
           ...(input.inheritedPermissions ? [{ inheritedPermissions: input.inheritedPermissions }] : []),
+          ...(input.memoryTopicIds?.length ? [{ memoryTopicIds: input.memoryTopicIds }] : []),
         ]),
       )
       .digest('hex');
@@ -901,6 +927,7 @@ export function installControl(
   const regularCreation = creationFields.extend({
     permissionMode: z.enum(sessionPermissionModes).optional(),
     channel: z.literal('desktop').optional(),
+    memoryTopicIds: memoryTopicIds.optional(),
   }).refine(hasModelForThinking);
   const childCreation = creationFields.extend({
     inheritedPermissions,
@@ -937,17 +964,25 @@ export function installControl(
         .json({ error: '此 client 暂不支持会话权限设置，请更新 client 或沿用本机配置。' });
     await mutate(req, res, input, 'project:' + input.projectId, async () => {
       const caller = await context(undefined, input.channel === 'desktop');
-      const projects = await bridge.projects(caller);
-      if (!projects.some((p) => p.id === parsed.data.projectId))
+      const project = (await bridge.projects(caller)).find((p) => p.id === input.projectId);
+      if (!project)
         throw new ControlError('项目不可用，请刷新项目列表。', false, 400);
       const { model, thinking } = parsed.data;
       await validateModelSettings(bridge, { model, thinking });
+      const selected = new Set(input.memoryTopicIds);
+      const topics = selected.size
+        ? (await readProjectMemoryTopics(project.path).catch(() => {
+            throw new ControlError('无法读取项目记忆索引，请刷新或取消勾选后重试。', false, 409);
+          })).filter(({ id }) => selected.has(id))
+        : [];
+      if (topics.length !== selected.size)
+        throw new ControlError('记忆索引已更新，请刷新记忆主题后重试。', false, 409);
       await authorize(req);
       const objective = compose(req, input);
       const receipt = await createSession(
         caller,
         input.projectId,
-        asGoal ? `/goal ${objective}` : objective,
+        withProjectMemory(asGoal ? `/goal ${objective}` : objective, topics),
         {
           ...(model ? { model } : {}),
           ...(thinking ? { thinking } : {}),

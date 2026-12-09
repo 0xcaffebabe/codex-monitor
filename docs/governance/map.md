@@ -41,6 +41,7 @@ flowchart TD
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
 | MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/workspace-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具转发工作空间操作。工作空间改名复用中心登记操作 |
 | Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
+| Main Node 记忆主题 | `project-memory.ts`、`control.ts`、`useProjectMemoryTopics.ts` | Client 按注册项目读取索引和合成首条消息。表单记录当前选择，中心沿用版本化创建与工作空间转发 |
 | Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要及上下文，为列表批量读取计数、关联目标活动和项目，浏览器按工作空间和会话隔离详情及处理 |
 | Main Node 子会话权限 | `native-mcp-origin.ts`、`source/turn-permissions.ts`、`mcp/main-node-origin.ts` | 来源 Client 确认运行时、轮次与调用凭据，Server 复核当前项目并经加密网关传递，目标 App Server 确认并保存实际权限 |
 | 工作空间转发与能力校验 | `workspaces/gateway.ts`、`transport/protocol.ts` | 协议 schema、帧大小/容量、签名、分片不可弱化 |

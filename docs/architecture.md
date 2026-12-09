@@ -64,6 +64,8 @@ Main Node 任务全览默认打开主子会话列表。Server 在配置项目的
 
 全览和分屏在现有视图内打开固定项目的新建主会话表单。创建成功后由当前布局选中新会话。全览按父会话的已确认派发读取目标轮次状态，最新进展附同一轮次工具和可展示思考的分组摘要。点击摘要使用现有详情的历史分页打开对应分组。见 [ADR-043](governance/decisions.md#adr-043-全览内创建与精确执行轮次)。
 
+新建主会话页面、全览及分屏共用可选记忆主题。浏览器按配置的工作空间和项目读取 Client 的 `memory/README.md`，提交选择的条目标识。Client 从创建会话的项目目录确认条目，把可定位的文件入口写入首条消息。见 [ADR-045](governance/decisions.md#adr-045-新建主会话读取项目记忆索引)。
+
 「分屏」复用普通全览的详情面板及访问期间的面板跟踪，其运行范围与手机任务底栏共用配置项目的运行查询。全览共用任务台的快捷入口、目录、编辑器和项目工具。详情的请求和草稿按工作空间和会话隔离。见 [ADR-040](governance/decisions.md#adr-040-main-node-主子会话全览)。
 
 主会话详情的「接手主会话」沿用引用选择器样式。中心 Server 保存已确认的管理变更和交接回执。主会话列表、执行记录和全览按当前负责会话归并历史投递，原始会话、请求、轮次和审批地址供详情与通知查询。Markdown 交接记录复用 Client 导出、附件上传和现有消息队列。见 [ADR-042](governance/decisions.md#adr-042-main-node-主会话交接与执行归属)。
@@ -93,7 +95,8 @@ server/
   image-previews.ts        # AVIF/WebP 尺寸分级、并发与像素上限、源版本缓存和原图回退
   terminal.ts              # 登录设备隔离、目录校验、容量与输出上限、授权复核和终端生命周期
   git.ts                   # 会话目录中的只读 Git 查询、字面路径、文件校验与 diff 大小上限
-  project-files.ts         # 已登记项目／会话目录内的文件列表、按文件名递归搜索与读取上限
+  project-files.ts         # 已登记项目／会话目录内的文件列表、按文件名递归搜索及定长文本读取
+  project-memory.ts        # 工作空间项目记忆索引与首条消息合成
   terminal-process.ts      # 子进程 IPC 与终止兜底
   terminal-worker.mjs       # 独立进程内的 node-pty；原生 PTY 句柄随进程回收
   session-processes.ts      # 会话残留进程扫描和终止的适配契约

@@ -26,6 +26,8 @@ import { larkRequestId, replyReceipts } from '../server/notifications/lark-repli
 import { createMonitorServer } from '../server/server-app.js';
 import { readTurnPermissions } from '../server/source/turn-permissions.js';
 import { mainNodeResumeRoute } from '../server/turn-waits/managed-protocol.js';
+import type { ProjectMemoryTopics } from '../src/control-types.js';
+import { writeMemoryIndex } from './project-memory-fixture.js';
 
 async function temporary(t: TestContext) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'monitor-child-permissions-')));
@@ -503,11 +505,37 @@ test(
 
       const webText = 'fixture web full';
       const larkText = 'fixture lark parallel';
-      const first = queue(webText, child, 'danger-full-access');
+      await writeMemoryIndex(main.project);
+      const catalog = await api(
+        'GET', '/api/workspaces/' + main.workspaceId + '/control/projects/' + main.projectId + '/memory-topics',
+      );
+      assert.equal(catalog.status, 200);
+      const { topics } = (await catalog.json()) as ProjectMemoryTopics;
+      assert.deepEqual(topics.map(({ name }) => name), ['Codex Monitor', 'DSS', 'cjp-vm 的 Gitee 代理']);
+      const webPrompt = [
+        webText,
+        '',
+        '## 相关记忆主题',
+        '需要更多上下文时，按需查阅与当前需求相关的记忆。路径相对于当前会话的工作目录。',
+        '- Codex Monitor',
+        '  - 适用范围 主子会话、Main Code、MCP、Lark 通知及各端部署',
+        '  - 短期记忆 memory/codex-monitor/short-term.md',
+        '  - 长期记忆 memory/codex-monitor/long-term.md',
+      ].join('\n');
+      // The isolated model only starts this job if the App Server delivers the exact user message.
+      const first = queue(webPrompt, child, 'danger-full-access');
       const second = queue(larkText);
-      const web = await api('POST', mainRoute, { requestId: randomUUID(), prompt: webText });
+      const webRequest = { requestId: randomUUID(), prompt: webText, memoryTopicIds: [topics[0].id] };
+      const web = await api('POST', mainRoute, webRequest);
       assert.equal(web.status, 200, await web.clone().text());
       const { threadId: webId } = await web.json();
+      await writeMemoryIndex(main.project, []);
+      const replayedCreation = await api('POST', mainRoute, webRequest);
+      assert.equal(replayedCreation.status, 200);
+      assert.equal((await replayedCreation.json()).threadId, webId);
+      const stale = await api('POST', mainRoute, { ...webRequest, requestId: randomUUID() });
+      assert.equal(stale.status, 409);
+      assert.equal((await stale.json()).state, 'failed');
       const configured = await api('PUT', '/api/notifications', {
         provider: 'lark',
         appId: 'cli_fixture',
@@ -546,7 +574,7 @@ test(
       };
       const larkMain = await startLark('om_fixture_start', larkText);
       const [webOrigin, larkOrigin] = await Promise.all([
-        approve(webText),
+        approve(webPrompt),
         waitFor(() => turns.get(larkText), 'fixture Lark Main Node turn'),
       ]);
       assert.equal(webOrigin.threadId, webId);

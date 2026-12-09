@@ -211,6 +211,8 @@ export function checkArchitecture(root = process.cwd()) {
         'server/http/main-node-overview.ts', 'server/main-node-merge-delivery.ts', 'server/main-node-merge-executions.ts',
       ].includes(module.file))
         violations.push(`${location}: Main Node management ownership belongs to the central Server`);
+      if (target === 'server/project-memory.ts' && module.file !== 'server/control.ts')
+        violations.push(`${location}: project memory reads and prompt composition belong to workspace control`);
       if (!target) continue;
       if (inside(module.file, 'src') && module.file.endsWith('.tsx') && target === 'src/api.ts')
         violations.push(`${location}: views must use domain hooks instead of the HTTP API`);

@@ -157,6 +157,16 @@ test('architecture keeps the Main Node task notification ledger off workspace Cl
   ]);
 });
 
+test('architecture keeps project memory reads and composition in workspace control', () => {
+  assert.deepEqual(inspect({
+    'server/project-memory.ts': 'export const topics = true;',
+    'server/control.ts': "import './project-memory.js';",
+    'server/server-app.ts': "import './project-memory.js';",
+  }), [
+    'server/server-app.ts:1: project memory reads and prompt composition belong to workspace control',
+  ]);
+});
+
 test('architecture detects runtime cycles through dynamic imports and require', () => {
   const errors = inspect({
     'server/first.ts': 'export const load = () => import("./second.js");',

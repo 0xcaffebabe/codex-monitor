@@ -91,6 +91,7 @@ export function useNewSession({
     selectProject,
     error,
     loading,
+    refresh,
     setRefresh,
     modelSettings,
     creationPermissions,

@@ -1,4 +1,5 @@
-import { opendir, realpath, stat } from 'node:fs/promises';
+import { constants } from 'node:fs';
+import { open, opendir, realpath, stat } from 'node:fs/promises';
 import path from 'node:path';
 import type { ProjectFileEntry, ProjectFileListing } from '../src/project-file-types.js';
 import { isPathWithin } from './path-boundary.js';
@@ -32,6 +33,85 @@ export const validProjectFilePath = (value: string) =>
       ));
 
 const displayPath = (value: string) => value.split(path.sep).join('/');
+
+async function projectRoot(configured: string | undefined) {
+  if (!configured) throw new ProjectFileError('找不到此项目', 404);
+  if (!path.isAbsolute(configured) || /[\x00-\x1f\x7f]/.test(configured))
+    throw new ProjectFileError('项目目录不可用', 404);
+  return realpath(configured);
+}
+
+async function resolveInProject(root: string, relative: string) {
+  const resolved = await realpath(path.join(root, relative));
+  if (
+    !isPathWithin(root, resolved) ||
+    !validProjectFilePath(displayPath(path.relative(root, resolved)))
+  )
+    throw new ProjectFileError('只能选择当前项目内的文件', 403);
+  return resolved;
+}
+
+/** Bounded text read for a service-owned path under a registered project. */
+export async function readProjectText(
+  configured: string,
+  relative: string,
+  maxBytes: number,
+  signal?: AbortSignal,
+) {
+  if (!relative || !validProjectFilePath(relative)) throw new ProjectFileError('文件路径无效');
+  signal?.throwIfAborted();
+  try {
+    const root = await projectRoot(configured);
+    const file = await resolveInProject(root, relative);
+    const before = await stat(file);
+    if (!before.isFile()) throw new ProjectFileError('此路径不是普通文件', 415);
+    const handle = await open(
+      file,
+      constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0),
+    );
+    try {
+      const info = await handle.stat();
+      const current = await resolveInProject(root, relative);
+      const after = await stat(current);
+      if (
+        !info.isFile() ||
+        current !== file ||
+        info.dev !== before.dev ||
+        info.ino !== before.ino ||
+        info.dev !== after.dev ||
+        info.ino !== after.ino
+      )
+        throw new ProjectFileError('文件路径已变化，请刷新后重试', 409);
+      if (info.size > maxBytes) throw new ProjectFileError('文件过大，无法读取', 413);
+      const bytes = Buffer.allocUnsafe(maxBytes + 1);
+      let offset = 0;
+      while (offset < bytes.length) {
+        signal?.throwIfAborted();
+        const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+        if (!bytesRead) break;
+        offset += bytesRead;
+      }
+      if (offset > maxBytes) throw new ProjectFileError('文件过大，无法读取', 413);
+      signal?.throwIfAborted();
+      try {
+        return new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(0, offset));
+      } catch {
+        throw new ProjectFileError('此文件需要使用 UTF-8 编码', 415);
+      }
+    } finally {
+      await handle.close();
+    }
+  } catch (error) {
+    signal?.throwIfAborted();
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === 'ENOENT' || code === 'ENOTDIR')
+      throw new ProjectFileError('找不到此文件', 404);
+    if (code === 'EACCES' || code === 'EPERM')
+      throw new ProjectFileError('没有读取此文件的权限', 403);
+    throw error;
+  }
+}
+
 const sortEntries = (entries: ProjectFileEntry[]) =>
   entries.sort((a, b) =>
     a.type === b.type
@@ -63,17 +143,8 @@ export class ProjectFiles {
     this.pending++;
     try {
       signal?.throwIfAborted();
-      const configured = await this.roots[target.type](target.id);
-      if (!configured) throw new ProjectFileError('找不到此项目', 404);
-      if (!path.isAbsolute(configured) || /[\x00-\x1f\x7f]/.test(configured))
-        throw new ProjectFileError('项目目录不可用', 404);
-      const root = await realpath(configured);
-      const folder = await realpath(path.join(root, directory));
-      if (
-        !isPathWithin(root, folder) ||
-        !validProjectFilePath(displayPath(path.relative(root, folder)))
-      )
-        throw new ProjectFileError('只能选择当前项目内的文件', 403);
+      const root = await projectRoot(await this.roots[target.type](target.id));
+      const folder = await resolveInProject(root, directory);
       if (!(await stat(folder)).isDirectory()) throw new ProjectFileError('此路径不是目录');
       const result: ProjectFileListing = {
         root: displayPath(root),

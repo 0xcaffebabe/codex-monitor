@@ -4,6 +4,8 @@ import type { Page, TestInfo } from '@playwright/test';
 import { projectId } from '../control-fixture.js';
 import { appendExecutions, executionEvent, firstDispatch, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
+import { fixtureMemoryTopics, writeMemoryIndex } from '../project-memory-fixture.js';
+import { captureMemoryPrompt, expectMemoryWidth, fixtureUserMessages, memoryTrigger, openMemoryPicker } from './main-node-memory-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
@@ -325,6 +327,10 @@ test('Main Node persists a fixed project and creates and continues only on that 
 }, info) => {
   const target = await monitor.addWorkspace('调度节点', targetTitle);
   const project = path.join(target.data.root, 'project');
+  await writeMemoryIndex(project);
+  await writeMemoryIndex(path.join(local.data.root, 'project'), [
+    { ...fixtureMemoryTopics[0], name: '本机索引中的其他主题' },
+  ]);
   const git = (...args: string[]) =>
     execFileSync('git', ['-C', project, ...args], { encoding: 'utf8' }).trim();
   git('init', '-b', 'main');
@@ -367,6 +373,19 @@ test('Main Node persists a fixed project and creates and continues only on that 
   await expect(composer.getByRole('button', { name: '当前分支：release' })).toBeVisible();
   expect(git('branch', '--show-current')).toBe('release');
 
+  const memory = await openMemoryPicker(composer);
+  await expectMemoryWidth(page, composer, memory);
+  await expect(memory.getByRole('checkbox')).toHaveCount(3);
+  const topic = memory.getByRole('checkbox', { name: 'Codex Monitor', exact: true });
+  await expect(topic).toBeFocused();
+  await expect(topic).toHaveAccessibleDescription(fixtureMemoryTopics[0].scope);
+  await topic.press('Space');
+  await expect(topic).toBeChecked();
+  await page.keyboard.press('Escape');
+  await expect(memoryTrigger(composer)).toBeFocused();
+  await expect(composer.getByText('已选 Codex Monitor', { exact: true })).toBeVisible();
+  await screenshot(page, info, 'main-node-memory-new-1440');
+
   await composer.getByRole('button', { name: '发送设置', exact: true }).click();
   await composer.getByLabel('新会话模型').selectOption('gpt-6.1-sol');
   await composer.getByLabel('新会话思考级别').selectOption('high');
@@ -408,7 +427,11 @@ test('Main Node persists a fixed project and creates and continues only on that 
       request.method() === 'POST',
   );
   await composer.getByRole('button', { name: '创建并发送' }).click();
-  expect((await submission).postDataJSON().attachments).toEqual([file.id, exported.id]);
+  expect((await submission).postDataJSON()).toMatchObject({
+    prompt: first,
+    attachments: [file.id, exported.id],
+    memoryTopicIds: [expect.any(String)],
+  });
   await expect(page.getByText('测试回复：' + first)).toBeVisible();
   const createdId = new URL(page.url()).searchParams.get('session')!;
   expect(createdId).not.toBe(ids.modern);
@@ -420,6 +443,13 @@ test('Main Node persists a fixed project and creates and continues only on that 
     thinking: 'high',
   });
   expect(local.control.creates).toBe(0);
+  const [sent] = fixtureUserMessages(target.data, createdId);
+  expect(sent).toMatch(/^验证发布前检查任务\n\n附件/);
+  expect(sent).toContain('需要更多上下文时，按需查阅与当前需求相关的记忆。路径相对于当前会话的工作目录。');
+  for (const value of Object.values(fixtureMemoryTopics[0])) expect(sent).toContain(value);
+  expect(sent).not.toContain('memory/dss/');
+  expect(sent).not.toContain('memory/cjp-vm-gitee-proxy/');
+  await captureMemoryPrompt(info, sent);
 
   await editor.fill('更新检查结果');
   await page.getByRole('button', { name: '发送消息', exact: true }).click();
@@ -427,6 +457,7 @@ test('Main Node persists a fixed project and creates and continues only on that 
   expect(new URL(page.url()).searchParams.get('session')).toBe(createdId);
   expect(target.control.sends).toBe(2);
   expect(local.control.sends).toBe(0);
+  expect(fixtureUserMessages(target.data, createdId)).toEqual([sent, '更新检查结果']);
   await screenshot(page, info, 'main-node-session');
 
   await page.reload();
