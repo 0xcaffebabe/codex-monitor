@@ -6,6 +6,7 @@ import {
   MAIN_NODE_EXECUTION_PREVIEW_LENGTH,
   mainNodeExecutionPreview,
   mainNodeSessionPresentation,
+  type MainNodeDispatchReference,
   type MainNodeExecution,
   type MainNodeExecutionActivity,
   type MainNodeExecutionCount,
@@ -21,14 +22,23 @@ import type { WorkspaceAuth } from '../authorization.js';
 import { ControlError } from '../control-error.js';
 import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
-import type { WorkspaceGateway } from '../workspaces/gateway.js';
 import type { installAttentionRoute } from './attention-route.js';
+import {
+  readMainNodeOverview,
+  type ExecutionBindings,
+  type ExecutionGateway,
+  type Grant,
+  type MainNodeOverviewServices,
+  type OverviewDispatch,
+  type TargetSummary,
+} from './main-node-overview.js';
 import { OperationError, sendOperation } from './operation.js';
 
 const offset = z.coerce.number().int().min(0).max(4096).default(0);
 const paging = z.strictObject({ offset });
+const executionPaging = paging.extend({ includeDispatches: z.literal('1').optional() });
 const project = z.string().min(1).max(1000);
-const sourceQuery = paging.extend({ project });
+const sourceQuery = paging.extend({ project, includeDispatches: z.literal('1').optional() });
 const validSessionId = z.string().refine(validId);
 const idsQuery = z.strictObject({
   ids: z
@@ -38,8 +48,16 @@ const idsQuery = z.strictObject({
     .pipe(z.array(validSessionId).min(1).max(MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE)),
 });
 const countQuery = idsQuery.extend({ includeActivity: z.literal('1').optional() });
-const sourceCountQuery = idsQuery.extend({ project, includeTargets: z.literal('1').optional() });
-const targetBatchQuery = idsQuery.extend({ includeProject: z.literal('1').optional() });
+const sourceCountQuery = idsQuery.extend({
+  project,
+  includeTargets: z.literal('1').optional(),
+  includeUnresolved: z.literal('1').optional(),
+});
+const targetBatchQuery = idsQuery.extend({
+  includeProject: z.literal('1').optional(),
+  includeSummary: z.literal('1').optional(),
+  includeLatestActivity: z.literal('1').optional(),
+});
 const countRoute = '/api/sessions/main-node/execution-counts';
 const targetBatchRoute = '/api/sessions/main-node/execution-targets';
 const workspaceId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
@@ -54,6 +72,7 @@ const sourceCounts = z.strictObject({
     }),
   ),
   targets: z.record(validSessionId, z.array(address).max(4096)).optional(),
+  unresolved: z.record(validSessionId, z.array(address).max(4096)).optional(),
 });
 const link = z.strictObject({
   workspaceId,
@@ -61,6 +80,11 @@ const link = z.strictObject({
   originTurnId: z.string().min(1).max(150),
   dispatchedAt: z.number().int().min(0).max(8.64e15),
   dispatchCount: z.number().int().positive().max(4096),
+  dispatches: z.array(z.strictObject({
+    requestId: z.uuid(),
+    originTurnId: z.string().min(1).max(150),
+    dispatchedAt: z.number().int().min(0).max(8.64e15),
+  })).max(4096).optional(),
 });
 const sourcePage = z.strictObject({
   page: z
@@ -72,8 +96,9 @@ const sourcePage = z.strictObject({
     .nullable(),
 });
 
-function sourcePagePath(id: string, project: string, offset: number) {
+function sourcePagePath(id: string, project: string, offset: number, includeDispatches = false) {
   const query = new URLSearchParams({ project, offset: String(offset) });
+  if (includeDispatches) query.set('includeDispatches', '1');
   return `/api/sessions/${id}/main-node-executions?${query}`;
 }
 const sessionStatus = z.enum([
@@ -111,8 +136,18 @@ const targetSummary = z.strictObject({
     interaction: targetInteraction,
   }).nullable(),
 });
-const batchTarget = targetActivity.extend({ project: projectName.optional().catch(undefined) });
+const batchTarget = targetActivity.extend({
+  project: projectName.optional().catch(undefined),
+  title: z.string().max(500).optional(),
+  archived: z.boolean().optional(),
+  latestActivity,
+});
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
+const overviewQuery = z.strictObject({
+  q: z.string().max(200).default(''),
+  filter: z.enum(['all', 'pending', 'running', 'archived']).default('all'),
+  limit: z.coerce.number().int().min(1).max(100100).default(20),
+});
 const listQuery = z.strictObject({
   q: z.string().max(200).optional(),
   project: project.optional(),
@@ -146,7 +181,8 @@ const sourceList = z.object({
 
 export function installWorkspaceExecutionRoutes(
   app: Express,
-  source: Pick<CodexSource, 'getMany' | 'mainNodeExecutions' | 'mainNodeExecutionBatch' | 'mainNodeExecutionTarget'>,
+  source: Pick<CodexSource, 'getMany' | 'overview' | 'mainNodeExecutions' | 'mainNodeExecutionBatch' |
+    'mainNodeExecutionTarget' | 'mainNodeLatestActivity'>,
   readSessionInteraction: ReturnType<typeof installAttentionRoute>,
 ) {
   app.get(
@@ -155,22 +191,36 @@ export function installWorkspaceExecutionRoutes(
       const query = sourceCountQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行记录计数参数无效。', 400);
       return source.mainNodeExecutionBatch(
-        query.data.ids, query.data.project, signal, query.data.includeTargets === '1',
+        query.data.ids, query.data.project, signal, !!query.data.includeTargets, !!query.data.includeUnresolved,
       );
     }),
   );
   app.get(
     targetBatchRoute,
-    sendOperation(async (req) => {
+    sendOperation(async (req, signal) => {
       const query = targetBatchQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行会话查询参数无效。', 400);
-      const sessions = await source.getMany(query.data.ids);
+      const { ids, includeSummary, includeLatestActivity, includeProject } = query.data;
+      const sessions = await source.getMany(ids);
+      if (includeSummary && !sessions.length && !(await source.overview()).source.available)
+        throw new OperationError('目标会话索引暂不可读。', 503);
+      const activity = new Map<string, z.infer<typeof latestActivity>>();
+      if (includeLatestActivity) {
+        for (const batch of chunks(sessions, 8)) {
+          signal.throwIfAborted();
+          await Promise.all(batch.map(async (session) => {
+            activity.set(session.id, await source.mainNodeLatestActivity(session, signal));
+          }));
+        }
+      }
       return {
-        targets: Object.fromEntries(sessions.map(({ id, status, updatedAt, project }) => [
+        targets: Object.fromEntries(sessions.map(({ id, status, updatedAt, project, title, archived }) => [
           id, {
             status,
             updatedAt: targetUpdatedAt.parse(updatedAt),
-            ...(query.data.includeProject && { project: project.slice(0, 1000) }),
+            ...((includeProject || includeSummary) && { project: project.slice(0, 1000) }),
+            ...(includeSummary && { title: title.slice(0, 500), archived }),
+            latestActivity: activity.get(id),
           },
         ])),
       };
@@ -182,7 +232,7 @@ export function installWorkspaceExecutionRoutes(
       const id = String(req.params.id);
       const query = sourceQuery.safeParse(req.query);
       if (!validId(id) || !query.success) throw new OperationError('执行记录查询参数无效。', 400);
-      const page = await source.mainNodeExecutions(id, query.data.project, query.data.offset);
+      const page = await source.mainNodeExecutions(id, query.data.project, query.data.offset, !!query.data.includeDispatches);
       if (page === undefined) throw new OperationError('此会话不属于当前 Main Node 项目。', 403);
       return { page };
     }),
@@ -223,8 +273,6 @@ export function installWorkspaceExecutionRoutes(
   );
 }
 
-type ExecutionGateway = Pick<WorkspaceGateway, 'list' | 'requestJson'>;
-type Grant = Parameters<ExecutionGateway['requestJson']>[1];
 type Workspace = ReturnType<ExecutionGateway['list']>[number];
 
 async function executionTarget(
@@ -274,26 +322,23 @@ async function executionTarget(
   }
 }
 
-async function readExecutionActivities(
+async function readExecutionTargets(
   gateway: ExecutionGateway,
   authorize: Grant,
-  sourceId: string,
-  links: Record<string, ExecutionAddress[]>,
+  addresses: Iterable<ExecutionAddress>,
   signal: AbortSignal,
-  includeProjects: boolean,
+  mode: 'activity' | 'projects' | 'summary' | 'progress',
 ) {
   const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
   const targets = new Map<string, Set<string>>();
-  for (const [parent, addresses] of Object.entries(links)) {
-    for (const [workspaceId, sessionId] of addresses) {
-      if ((!includeProjects && workspaceId === sourceId && sessionId === parent) ||
-          !workspaces.get(workspaceId)?.online)
-        continue;
-      if (!targets.has(workspaceId)) targets.set(workspaceId, new Set());
-      targets.get(workspaceId)!.add(sessionId);
-    }
+  for (const [workspaceId, sessionId] of addresses) {
+    if (!workspaces.get(workspaceId)?.online) continue;
+    if (!targets.has(workspaceId)) targets.set(workspaceId, new Set());
+    targets.get(workspaceId)!.add(sessionId);
   }
-  const resolved = new Map<string, z.infer<typeof batchTarget>>();
+  const resolved = new Map<string, TargetSummary>();
+  const missing = new Set<string>();
+  const upgrades = new Set<string>();
   const batches = [...targets].flatMap(([workspaceId, ids]) =>
     chunks([...ids]).map((ids) => ({ workspaceId, ids })),
   );
@@ -304,9 +349,21 @@ async function readExecutionActivities(
       const read = () => gateway.requestJson(
         workspaceId, authorize, 'GET', `${targetBatchRoute}?${query}`, undefined, signal,
       );
-      if (includeProjects) query.set('includeProject', '1');
+      if (mode === 'projects') query.set('includeProject', '1');
+      if (mode === 'summary') query.set('includeSummary', '1');
+      if (mode === 'progress') query.set('includeLatestActivity', '1');
       let response = await read();
-      if (response.status === 400 && includeProjects) {
+      if (mode === 'progress' && response.status !== 200) return;
+      if (mode === 'summary' && response.status === 400) {
+        // A Client can supply the previous activity projection while titles are unavailable.
+        query.delete('includeSummary');
+        response = await read();
+      }
+      if (mode === 'summary' && response.status === 404) {
+        ids.forEach((id) => upgrades.add(`${workspaceId}:${id}`));
+        return;
+      }
+      if (response.status === 400 && mode === 'projects') {
         // Older Clients validate the original query and can still supply activity.
         query.delete('includeProject');
         response = await read();
@@ -326,7 +383,9 @@ async function readExecutionActivities(
         if (parsed.success) {
           for (const sessionId of ids) {
             const target = parsed.data.targets[sessionId];
-            if (target) resolved.set(`${workspaceId}:${sessionId}`, target);
+            const key = `${workspaceId}:${sessionId}`;
+            if (target) resolved.set(key, target);
+            else missing.add(key);
           }
         }
       }
@@ -334,6 +393,16 @@ async function readExecutionActivities(
       if (!signal.aborted) throw error;
     })));
   }
+  return { resolved, missing, upgrades };
+}
+
+function readExecutionActivities(
+  sourceId: string,
+  links: Record<string, ExecutionAddress[]>,
+  resolved: Map<string, TargetSummary>,
+  workspaces: Map<string, Workspace>,
+  includeProjects: boolean,
+) {
   const activities: Record<string, MainNodeExecutionActivity> = {};
   const projects: Record<string, MainNodeExecutionProjects> = {};
   for (const [parent, addresses] of Object.entries(links)) {
@@ -363,11 +432,38 @@ function chunks<T>(items: T[], size = MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE) {
   return result;
 }
 
+function mergeDispatches(links: MainNodeExecutionLink[], dispatches: OverviewDispatch[]) {
+  const records = new Map(links.map((link) => [`${link.workspaceId}:${link.sessionId}`, link]));
+  const references = new Map<string, Map<string, MainNodeDispatchReference>>();
+  for (const { originTurnId, result } of dispatches) {
+    const { workspaceId, sessionId, requestId, turnId, deliveryState } = result;
+    if (!sessionId || deliveryState !== 'succeeded') continue;
+    const key = `${workspaceId}:${sessionId}`;
+    const record = records.get(key);
+    let requests = references.get(key);
+    if (!requests) {
+      requests = new Map(record?.dispatches?.map((reference) => [reference.requestId, reference]));
+      references.set(key, requests);
+    }
+    const dispatchedAt = requests.get(requestId)?.dispatchedAt ?? 0;
+    requests.set(requestId, { requestId, originTurnId, turnId, dispatchedAt });
+    records.set(key, {
+      workspaceId, sessionId,
+      originTurnId: record?.originTurnId ?? originTurnId,
+      dispatchedAt: record?.dispatchedAt ?? dispatchedAt,
+      dispatchCount: Math.max(record?.dispatchCount ?? 0, requests.size),
+      dispatches: [...requests.values()],
+    });
+  }
+  return [...records.values()].sort((a, b) => b.dispatchedAt - a.dispatchedAt);
+}
+
 export function installMainNodeExecutionRoute(
   app: Express,
   auth: Pick<WorkspaceAuth, 'authenticate'>,
   gateway: ExecutionGateway,
   target: () => MainNodeTarget | null,
+  overview: MainNodeOverviewServices,
 ) {
   function sourceForRevision(req: Request, signal: AbortSignal) {
     const saved = target();
@@ -383,30 +479,37 @@ export function installMainNodeExecutionRoute(
     return { saved, authorize, confirm, sourceWorkspace };
   }
 
-  async function readCounts(
+  async function readBindings(
     source: ReturnType<typeof sourceForRevision>,
     ids: string[],
     signal: AbortSignal,
-    includeActivity: boolean,
-    includeProjects = false,
-  ): Promise<MainNodeExecutionCounts> {
+    includeTargets: boolean,
+    includeUnresolved = false,
+  ): Promise<ExecutionBindings> {
     const { saved, authorize, confirm, sourceWorkspace } = source;
     const workspace = sourceWorkspace();
-    if (!workspace) return { state: 'source-unavailable' };
-    if (!workspace.online) return { state: 'source-offline' };
-    let includeTargets = includeActivity;
+    const needTargets = includeTargets;
     const counts: Record<string, MainNodeExecutionCount> = {};
     const targets: Record<string, ExecutionAddress[]> = {};
+    const unresolved: Record<string, ExecutionAddress[]> = {};
+    const result = (state: ExecutionBindings['state']): ExecutionBindings => ({ state, counts, targets, unresolved });
+    if (!workspace) return result('source-unavailable');
+    if (!workspace.online) return result('source-offline');
 
     const read = async (batch: string[]): Promise<MainNodeExecutionCounts['state']> => {
       const query = new URLSearchParams({ project: saved.projectPath, ids: batch.join(',') });
       if (includeTargets) query.set('includeTargets', '1');
+      if (includeUnresolved) query.set('includeUnresolved', '1');
       const response = await gateway.requestJson(
         saved.workspaceId, authorize, 'GET', `${countRoute}?${query}`, undefined, signal,
       );
       confirm();
       if (!sourceWorkspace()?.online) return 'source-offline';
       if (response.status === 404) return 'source-upgrade';
+      if (response.status === 400 && includeUnresolved) {
+        includeUnresolved = false;
+        return read(batch);
+      }
       if (response.status === 400 && includeTargets) {
         // The earlier Client validates the exact count query and can still supply counts.
         includeTargets = false;
@@ -422,16 +525,16 @@ export function installMainNodeExecutionRoute(
       for (const id of batch) {
         if (parsed.data.counts[id]) counts[id] = parsed.data.counts[id];
         if (parsed.data.targets?.[id]) targets[id] = parsed.data.targets[id];
+        if (parsed.data.unresolved?.[id]) unresolved[id] = parsed.data.unresolved[id];
       }
       return 'available';
     };
 
     for (const batch of chunks([...new Set(ids)])) {
       const state = await read(batch);
-      if (state !== 'available') return { state };
+      if (state !== 'available') return result(state);
     }
-    let summaries: Awaited<ReturnType<typeof readExecutionActivities>> | undefined;
-    if (includeActivity) {
+    if (needTargets) {
       const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
       // Counts from an older source identify which parents need the original paged reader.
       const legacyIds = Object.keys(counts).filter((id) => counts[id].count > 0 && !targets[id]);
@@ -454,10 +557,62 @@ export function installMainNodeExecutionRoute(
           if (!deadline.aborted) throw error;
         })));
       }
-      summaries = await readExecutionActivities(gateway, authorize, saved.workspaceId, targets, deadline, includeProjects);
     }
     confirm();
-    return { state: 'available', counts, ...summaries };
+    return result('available');
+  }
+
+  async function readCounts(
+    source: ReturnType<typeof sourceForRevision>,
+    ids: string[],
+    signal: AbortSignal,
+    includeActivity: boolean,
+    includeProjects = false,
+  ): Promise<MainNodeExecutionCounts> {
+    const { counts, state, targets } = await readBindings(source, ids, signal, includeActivity);
+    if (state !== 'available') return { state };
+    if (!includeActivity) return { state, counts };
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
+    const addresses = Object.entries(targets).flatMap(([parent, addresses]) => includeProjects
+      ? addresses
+      : addresses.filter(([workspaceId, sessionId]) => workspaceId !== source.saved.workspaceId || sessionId !== parent),
+    );
+    const { resolved } = await readExecutionTargets(gateway, source.authorize, addresses, deadline,
+      includeProjects ? 'projects' : 'activity',
+    );
+    source.confirm();
+    const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
+    return { state, counts, ...readExecutionActivities(source.saved.workspaceId, targets, resolved, workspaces, includeProjects) };
+  }
+
+  async function readParents(
+    source: ReturnType<typeof sourceForRevision>,
+    signal: AbortSignal,
+    { q = '', archived, pendingApprovals }: Pick<z.infer<typeof listQuery>, 'q' | 'archived' | 'pendingApprovals'>,
+  ) {
+    const { saved, authorize, confirm, sourceWorkspace } = source;
+    if (!sourceWorkspace()?.online) throw new OperationError('主节点离线。', 503);
+    const search = new URLSearchParams({
+      project: saved.projectPath, q, archived, subagents: 'false', sort: 'recent', limit: '100',
+    });
+    if (pendingApprovals) search.set('pendingApprovals', pendingApprovals);
+    const candidates = new Map<string, Session>();
+    // A child's activity and search terms can affect a parent beyond the source's first page.
+    for (let offset = 0; offset <= 100000; offset += 100) {
+      search.set('offset', String(offset));
+      const response = await gateway.requestJson(
+        saved.workspaceId, authorize, 'GET', `/api/sessions?${search}`, undefined, signal,
+      );
+      confirm();
+      const data = sourceList.safeParse(response.body);
+      if (response.status !== 200 || !data.success)
+        throw new OperationError('暂时无法读取主会话。', 503);
+      for (const session of data.data.sessions) {
+        if (session.cwd === saved.projectPath && !session.parentId) candidates.set(session.id, session);
+      }
+      if (offset + 100 >= data.data.total) break;
+    }
+    return [...candidates.values()];
   }
 
   app.get(
@@ -475,36 +630,14 @@ export function installMainNodeExecutionRoute(
       const parsed = listQuery.safeParse(req.query);
       if (!parsed.success) throw new OperationError('筛选参数无效。', 400);
       const source = sourceForRevision(req, signal);
-      const { saved, authorize, confirm, sourceWorkspace } = source;
+      const { saved, sourceWorkspace } = source;
       const query = parsed.data;
       if (query.project !== undefined && query.project !== saved.projectPath)
         throw new OperationError('此项目不属于当前 Main Node 配置。', 403);
+      const candidates = await readParents(source, signal, query);
+      const executions = await readCounts(source, candidates.map(({ id }) => id), signal, true, true);
       if (!sourceWorkspace()?.online) throw new OperationError('主节点离线。', 503);
-      const search = new URLSearchParams({
-        project: saved.projectPath, q: query.q ?? '', archived: query.archived,
-        subagents: 'false', sort: 'recent', limit: '100',
-      });
-      if (query.pendingApprovals) search.set('pendingApprovals', query.pendingApprovals);
-      const candidates = new Map<string, Session>();
-      // The source orders its own filtered pages by original activity. Sort and apply the
-      // running filter only after reading the execution activity for every candidate.
-      for (let offset = 0; offset <= 100000; offset += 100) {
-        search.set('offset', String(offset));
-        const response = await gateway.requestJson(
-          saved.workspaceId, authorize, 'GET', `/api/sessions?${search}`, undefined, signal,
-        );
-        confirm();
-        const data = sourceList.safeParse(response.body);
-        if (response.status !== 200 || !data.success)
-          throw new OperationError('暂时无法读取主会话。', 503);
-        for (const session of data.data.sessions) {
-          if (session.cwd === saved.projectPath && !session.parentId) candidates.set(session.id, session);
-        }
-        if (offset + 100 >= data.data.total) break;
-      }
-      const executions = await readCounts(source, [...candidates.keys()], signal, true, true);
-      if (!sourceWorkspace()?.online) throw new OperationError('主节点离线。', 503);
-      const rows = [...candidates.values()].map((session) => {
+      const rows = candidates.map((session) => {
         const activity = executions.state === 'available' ? executions.activities?.[session.id] : undefined;
         const display = mainNodeSessionPresentation(session, activity);
         const row: MainNodeSession = {
@@ -525,33 +658,103 @@ export function installMainNodeExecutionRoute(
   );
 
   app.get(
+    '/api/main-node/:revision/overview',
+    sendOperation(async (req, signal) => {
+      const parsed = overviewQuery.safeParse(req.query);
+      if (!parsed.success) throw new OperationError('筛选参数无效。', 400);
+      const source = sourceForRevision(req, signal);
+      const parents = await readParents(source, signal, { archived: 'all', pendingApprovals: 'true' });
+      const ids = parents.map(({ id }) => id);
+      if (!ids.length) {
+        const result = await gateway.requestJson(source.saved.workspaceId, source.authorize, 'GET', '/api/overview', undefined, signal);
+        if (result.status !== 200 || !z.object({ source: z.object({ available: z.literal(true) }) }).safeParse(result.body).success)
+          throw new OperationError('主会话索引暂不可读。', 503);
+      }
+      const bindings = await readBindings(source, ids, signal, true, true);
+      const role = source.authorize()?.user.role;
+      const page = await readMainNodeOverview({
+        gateway, authorize: source.authorize, target: source.saved, parents, bindings,
+        dispatches: overview.dispatches(source.saved.workspaceId, ids),
+        waiting: overview.waiting(source.saved, ids),
+        query: parsed.data, signal,
+        summaries: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'summary'),
+        progress: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'progress'),
+      });
+      source.confirm();
+      if (role !== source.authorize()?.user.role) throw new OperationError('访问权限已变更，请重新读取。', 403);
+      if (!source.sourceWorkspace()?.online) throw new OperationError('主节点离线。', 503);
+      return page;
+    }),
+  );
+
+  app.get(
     '/api/main-node/:revision/sessions/:id/executions',
     sendOperation(async (req, signal): Promise<MainNodeExecutions> => {
       const id = String(req.params.id);
-      const query = paging.safeParse(req.query);
+      const query = executionPaging.safeParse(req.query);
       if (!validId(id) || !query.success) throw new OperationError('执行记录查询参数无效。', 400);
       const { saved, authorize, confirm, sourceWorkspace } = sourceForRevision(req, signal);
       const workspace = sourceWorkspace();
       if (!workspace) return { state: 'source-unavailable' };
       if (!workspace.online) return { state: 'source-offline' };
-      const response = await gateway.requestJson(
-        saved.workspaceId,
-        authorize,
-        'GET',
-        sourcePagePath(id, saved.projectPath, query.data.offset),
-        undefined,
-        signal,
+      let includeDispatches = !!query.data.includeDispatches;
+      const dispatches = includeDispatches
+        ? overview.dispatches(saved.workspaceId, [id])
+        : [];
+      const request = (offset: number) => gateway.requestJson(
+        saved.workspaceId, authorize, 'GET', sourcePagePath(id, saved.projectPath, offset, includeDispatches),
+        undefined, signal,
       );
+      const readPage = async (offset: number) => {
+        let response = await request(offset);
+        if (response.status === 400 && includeDispatches) {
+          includeDispatches = false;
+          response = await request(offset);
+        }
+        return response;
+      };
+      const start = dispatches.length ? 0 : query.data.offset;
+      const response = await readPage(start);
       confirm();
       if (response.status === 403)
         throw new OperationError('此会话不属于当前 Main Node 项目。', 403);
       if (!sourceWorkspace()?.online) return { state: 'source-offline' };
       if (response.status === 404) return { state: 'source-upgrade' };
       const parsed = sourcePage.safeParse(response.body);
-      if (response.status !== 200 || !parsed.success || !parsed.data.page)
+      if (response.status !== 200 || !parsed.success || (!parsed.data.page && !dispatches.length))
         return { state: 'source-unavailable' };
-      const { links, hasMore, limited } = parsed.data.page;
+      let { links, hasMore, limited } = parsed.data.page ?? { links: [], hasMore: false, limited: true };
+      if (dispatches.length) {
+        for (let offset = MAIN_NODE_EXECUTION_PAGE_SIZE; hasMore && offset <= 4096; offset += MAIN_NODE_EXECUTION_PAGE_SIZE) {
+          const next = await readPage(offset);
+          const page = sourcePage.safeParse(next.body);
+          if (next.status !== 200 || !page.success || !page.data.page) {
+            limited = true;
+            break;
+          }
+          links.push(...page.data.page.links);
+          hasMore = page.data.page.hasMore;
+          limited ||= page.data.page.limited;
+        }
+        const records = mergeDispatches(links, dispatches);
+        hasMore = query.data.offset + MAIN_NODE_EXECUTION_PAGE_SIZE < records.length;
+        links = records.slice(query.data.offset, query.data.offset + MAIN_NODE_EXECUTION_PAGE_SIZE);
+        limited ||= dispatches.some(({ result }) => result.deliveryState !== 'succeeded' &&
+          result.status !== 'delivery_failed' && result.status !== 'cancelled');
+      }
       const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
+      const deliveryIssues = query.data.offset === 0
+        ? dispatches.flatMap(({ originTurnId, result }) => {
+            if (result.deliveryState === 'succeeded' && result.sessionId) return [];
+            const state = result.status === 'delivery_failed' ? 'failed' as const
+              : result.status === 'cancelled' ? 'cancelled' as const
+              : result.status === 'offline' ? 'offline' as const : 'unconfirmed' as const;
+            return [{
+              state, requestId: result.requestId, originTurnId,
+              workspaceName: workspaces.get(result.workspaceId)?.name ?? result.workspaceId,
+            }];
+          })
+        : [];
       const targetSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
       const records = await Promise.all(
         links.map(async (entry) => {
@@ -564,7 +767,7 @@ export function installMainNodeExecutionRoute(
         }),
       );
       confirm();
-      return { state: 'available', records, hasMore, limited };
+      return { state: 'available', records, hasMore, limited, ...(deliveryIssues.length > 0 && { deliveryIssues }) };
     }),
   );
 }

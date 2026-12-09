@@ -4,7 +4,7 @@ import type { ManagedWorkspace } from './workspaces';
 
 export type AttentionApproval = Pick<
   ApprovalRequest,
-  'id' | 'threadId' | 'title' | 'createdAt' | 'expiresAt'
+  'id' | 'threadId' | 'title' | 'reason' | 'createdAt' | 'expiresAt'
 >;
 export type AttentionSession = Pick<
   Session,

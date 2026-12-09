@@ -364,6 +364,7 @@ test('Main Node rolls up every execution page before filtering and sorting paren
   await detail.getByRole('button', { name: '更多会话操作' }).click();
   await detail.getByRole('button', { name: '打开任务全览' }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   const pane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
   await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
   await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(completedTime));

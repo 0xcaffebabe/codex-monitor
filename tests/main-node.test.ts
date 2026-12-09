@@ -78,7 +78,10 @@ test('Main Node settings and submissions enforce administrator, current target a
   };
   const app = express();
   installAccountApi(app, auth, config);
-  installMainNodeRoutes(app, auth, gateway, new MainNodeStore(auth.db, gateway.list));
+  installMainNodeRoutes(app, auth, gateway, new MainNodeStore(auth.db, gateway.list), {
+    dispatches: () => [],
+    waiting: () => new Map(),
+  });
   const server = createServer(app);
   server.listen(0, config.host);
   await once(server, 'listening');

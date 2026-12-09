@@ -565,6 +565,7 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await execution.getByRole('button', { name: '更多会话操作' }).click();
   await execution.getByRole('button', { name: '打开任务全览' }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   const parent = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
   await expect(parent.getByText('已接入本机会话。', { exact: true })).toBeVisible();
   await expect(parent.getByRole('button', { name: /^(发送消息|追加消息)$/ })).toHaveCount(0);

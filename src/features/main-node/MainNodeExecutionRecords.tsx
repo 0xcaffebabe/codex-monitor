@@ -20,6 +20,12 @@ const unavailable = {
   upgrade: '更新目标 Client 后可读取会话状态',
   unavailable: '目标会话状态暂不可读',
 };
+const deliveryStatus = {
+  failed: '投递失败',
+  cancelled: '投递已取消',
+  offline: '目标节点离线，投递待确认',
+  unconfirmed: '投递待确认',
+};
 
 export function MainNodeExecutionTrigger({
   executionCount,
@@ -76,9 +82,12 @@ export function MainNodeExecutionRecords({
     enabled && (!sheet || sheet.open),
   );
   const records = snapshot?.records ?? [];
+  const issues = snapshot?.deliveryIssues ?? [];
   const messages = {
     loading: '正在读取执行记录…',
-    available: records.length ? '' : '此主会话暂无已确认的执行记录。',
+    available: records.length || issues.length ? '' : snapshot?.limited
+      ? '执行关联同步中。'
+      : '此主会话暂无已确认的执行记录。',
     'source-offline': records.length
       ? '主节点离线，显示上次读取的执行记录。'
       : '主节点离线，暂无法读取执行记录。',
@@ -90,6 +99,17 @@ export function MainNodeExecutionRecords({
   const list = (
     <div className="main-node-records-body">
       {messages[state] && <p role="status">{messages[state]}</p>}
+      {!!issues.length && (
+        <ul aria-label="投递状态">
+          {issues.map(({ requestId, workspaceName, originTurnId, state }) => (
+            <li key={requestId} className="main-node-record main-node-record-issue">
+              <strong>{deliveryStatus[state]} · {workspaceName}</strong>
+              <span>请求 {requestId}</span>
+              <span>主轮次 {originTurnId}</span>
+            </li>
+          ))}
+        </ul>
+      )}
       {records.length > 0 && (
         <ul>
           {records.map(
@@ -101,6 +121,7 @@ export function MainNodeExecutionRecords({
               lastKnown,
               dispatchedAt,
               dispatchCount,
+              dispatches,
             }) => {
               const session = target.state === 'available' ? target.session : lastKnown;
               const preview =
@@ -175,6 +196,20 @@ export function MainNodeExecutionRecords({
                       </time>
                     )}
                   </div>
+                  {!!dispatches?.length && (
+                    <details className="main-node-record-dispatches">
+                      <summary>投递和轮次</summary>
+                      <ol>
+                        {dispatches.map(({ requestId, originTurnId, turnId }) => (
+                          <li key={requestId}>
+                            <span>请求 {requestId}</span>
+                            <span>主轮次 {originTurnId}</span>
+                            <span>{turnId ? `执行轮次 ${turnId}` : '执行轮次待确认'}</span>
+                          </li>
+                        ))}
+                      </ol>
+                    </details>
+                  )}
                 </li>
               );
             },

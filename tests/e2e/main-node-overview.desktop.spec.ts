@@ -63,6 +63,7 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   const listUrl = page.url();
   await list.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   const paneA = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
   const paneB = overview.getByRole('region', {
     name: `本机工作空间 · ${otherParent}`,
@@ -177,6 +178,7 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   await expect(overview).toBeHidden();
   await expect(page).toHaveURL(listUrl);
   await list.getByRole('button', { name: '全览', exact: true }).click();
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   await navigation.getByRole('button', { name: new RegExp(otherParent) }).click();
   await paneB.getByRole('button', more).click();
   await paneB.getByRole('button', { name: '打开会话详情' }).click();
@@ -237,6 +239,7 @@ test('Main Node mounts only the visible detail page and can load older running p
   const list = await openMainNodeList(page, local.id);
   await list.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   const panes = overview.locator('.running-overview-pane');
   await expect(panes).toHaveCount(3);
   await expect
@@ -270,6 +273,7 @@ test('Main Node overview retains the parent after its last execution ends', asyn
   const list = await openMainNodeList(page, local.id);
   await list.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   await expect(overview.getByText('1 个运行中', { exact: true })).toBeVisible();
   await expect(overview.getByRole('heading', { name: otherParent })).toBeVisible();
   await expect(overview.getByRole('heading', { name: localTitle })).toHaveCount(0);
@@ -315,6 +319,7 @@ test('execution records anchor to both edges of the Main Node grid and flip abov
   const list = await openMainNodeList(page, local.id);
   await list.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   const panes = overview.locator('.running-overview-pane');
   await expect(panes).toHaveCount(6);
   expect(reads).toEqual([]);

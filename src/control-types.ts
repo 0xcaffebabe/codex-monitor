@@ -32,6 +32,14 @@ export type MainNodeExecutionLink = {
   originTurnId: string;
   dispatchedAt: number;
   dispatchCount: number;
+  dispatches?: MainNodeDispatchReference[];
+};
+
+export type MainNodeDispatchReference = {
+  requestId: string;
+  originTurnId: string;
+  dispatchedAt: number;
+  turnId?: string;
 };
 
 export type MainNodeLatestActivity = { text: string; occurredAt: number };
@@ -44,6 +52,7 @@ export type MainNodeExecutionTarget = Pick<
   latestActivity?: MainNodeLatestActivity;
   context?: import('./types').SessionContext;
   interaction?: import('./attention-types').PendingSessionInteraction;
+  archived?: boolean;
 };
 
 export type MainNodeExecution = MainNodeExecutionLink & {
@@ -58,7 +67,18 @@ type MainNodeExecutionSourceUnavailable = {
 };
 
 export type MainNodeExecutions =
-  | { state: 'available'; records: MainNodeExecution[]; hasMore: boolean; limited: boolean }
+  | {
+      state: 'available';
+      records: MainNodeExecution[];
+      hasMore: boolean;
+      limited: boolean;
+      deliveryIssues?: {
+        workspaceName: string;
+        requestId: string;
+        originTurnId: string;
+        state: 'failed' | 'cancelled' | 'offline' | 'unconfirmed';
+      }[];
+    }
   | MainNodeExecutionSourceUnavailable;
 
 export type MainNodeExecutionCount = { count: number; limited: boolean };
@@ -78,6 +98,30 @@ export type MainNodeSession = import('./types').Session & {
   executionCount?: MainNodeExecutionCount;
   executionActivity?: MainNodeExecutionActivity;
   executionProjects?: MainNodeExecutionProjects;
+};
+
+export type MainNodeOverviewFilter = 'all' | 'pending' | 'running' | 'archived';
+export type MainNodeOverviewBlocker = { kind: 'approval' | 'input'; reason?: string };
+export type MainNodeOverviewChild = Pick<MainNodeExecution, 'workspaceId' | 'sessionId' | 'workspaceName' | 'target'> & {
+  blocker?: MainNodeOverviewBlocker;
+};
+export type MainNodeOverviewGroup = {
+  parent: MainNodeSession;
+  children: MainNodeOverviewChild[];
+  associationsComplete: boolean;
+  unconfirmedDelivery: boolean;
+  deliveryFailure?: 'failed' | 'cancelled';
+  managedWaiting: boolean;
+  active: boolean;
+  blocker?: MainNodeOverviewBlocker;
+  pendingCount: number;
+  matchedChild: boolean;
+  progress?: string;
+};
+export type MainNodeOverviewPage = {
+  groups: MainNodeOverviewGroup[];
+  counts: Record<MainNodeOverviewFilter, number>;
+  searchIncomplete: boolean;
 };
 
 export function mainNodeSessionPresentation<T extends { status?: import('./types').SessionStatus; updatedAt: number }>(

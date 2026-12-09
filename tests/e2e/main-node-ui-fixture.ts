@@ -164,6 +164,7 @@ export function checkMainNodeOverview(width: number, height: number) {
     const list = page.getByRole('region', { name: '主会话列表', exact: true });
     await list.getByRole('button', { name: '全览', exact: true }).click();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
     const header = overview.locator('.running-overview-header');
     const scope = header.getByRole('group', { name: 'Main Node 工作空间和项目' });
     const count = header.locator('.running-overview-scope');
@@ -256,6 +257,7 @@ export function checkMainNodeOverview(width: number, height: number) {
     await expect(overview).toBeHidden();
     await expect(list.getByRole('link', { name: localTitle, exact: true })).toBeVisible();
     await list.getByRole('button', { name: '全览', exact: true }).click();
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
     await expect(overview.locator('.running-overview-pane')).toHaveCount(0);
     await create.click();
     await header.getByRole('link', { name: '新建主会话', exact: true }).click();

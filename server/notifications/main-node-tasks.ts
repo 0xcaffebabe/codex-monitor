@@ -79,6 +79,22 @@ export class MainNodeTasks {
     return !!this.db.prepare('SELECT 1 FROM main_node_task_reports LIMIT 1').get();
   }
 
+  overviewDispatches(workspaceId: string, sessionIds: string[]) {
+    const rows = this.db.prepare(`
+      SELECT session_id AS parentId, turn_id AS originTurnId, target_workspace_id AS workspaceId,
+        request_id AS requestId, rejected_at AS rejectedAt
+      FROM main_node_task_dispatches
+      WHERE workspace_id=? AND session_id IN (SELECT value FROM json_each(?))
+      ORDER BY rowid
+    `).all(workspaceId, JSON.stringify(sessionIds)) as (DispatchTarget & {
+      parentId: string;
+      originTurnId: string;
+    })[];
+    return rows.map(({ parentId, originTurnId, ...target }) => ({
+      parentId, originTurnId, result: this.dispatchResult(target),
+    }));
+  }
+
   begin(origin: WorkspaceTurn, target: TurnWaitTarget, append?: AppendIdentity) {
     const insert = this.db.prepare(`INSERT INTO main_node_task_dispatches VALUES (?,?,?,?,?,NULL)
       ON CONFLICT(target_workspace_id,request_id) DO UPDATE SET rejected_at=NULL

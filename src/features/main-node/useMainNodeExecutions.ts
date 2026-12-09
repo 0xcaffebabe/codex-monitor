@@ -22,6 +22,7 @@ type Snapshot = {
   records?: RecordWithHistory[];
   hasMore?: boolean;
   limited?: boolean;
+  deliveryIssues?: Extract<MainNodeExecutions, { state: 'available' }>['deliveryIssues'];
   error?: string;
 };
 const refreshMs = 4500;
@@ -38,14 +39,19 @@ export function useMainNodeExecutions(
     if (!online || !enabled) return;
     const controller = new AbortController();
     const url = `/api/main-node/${revision}/sessions/${sessionId}/executions?offset=${offset}`;
+    let includeDispatches = true;
     let busy = false;
     const read = async () => {
       if (busy) return;
       busy = true;
       try {
-        const result = await api<MainNodeExecutions>(url, {
-          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(17000)]),
-        });
+        const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(17000)]);
+        const result = await api<MainNodeExecutions>(includeDispatches ? `${url}&includeDispatches=1` : url, { signal })
+          .catch((error: unknown) => {
+            if (!includeDispatches || !(error instanceof ApiError) || error.status !== 400) throw error;
+            includeDispatches = false;
+            return api<MainNodeExecutions>(url, { signal });
+          });
         if (controller.signal.aborted) return;
         setSnapshot((previous) => {
           const current = previous?.offset === offset ? previous : undefined;

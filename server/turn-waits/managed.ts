@@ -217,6 +217,26 @@ export class ManagedTurnWaits {
       .get(requestId, turn.workspaceId, turn.sessionId)?.turnId as string | undefined;
   }
 
+  overviewWaiting(target: MainNodeTarget, ids: string[]) {
+    const rows = this.db.prepare(`
+      SELECT DISTINCT b.session_id AS parentId, t.workspace_id AS workspaceId, r.session_id AS sessionId
+      FROM managed_turn_batches b
+      JOIN managed_turn_targets t USING (batch_id)
+      JOIN turn_wait_requests r ON r.workspace_id=t.workspace_id AND r.request_id=t.request_id
+      WHERE b.workspace_id=? AND b.revision=? AND b.project_path=? AND b.state='waiting'
+        AND b.session_id IN (SELECT value FROM json_each(?))
+        AND r.delivery_state='succeeded' AND r.session_id IS NOT NULL
+    `).all(target.workspaceId, target.revision, target.projectPath, JSON.stringify(ids)) as (
+      { parentId: string; workspaceId: string; sessionId: string }
+    )[];
+    const waiting = new Map<string, Set<string>>();
+    for (const { parentId, workspaceId, sessionId } of rows) {
+      if (!waiting.has(parentId)) waiting.set(parentId, new Set());
+      waiting.get(parentId)!.add(`${workspaceId}:${sessionId}`);
+    }
+    return waiting;
+  }
+
   status(batchId: string): ManagedWaitStatus | undefined {
     const batch = this.batch(batchId);
     if (!batch) return;

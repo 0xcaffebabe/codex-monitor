@@ -33,7 +33,6 @@ export function createMonitorServer(
   notifications.turnWaits = turnWaits;
   gateway.onWorkspaceDisconnected = (workspaceId) => turnWaits.disconnected(workspaceId);
   const mainNode = new MainNodeStore(auth.db, () => gateway.list(false));
-  installMainNodeRoutes(app, auth, gateway, mainNode);
   const mcpCredentials = new McpCredentials(auth.db);
   const managedWaits = new ManagedTurnWaits(auth.db, turnWaits, {
     target: () => mainNode.target(),
@@ -42,6 +41,10 @@ export function createMonitorServer(
     deliver: createResumeDelivery(gateway),
   }, config.pollMs);
   const mainNodeTasks = new MainNodeTasks(auth.db, turnWaits, managedWaits);
+  installMainNodeRoutes(app, auth, gateway, mainNode, {
+    dispatches: (workspaceId, ids) => mainNodeTasks.overviewDispatches(workspaceId, ids),
+    waiting: (target, ids) => managedWaits.overviewWaiting(target, ids),
+  });
   notifications.mainNodeTasks = mainNodeTasks;
   gateway.authorizeManagedResume = (workspaceId, sessionId, requestId, userId) =>
     managedWaits.authorizeResume(workspaceId, sessionId, requestId, userId);

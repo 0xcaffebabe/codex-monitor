@@ -68,6 +68,7 @@ export function useMainNodeSessionList(
   target: NonNullable<MainNodeSettings['target']>,
   workspace: Workspace,
   creating: boolean,
+  enabled = true,
 ) {
   const [search, setSearch] = useState('');
   const [settledQuery, setSettledQuery] = useState('');
@@ -81,8 +82,8 @@ export function useMainNodeSessionList(
 
   const filtered = !!query || filter !== 'all';
   // The composer's Git branch warning uses the project list without the browser's filters.
-  const history = useScopedSessions(target, workspace, '', 'all', !filtered || creating);
-  const matches = useScopedSessions(target, workspace, query, filter, filtered && !debouncing);
+  const history = useScopedSessions(target, workspace, '', 'all', enabled && (!filtered || creating));
+  const matches = useScopedSessions(target, workspace, query, filter, enabled && filtered && !debouncing);
   const visible = filtered ? matches : history;
   return {
     ...visible,

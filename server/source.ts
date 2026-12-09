@@ -81,9 +81,12 @@ export class CodexSource {
     if (!session || session.cwd !== project || session.subagent) return;
     return session;
   }
-  async mainNodeExecutions(id: string, project: string, offset: number) {
+  async mainNodeExecutions(id: string, project: string, offset: number, includeDispatches = false) {
     const session = await this.mainNodeExecutionSession(id, project);
-    if (session) return this.executionReader.read(session, offset);
+    if (session) return this.executionReader.read(session, offset, includeDispatches);
+  }
+  mainNodeLatestActivity(session: InternalSession, signal: AbortSignal) {
+    return this.executionActivityReader.read(session, signal);
   }
   async mainNodeExecutionTarget(
     id: string,
@@ -94,24 +97,34 @@ export class CodexSource {
     const session = await this.get(id);
     if (!session) return;
     const latestActivity = includeLatestActivity
-      ? await this.executionActivityReader.read(session, signal)
+      ? await this.mainNodeLatestActivity(session, signal)
       : undefined;
     const context = includeContext ? (await this.rolloutMetadata(session))?.context : undefined;
     return { session, latestActivity, context };
   }
-  async mainNodeExecutionBatch(ids: string[], project: string, signal: AbortSignal, includeTargets = false) {
+  async mainNodeExecutionBatch(
+    ids: string[],
+    project: string,
+    signal: AbortSignal,
+    includeTargets = false,
+    includeUnresolved = false,
+  ) {
     const counts: Record<string, MainNodeExecutionCount> = {};
     const targets: Record<string, [string, string][]> = {};
+    const unresolved: Record<string, [string, string][]> = {};
     for (const session of await this.getMany(ids)) {
       signal.throwIfAborted();
       if (session.cwd !== project || session.subagent) continue;
-      const summary = await this.executionReader.summary(session, signal, includeTargets).catch(() => null);
+      const summary = await this.executionReader.summary(
+        session, signal, includeTargets, includeUnresolved,
+      ).catch(() => null);
       signal.throwIfAborted();
       if (!summary) continue;
       counts[session.id] = summary.count;
       if (includeTargets && summary.targets) targets[session.id] = summary.targets;
+      if (includeUnresolved && summary.unresolved) unresolved[session.id] = summary.unresolved;
     }
-    return { counts, targets: includeTargets ? targets : undefined };
+    return { counts, targets: includeTargets ? targets : undefined, unresolved: includeUnresolved ? unresolved : undefined };
   }
   usageSessions() {
     return this.index.usageSessions();

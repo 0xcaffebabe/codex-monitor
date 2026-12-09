@@ -32,6 +32,7 @@ import { useDesktopLayout } from '../workspace/useDesktopLayout';
 import { useWorkspaces } from '../workspaces/useWorkspaces';
 import { sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { MainNodeExecutionDetail, MainNodeExecutionRecords, MainNodeExecutionTrigger } from './MainNodeExecutionRecords';
+import { MainNodeLinkedOverview } from './MainNodeLinkedOverview';
 import { MainNodeOverview } from './MainNodeOverview';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcutDialogs, MainNodeShortcuts } from './MainNodeShortcuts';
@@ -302,9 +303,13 @@ function MainNodeWorkspace({
   const taskWatches = useTaskWatches(admin);
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
-  const list = useMainNodeSessionList(target, workspace, creating && admin);
+  const [splitOverview, setSplitOverview] = useState(false);
+  useEffect(() => {
+    if (!overview) setSplitOverview(false);
+  }, [overview]);
+  const list = useMainNodeSessionList(target, workspace, creating && admin, !overview || splitOverview);
   const overviewSearchRef = useRef<HTMLInputElement>(null);
-  const runningList = useMainNodeRunningSessions(target, workspace, mobile || overview);
+  const runningList = useMainNodeRunningSessions(target, workspace, overview ? splitOverview : mobile);
   const detail = useSessionDetail(selected, target.workspaceId, { poll: true, enabled: online && !overview });
   const page = detail.page && isMainNodeSession(detail.page.session, target.projectPath)
     ? detail.page
@@ -451,47 +456,72 @@ function MainNodeWorkspace({
         />
       )}
       {overview && (
-        <MainNodeOverview
+        <MainNodeLinkedOverview
           user={user}
           target={target}
           workspace={workspace}
           workspaces={workspaces}
-          list={runningList}
-          selected={selected}
-          executionTopbar={executionTopbar}
+          mobile={mobile}
+          mobileTopbar={executionTopbar}
           canSend={canSend}
           composeUrl={composeUrl}
           taskWatches={taskWatches}
+          linkedSession={selected}
           headerContext={overviewContext}
           headerActions={overviewActions}
           renderDialogs={renderOverviewDialogs}
-          sessionList={
-            <Popover
-              label="主会话列表"
-              displayLabel=""
-              className="main-node-overview-list-trigger"
-              panelClassName="main-node-overview-list"
-              placement="auto"
-              icon={<PanelsLeftBottom size={18} aria-hidden="true" />}
-            >
-              {(close, open) => open && (
-                <MainNodeSessionList
-                  id="overview-main-node-sessions"
-                  searchRef={overviewSearchRef}
-                  list={list}
-                  online={online}
-                  selected={selected}
-                  link={link}
-                  onFollow={(event, href) => follow(event, href, (url) => {
-                    close();
-                    layout.closeSessionDrawer();
-                    navigateMainNode(url, true);
-                  })}
-                />
-              )}
-            </Popover>
-          }
-          onOpenSession={openOverviewSession}
+          split={splitOverview}
+          onSplit={() => setSplitOverview(true)}
+          renderSplit={(current) => (
+            <MainNodeOverview
+              user={user}
+              target={target}
+              workspace={workspace}
+              workspaces={workspaces}
+              list={runningList}
+              selected={current ?? selected}
+              executionTopbar={executionTopbar}
+              canSend={canSend}
+              composeUrl={composeUrl}
+              taskWatches={taskWatches}
+              headerContext={overviewContext}
+              headerActions={overviewActions}
+              renderDialogs={renderOverviewDialogs}
+              sessionList={
+                <>
+                  <Popover
+                    label="主会话列表"
+                    displayLabel=""
+                    className="main-node-overview-list-trigger"
+                    panelClassName="main-node-overview-list"
+                    placement="auto"
+                    icon={<PanelsLeftBottom size={18} aria-hidden="true" />}
+                  >
+                    {(close, open) => open && (
+                      <MainNodeSessionList
+                        id="overview-main-node-sessions"
+                        searchRef={overviewSearchRef}
+                        list={list}
+                        online={online}
+                        selected={selected}
+                        link={link}
+                        onFollow={(event, href) => follow(event, href, (url) => {
+                          close();
+                          layout.closeSessionDrawer();
+                          navigateMainNode(url, true);
+                        })}
+                      />
+                    )}
+                  </Popover>
+                  <button type="button" className="secondary linked-overview-return" onClick={() => setSplitOverview(false)}>
+                    返回全览列表
+                  </button>
+                </>
+              }
+              onOpenSession={openOverviewSession}
+              onClose={closeMainNodeOverview}
+            />
+          )}
           onClose={closeMainNodeOverview}
         />
       )}

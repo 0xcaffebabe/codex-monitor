@@ -111,6 +111,9 @@ test('Main Node restores only linked running parents beyond the first batch on m
   await page.goto(url.toString());
 
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await expect(overview.getByRole('heading', { name: '检查旧版本会话解析', exact: true })).toBeVisible();
+  await overview.getByRole('button', { name: '返回任务全览', exact: true }).tap();
+  await overview.getByRole('button', { name: '分屏', exact: true }).click();
   const pane = overview.getByRole('region');
   await expect(pane.getByRole('heading', { name: '检查旧版本会话解析', exact: true })).toBeVisible();
   await expect(pane.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
@@ -126,8 +129,13 @@ test('Main Node restores only linked running parents beyond the first batch on m
 
   for (const inactive of [ids.archived, ids.outside]) {
     url.searchParams.set('session', inactive);
-    detailReads.clear();
     await page.goto(url.toString());
+    if (inactive === ids.archived) {
+      await expect(overview.getByRole('heading', { name: '已归档的历史会话', exact: true })).toBeVisible();
+    }
+    await overview.getByRole('button', { name: '返回任务全览', exact: true }).tap();
+    detailReads.clear();
+    await overview.getByRole('button', { name: '分屏', exact: true }).tap();
     await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
     await expect(pane.getByText('已接入本机会话。', { exact: true })).toBeVisible();
     expect(detailReads).toEqual(new Set([ids.modern]));
@@ -172,6 +180,7 @@ for (const width of [320, 390]) {
     const list = await openMainNodeList(page, source.id);
     await list.getByRole('button', { name: '全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
     const paneA = overview.getByRole('region', {
       name: `${workspaceName} · ${mainTitle}`,
       exact: true,
@@ -415,6 +424,7 @@ for (const width of [320, 390]) {
     await execution.getByRole('button', more).tap();
     await execution.getByRole('button', { name: '打开任务全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
     const parent = overview.getByRole('region', {
       name: `本机工作空间 · ${mainTitle}`,
       exact: true,

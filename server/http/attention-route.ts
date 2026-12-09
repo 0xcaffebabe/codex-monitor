@@ -62,8 +62,8 @@ export function installAttentionRoute(
       pending.map(async (request) => {
         const session = await source.get(request.threadId);
         if (!session || session.archived || session.subagent) return [];
-        const { id, threadId, title, createdAt, expiresAt } = request;
-        return [{ id, threadId, title, createdAt, expiresAt, session: sessionInfo(session) }];
+        const { id, threadId, title, reason, createdAt, expiresAt } = request;
+        return [{ id, threadId, title, reason: reason?.slice(0, 300), createdAt, expiresAt, session: sessionInfo(session) }];
       }),
     );
     const snapshot: AttentionSnapshot = {

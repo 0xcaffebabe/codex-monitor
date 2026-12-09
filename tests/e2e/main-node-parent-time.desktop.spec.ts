@@ -86,6 +86,7 @@ test('Main Node switches the displayed and sorted time as the parent stops and r
     await detail.getByRole('button', { name: '更多会话操作' }).click();
     await detail.getByRole('button', { name: '打开任务全览' }).click();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
     const pane = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
     const paneTime = pane.locator('.detail-heading-meta time:not([role="timer"])');
     await expect(paneTime).toHaveAttribute('datetime', iso(childProgress));

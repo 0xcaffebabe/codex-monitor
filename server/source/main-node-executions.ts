@@ -65,7 +65,12 @@ type Snapshot = RolloutVersion & {
   limited: boolean;
 };
 type ExecutionTargets = [workspaceId: string, sessionId: string][];
-type ExecutionSummary = { count: MainNodeExecutionCount; targets?: ExecutionTargets };
+type RequestAddress = [workspaceId: string, requestId: string];
+type ExecutionSummary = {
+  count: MainNodeExecutionCount;
+  targets?: ExecutionTargets;
+  unresolved?: RequestAddress[];
+};
 
 function collect(snapshot: Snapshot, threadId: string, line: string) {
   if (!line.includes('"item_completed"') || !line.includes('"McpToolCall"')) return;
@@ -122,15 +127,25 @@ function collect(snapshot: Snapshot, threadId: string, line: string) {
   }
 }
 
-function groupDeliveries(attempts: Map<string, Attempt>) {
+function groupDeliveries(attempts: Map<string, Attempt>, includeDispatches = false) {
   const links = new Map<string, MainNodeExecutionLink>();
-  for (const { delivery } of attempts.values()) {
+  for (const [request, { delivery }] of attempts) {
     if (!delivery) continue;
     const key = `${delivery.workspaceId}:${delivery.sessionId}`;
     const previous = links.get(key);
     const latest =
       !previous || delivery.dispatchedAt >= previous.dispatchedAt ? delivery : previous;
-    links.set(key, { ...latest, dispatchCount: (previous?.dispatchCount ?? 0) + 1 });
+    const dispatches = includeDispatches ? (previous?.dispatches ?? []) : undefined;
+    dispatches?.push({
+      requestId: request.slice(request.indexOf(':') + 1),
+      originTurnId: delivery.originTurnId,
+      dispatchedAt: delivery.dispatchedAt,
+    });
+    links.set(key, {
+      ...latest,
+      dispatchCount: (previous?.dispatchCount ?? 0) + 1,
+      ...(dispatches && { dispatches }),
+    });
   }
   return [...links.values()];
 }
@@ -155,11 +170,12 @@ export class MainNodeExecutionReader {
     };
   }
 
-  read(session: InternalSession, offset: number) {
+  read(session: InternalSession, offset: number, includeDispatches = false) {
     return this.readInOrder(session.id, async () => {
       const version = await this.version(session);
       if (!version) return null;
-      const { links, count } = await this.readSnapshot(session.id, version);
+      const { snapshot, links: grouped, count } = await this.readSnapshot(session.id, version);
+      const links = includeDispatches ? groupDeliveries(snapshot.attempts, true) : grouped;
       links.sort((a, b) => b.dispatchedAt - a.dispatchedAt);
       return {
         links: links.slice(offset, offset + MAIN_NODE_EXECUTION_PAGE_SIZE),
@@ -169,7 +185,7 @@ export class MainNodeExecutionReader {
     });
   }
 
-  summary(session: InternalSession, signal: AbortSignal, includeTargets: boolean) {
+  summary(session: InternalSession, signal: AbortSignal, includeTargets: boolean, includeUnresolved: boolean) {
     return this.readInOrder(session.id, async () => {
       signal.throwIfAborted();
       const version = await this.version(session);
@@ -180,14 +196,19 @@ export class MainNodeExecutionReader {
         cached.version.identity === version.identity &&
         cached.version.size === version.size &&
         cached.version.mtime === version.mtime &&
-        (!includeTargets || cached.summary.targets)
+        (!includeTargets || cached.summary.targets) &&
+        (!includeUnresolved || cached.summary.unresolved)
       ) {
         this.summaries.delete(session.id);
         this.summaries.set(session.id, cached);
         return cached.summary;
       }
-      const { count, links } = await this.readSnapshot(session.id, version, signal);
-      return { count, targets: includeTargets ? executionTargets(links) : undefined };
+      const { count, links, unresolved } = await this.readSnapshot(session.id, version, signal);
+      return {
+        count,
+        targets: includeTargets ? executionTargets(links) : undefined,
+        unresolved: includeUnresolved ? unresolved : undefined,
+      };
     });
   }
 
@@ -236,13 +257,27 @@ export class MainNodeExecutionReader {
     if (this.cache.size >= MAX_SESSIONS) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(id, snapshot);
     const links = groupDeliveries(snapshot.attempts);
+    const unresolved: RequestAddress[] = [];
+    for (const [request, attempt] of snapshot.attempts) {
+      if (!attempt.delivery) {
+        const split = request.indexOf(':');
+        unresolved.push([request.slice(0, split), request.slice(split + 1)]);
+      }
+    }
     const count = { count: links.length, limited: snapshot.limited || snapshot.offset < size };
     const targets = links.length <= MAX_CACHED_TARGETS_PER_SESSION ? executionTargets(links) : undefined;
     this.summaries.delete(id);
     if (this.summaries.size >= MAX_COUNT_SNAPSHOTS)
       this.summaries.delete(this.summaries.keys().next().value!);
-    this.summaries.set(id, { version, summary: { count, targets } });
-    return { links, count };
+    this.summaries.set(id, {
+      version,
+      summary: {
+        count,
+        targets,
+        unresolved: unresolved.length <= MAX_CACHED_TARGETS_PER_SESSION ? unresolved : undefined,
+      },
+    });
+    return { snapshot, links, count, unresolved };
   }
 }
 
