@@ -24,6 +24,7 @@ export type PromptFormProps = {
   submitOnEnter?: boolean;
   maxLength?: number;
   allowAttachments?: boolean;
+  attachLongPastes?: boolean;
   projectFilesUrl?: string;
   attachmentControls?: React.ReactNode;
   modelSummary?: string;
@@ -49,6 +50,7 @@ export function usePromptForm({
   onSubmitStart,
   initialPrompt = '',
   allowAttachments = false,
+  attachLongPastes = false,
   allowGoal = false,
   allowDesktopChannel,
   desktopOwned,
@@ -134,6 +136,7 @@ export function usePromptForm({
     workspaceId,
     attachments,
     disabled: !allowAttachments || busy || !!draft.requestId || !enabled,
+    attachLongPastes,
     onAdd: (attachment, prompt) =>
       setDraft((previous) => ({
         ...previous,

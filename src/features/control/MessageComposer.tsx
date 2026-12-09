@@ -66,6 +66,7 @@ function SessionMessageComposer(props: ComposerProps) {
     label: state?.compacting ? '加入队列' : state?.running ? '追加消息' : '发送消息',
     submitOnEnter: true,
     allowAttachments: true,
+    attachLongPastes: true,
     allowDesktopChannel: !!state?.desktopChannel,
     desktopOwned: state?.owner === 'desktop',
     allowPermissionChanges: canChangeModel && !!state?.messagePermissions,

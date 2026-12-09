@@ -1,4 +1,4 @@
-import { LoaderCircle, MessageSquareQuote, Paperclip, Plus, X } from 'lucide-react';
+import { Download, LoaderCircle, MessageSquareQuote, Paperclip, Plus, X } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { Popover } from '../../shared/ui/Popover';
 import { sizeLabel } from './attachment-model';
@@ -27,7 +27,7 @@ export function AttachmentPicker({
   projectFiles?: ProjectFileOptions;
   children?: ReactNode;
 }) {
-  const { input, progress, upload, remove } = picker;
+  const { input, progress, upload, remove, failedPastes, dismissFailedPaste } = picker;
   const [referencing, setReferencing] = useState(false);
   const [previewId, setPreviewId] = useState<string>();
   const preview = attachments.find((attachment) => attachment.id === previewId);
@@ -133,6 +133,37 @@ export function AttachmentPicker({
                 aria-label={`移除附件 ${attachment.name}`}
                 disabled={disabled || !!progress}
                 onClick={() => void remove(attachment.id)}
+              >
+                <X size={14} />
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {failedPastes.length > 0 && (
+        <ul className="attachment-list" aria-label="未上传的粘贴文本">
+          {failedPastes.map(({ name, url }) => (
+            <li key={url}>
+              <a
+                className="attachment-preview-trigger"
+                href={url}
+                download={name}
+                aria-label={`下载未上传的粘贴文本 ${name}`}
+                title={`下载未上传的粘贴文本 ${name}`}
+              >
+                <span className="attachment-thumbnail" aria-hidden="true">
+                  <Download size={16} />
+                </span>
+                <span className="attachment-meta">
+                  <strong>{name}</strong>
+                  <small>未上传 · 下载原文</small>
+                </span>
+              </a>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label={`移除未上传的粘贴文本 ${name}`}
+                onClick={() => dismissFailedPaste(url)}
               >
                 <X size={14} />
               </button>

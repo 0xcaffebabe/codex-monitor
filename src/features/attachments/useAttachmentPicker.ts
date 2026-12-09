@@ -14,6 +14,7 @@ type AttachmentPickerOptions = {
   workspaceId?: string;
   attachments: Attachment[];
   disabled: boolean;
+  attachLongPastes: boolean;
   onAdd: (attachment: Attachment, prompt?: string) => void;
   onRemove: (id: string) => void;
   onBusy: (busy: boolean) => void;
@@ -21,7 +22,10 @@ type AttachmentPickerOptions = {
 };
 
 type PendingFile =
-  File | { name: string; load: (signal: AbortSignal) => Promise<File>; prompt?: string };
+  | { file: File; pastedText?: true }
+  | { name: string; load: (signal: AbortSignal) => Promise<File>; prompt?: string };
+
+const maxInlinePasteLength = 500;
 
 function transferFiles(data: DataTransfer) {
   const files = Array.from(data.files);
@@ -41,6 +45,7 @@ export function useAttachmentPicker({
   workspaceId,
   attachments,
   disabled,
+  attachLongPastes,
   onAdd,
   onRemove,
   onBusy,
@@ -54,18 +59,32 @@ export function useAttachmentPicker({
   const dragDepth = useRef(0);
   const [dragging, setDragging] = useState(false);
   const [progress, setProgress] = useState('');
+  const [failedPastes, setFailedPastes] = useState<{ name: string; url: string }[]>([]);
+  const failedPasteUrls = useRef(new Set<string>());
   useEffect(() => {
     const controller = new AbortController();
+    const urls = failedPasteUrls.current;
     lifetime.current = controller;
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      for (const url of urls) URL.revokeObjectURL(url);
+      urls.clear();
+    };
   }, []);
   async function enqueue(files: PendingFile[]) {
     if (!files.length) return;
-    if (disabled) return '当前无法添加附件，请稍后再试。';
-    const fail = (message: string) => {
-      onError(message);
+    const fail = (message: string, remaining = files) => {
+      const recoverable = remaining.flatMap((pending) => {
+        if (!('file' in pending) || !pending.pastedText) return [];
+        const url = URL.createObjectURL(pending.file);
+        failedPasteUrls.current.add(url);
+        return [{ name: pending.file.name, url }];
+      });
+      if (recoverable.length) setFailedPastes((previous) => [...previous, ...recoverable]);
+      if (!disabled || recoverable.length) onError(message);
       return message;
     };
+    if (disabled) return fail('当前无法添加附件，请稍后再试。');
     if (working.current && (!queue.current.length || 'load' in queue.current[0])) {
       return fail('正在处理附件，请稍后再试。');
     }
@@ -73,7 +92,7 @@ export function useAttachmentPicker({
     if (reservedCount.current + files.length > MAX_ATTACHMENTS) {
       return fail(attachmentCountError);
     }
-    if (files.some((file) => 'size' in file && file.size > MAX_UPLOAD_BYTES)) {
+    if (files.some((pending) => 'file' in pending && pending.file.size > MAX_UPLOAD_BYTES)) {
       return fail(attachmentSizeError);
     }
     // Reserve space for pending files so pasted and dropped files share the same limit.
@@ -90,7 +109,7 @@ export function useAttachmentPicker({
       while (queue.current.length) {
         const pending = queue.current[0];
         if ('load' in pending) setProgress(`正在导出会话 ${pending.name}`);
-        const file = 'load' in pending ? await pending.load(signal) : pending;
+        const file = 'load' in pending ? await pending.load(signal) : pending.file;
         signal.throwIfAborted();
         if (file.size > MAX_UPLOAD_BYTES) throw new Error(attachmentSizeError);
         setProgress(`正在上传 ${file.name}（剩余 ${queue.current.length} 个）`);
@@ -111,7 +130,8 @@ export function useAttachmentPicker({
         queue.current.shift();
       }
     } catch (error) {
-      if (!signal.aborted) return fail((error as Error).message);
+      // A failed upload also stops the queue. Keep any pasted text still in it.
+      if (!signal.aborted) return fail((error as Error).message, queue.current);
       return '已取消添加附件。';
     } finally {
       queue.current = [];
@@ -122,7 +142,7 @@ export function useAttachmentPicker({
       }
     }
   }
-  const upload = (files: File[]) => enqueue(files);
+  const upload = (files: File[]) => enqueue(files.map((file) => ({ file })));
   const reference = (session: WorkspaceSession, prompt?: string) => {
     if (working.current) return Promise.resolve('正在处理附件，请稍后再试。');
     const name =
@@ -147,11 +167,27 @@ export function useAttachmentPicker({
     ]);
   };
   function paste(event: ClipboardEvent<HTMLTextAreaElement>) {
-    if (disabled) return;
     const files = transferFiles(event.clipboardData);
-    if (!files.length) return;
+    if (files.length) {
+      if (disabled) return;
+      event.preventDefault();
+      void upload(files);
+      return;
+    }
+    if (!attachLongPastes || hasFiles(event.clipboardData)) return;
+    const text = event.clipboardData.getData('text/plain');
+    if (text.length <= maxInlinePasteLength) return;
+    const timestamp = new Date().toISOString().replaceAll(':', '-');
+    const file = new File([text], `粘贴文本-${timestamp}.txt`, {
+      type: 'text/plain;charset=utf-8',
+    });
     event.preventDefault();
-    void upload(files);
+    void enqueue([{ file, pastedText: true }]);
+  }
+  function dismissFailedPaste(url: string) {
+    URL.revokeObjectURL(url);
+    failedPasteUrls.current.delete(url);
+    setFailedPastes((previous) => previous.filter((paste) => paste.url !== url));
   }
   function dragEnter(event: DragEvent<HTMLElement>) {
     if (!hasFiles(event.dataTransfer)) return;
@@ -199,6 +235,8 @@ export function useAttachmentPicker({
   return {
     input,
     progress,
+    failedPastes,
+    dismissFailedPaste,
     upload,
     reference,
     paste,
