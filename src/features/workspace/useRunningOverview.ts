@@ -3,11 +3,12 @@ import { taskKey, type OverviewTask } from './running-overview-model';
 
 type OverviewLayout = 'focus' | 'grid';
 
-function readLayout(storageKey: string): OverviewLayout {
+function readLayout(storageKey: string, fallback: OverviewLayout): OverviewLayout {
   try {
-    return localStorage.getItem(storageKey) === 'grid' ? 'grid' : 'focus';
+    const saved = localStorage.getItem(storageKey);
+    return saved === 'focus' || saved === 'grid' ? saved : fallback;
   } catch {
-    return 'focus';
+    return fallback;
   }
 }
 
@@ -21,28 +22,36 @@ function readTaskOrder(storageKey: string): string[] {
 }
 
 /** Track panes for this visit while preserving only explicit user reordering across visits. */
-export function useRunningOverview(userId: string, active: OverviewTask[]) {
+export function useRunningOverview(userId: string, active: OverviewTask[], catalogId?: string) {
   const storageKey = `codex-monitor.overview-order.v1.${userId}`;
-  const layoutKey = `codex-monitor.overview-layout.${userId}`;
-  const [layout, setLayout] = useState(() => readLayout(layoutKey));
+  const layoutKey = `codex-monitor.overview-layout.${userId}${catalogId ? '.' + catalogId : ''}`;
+  const [layout, setLayout] = useState(() => readLayout(layoutKey, catalogId ? 'grid' : 'focus'));
   const [trackedTasks, setTrackedTasks] = useState(active);
-  const [preferredOrder, setPreferredOrder] = useState(() => readTaskOrder(storageKey));
+  const [preferredOrder, setPreferredOrder] = useState(() =>
+    catalogId ? [] : readTaskOrder(storageKey),
+  );
   const [sortStatus, setSortStatus] = useState('');
 
   useEffect(() => {
     setTrackedTasks((previous) => {
-      const known = new Set(previous.map(taskKey));
+      const currentKeys = new Set(active.map(taskKey));
+      const retained = catalogId
+        ? previous.filter((task) => currentKeys.has(taskKey(task)))
+        : previous;
+      const known = new Set(retained.map(taskKey));
       const added = active.filter((task) => !known.has(taskKey(task)));
-      return added.length ? [...previous, ...added] : previous;
+      if (added.length) return [...retained, ...added];
+      return retained.length === previous.length ? previous : retained;
     });
-  }, [active]);
+  }, [active, catalogId]);
 
-  const tasks = useMemo(() => {
+  const current = new Map(active.map((item) => [taskKey(item), item]));
+  const ordered = useMemo(() => {
     const rank = new Map(preferredOrder.map((key, index) => [key, index]));
     const position = (task: OverviewTask) => rank.get(taskKey(task)) ?? preferredOrder.length;
     return [...trackedTasks].sort((left, right) => position(left) - position(right));
   }, [trackedTasks, preferredOrder]);
-  const current = new Map(active.map((item) => [taskKey(item), item]));
+  const tasks = catalogId ? ordered.filter((task) => current.has(taskKey(task))) : ordered;
 
   function changeLayout(next: OverviewLayout) {
     setLayout(next);

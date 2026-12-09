@@ -20,6 +20,34 @@ const unavailable = {
   unavailable: '目标会话状态暂不可读',
 };
 
+export function MainNodeExecutionTrigger({
+  executionCount,
+  open,
+  onOpen,
+}: {
+  executionCount: ExecutionCountProps;
+  open: boolean;
+  onOpen: () => void;
+}) {
+  const countId = useId();
+  return (
+    <button
+      type="button"
+      className="main-node-children-trigger"
+      aria-haspopup="dialog"
+      aria-expanded={open}
+      aria-describedby={countId}
+      onClick={(event) => {
+        event.currentTarget.focus({ preventScroll: true });
+        onOpen();
+      }}
+    >
+      子会话
+      <ExecutionCount {...executionCount} descriptionId={countId} />
+    </button>
+  );
+}
+
 export function MainNodeExecutionRecords({
   revision,
   sessionId,

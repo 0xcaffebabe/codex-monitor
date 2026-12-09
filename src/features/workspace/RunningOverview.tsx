@@ -15,18 +15,29 @@ import {
   useState,
   type KeyboardEvent,
   type PointerEvent,
+  type ReactNode,
 } from 'react';
-import type { User } from '../../types';
+import type { Session, User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import type { AttentionSession, AttentionWorkspace } from '../../attention-types';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
+import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { WorkspaceActions, WorkspaceActionDialogs, type WorkspaceAction } from './WorkspaceActions';
 import { overviewTasks, runningTasks, taskKey, type OverviewTask, type RunningTask } from './running-overview-model';
 import { useRunningOverview } from './useRunningOverview';
+
+type OverviewPaneOptions = {
+  acceptsSession: (session: Session) => boolean;
+  displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
+  canSend: boolean;
+  messageUrl: string;
+  draftKey: string;
+  headerActions: ReactNode;
+};
 
 type RunningOverviewProps = {
   user: User;
@@ -37,9 +48,22 @@ type RunningOverviewProps = {
   onRefresh: () => void;
   taskWatches: ReturnType<typeof useTaskWatches>;
   onManageWorkspaces?: () => void;
+  catalog?: {
+    id: string;
+    tasks: OverviewTask[];
+    initialTask?: string;
+    controls: ReactNode;
+    empty: ReactNode;
+    loadMore?: () => void;
+    loadingMore: boolean;
+    paneOptions: (sessionId: string) => OverviewPaneOptions;
+  };
 };
 
-export function RunningOverviewDialog(props: RunningOverviewProps) {
+export function RunningOverviewDialog({
+  children,
+  ...props
+}: RunningOverviewProps & { children?: ReactNode }) {
   const dialog = useRef<HTMLDialogElement>(null);
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -59,6 +83,7 @@ export function RunningOverviewDialog(props: RunningOverviewProps) {
       }}
     >
       <RunningOverview key={props.user.id} {...props} />
+      {children}
     </dialog>
   );
 }
@@ -90,8 +115,13 @@ function RunningOverview({
   onRefresh,
   taskWatches,
   onManageWorkspaces,
+  catalog,
 }: RunningOverviewProps) {
-  const runningCount = runningTasks(groups).length;
+  const projectMobile = useMediaQuery('(max-width: 760px)') && !!catalog;
+  const active = catalog?.tasks ?? overviewTasks(groups);
+  const runningCount = catalog
+    ? active.filter(({ session }) => session.status === 'running').length
+    : runningTasks(groups).length;
   const unavailable = groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name);
   const {
     tasks,
@@ -102,10 +132,10 @@ function RunningOverview({
     moveTask: reorderTask,
     layout,
     changeLayout,
-  } = useRunningOverview(user.id, overviewTasks(groups));
-  const [page, setPage] = useState(0);
+  } = useRunningOverview(user.id, active, catalog?.id);
+  const [page, setPage] = useState<number>();
   const [expanded, setExpanded] = useState<string>();
-  const [selected, setSelected] = useState<string>();
+  const [selected, setSelected] = useState(catalog?.initialTask);
   const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
   const [overlay, setOverlay] = useState<WorkspaceAction>();
   const [size, setSize] = useState({ width: 0, height: 0 });
@@ -141,29 +171,36 @@ function RunningOverview({
   const targetColumns = tasks.length === 4 && rowsFor(size.height) >= 2 ? 2 : 3;
   const columns = Math.min(maxColumns, targetColumns);
   const needsPages = tasks.length > columns * rowsFor(size.height);
-  const pageSize = columns * rowsFor(size.height - (needsPages ? pagerHeight : 0));
+  const pageSize = columns * rowsFor(size.height - (needsPages || catalog?.loadMore ? pagerHeight : 0));
   const pageCount = Math.max(1, Math.ceil(tasks.length / pageSize));
-  const activePage = Math.min(page, pageCount - 1);
+  const selectedTask = tasks.find((task) => taskKey(task) === selected) ?? tasks[0];
+  const initialPage = catalog && selectedTask ? Math.floor(tasks.indexOf(selectedTask) / pageSize) : 0;
+  const activePage = Math.min(page ?? initialPage, pageCount - 1);
   const start = activePage * pageSize;
   const visible = tasks.slice(start, start + pageSize);
-  const expandedTask = tasks.find((task) => taskKey(task) === expanded);
-  const selectedTask = tasks.find((task) => taskKey(task) === selected) ?? tasks[0];
-  const focusMode = layout === 'focus';
+  const focusMode = projectMobile || layout === 'focus';
+  const expandedTask = focusMode ? undefined : tasks.find((task) => taskKey(task) === expanded);
   const singleTask = focusMode ? selectedTask : expandedTask;
-  const shown = new Set((singleTask ? [singleTask] : visible).map(taskKey));
-  // Keep only previously shown panes mounted to preserve history, reading position and pending sends.
-  const mounted = tasks.filter((task) => shown.has(taskKey(task)) || opened.has(taskKey(task)));
+  const shownTasks = catalog && !size.width ? [] : singleTask ? [singleTask] : visible;
+  const shown = new Set(shownTasks.map(taskKey));
+  // The running view retains visited panes. Project pages mount only the panes in view.
+  const mounted = catalog
+    ? shownTasks
+    : tasks.filter((task) => shown.has(taskKey(task)) || opened.has(taskKey(task)));
   const gridColumns = expandedTask ? 1 : Math.max(1, Math.min(visible.length, columns));
+  const showPages = !focusMode && pageCount > 1 && !expandedTask;
+  const loadMore = !expandedTask && catalog?.loadMore;
 
   useLayoutEffect(() => {
+    if (catalog) return;
     setOpened((previous) => {
       if ([...shown].every((key) => previous.has(key))) return previous;
       return new Set([...previous, ...shown]);
     });
-  }, [shown]);
+  }, [catalog, shown]);
 
   useEffect(() => {
-    if (page !== activePage) setPage(activePage);
+    if (page !== undefined && page !== activePage) setPage(activePage);
   }, [page, activePage]);
   useEffect(() => {
     if (!notice) return;
@@ -268,29 +305,33 @@ function RunningOverview({
           </Popover>
         )}
         <div className="running-overview-actions">
-          <button
-            type="button"
-            aria-label={focusMode ? '切换到分屏' : '切换到主会话'}
-            title={focusMode ? '切换到分屏' : '切换到主会话'}
-            onClick={switchLayout}
-          >
-            {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
-            <span>{focusMode ? '分屏' : '主会话'}</span>
-          </button>
-          <WorkspaceActions
-            admin={user.role === 'admin'}
-            hasWorkspaces={groups.length > 0}
-            inOverview
-            onManageWorkspaces={onManageWorkspaces}
-            onOpen={setOverlay}
-          />
+          {!projectMobile && (
+            <button
+              type="button"
+              aria-label={focusMode ? '切换到分屏' : '切换到主会话'}
+              title={focusMode ? '切换到分屏' : '切换到主会话'}
+              onClick={switchLayout}
+            >
+              {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
+              <span>{focusMode ? '分屏' : '主会话'}</span>
+            </button>
+          )}
+          {catalog ? catalog.controls : (
+            <WorkspaceActions
+              admin={user.role === 'admin'}
+              hasWorkspaces={groups.length > 0}
+              inOverview
+              onManageWorkspaces={onManageWorkspaces}
+              onOpen={setOverlay}
+            />
+          )}
           <button autoFocus type="button" className="secondary" aria-label="退出全览" onClick={onClose}>
             <X size={16} aria-hidden="true" />
             <span>退出全览</span>
           </button>
         </div>
       </header>
-      <div className="running-overview-area" ref={area} data-layout={layout}>
+      <div className="running-overview-area" ref={area} data-layout={focusMode ? 'focus' : 'grid'}>
         {focusMode && tasks.length > 1 && (
           <nav className="running-overview-list" aria-label="全览会话">
             {tasks.map((saved) => {
@@ -312,7 +353,7 @@ function RunningOverview({
                     <span className="running-overview-location">
                       {[observation?.workspace.name || task.workspace.name, task.session.project].filter(Boolean).join(' · ')}
                     </span>
-                    {!observation?.fresh ? <span>未同步</span> : liveTask?.approval || liveTask?.questions?.length ? (
+                    {!(catalog ? task.workspace.online : observation?.fresh) ? <span>未同步</span> : liveTask?.approval || liveTask?.questions?.length ? (
                       <span className="running-overview-attention">
                         {liveTask.approval && liveTask.questions?.length ? '待审批 · 待答复' : liveTask.approval ? '待审批' : '待答复'}
                       </span>
@@ -374,8 +415,8 @@ function RunningOverview({
                   approval={!!liveTask?.approval}
                   questions={liveTask?.questions}
                   workspaceName={observation?.workspace.name || task.workspace.name}
-                  online={!!observation?.workspace.online}
-                  dismissible={!!observation?.fresh && !current.has(key)}
+                  online={catalog ? task.workspace.online : !!observation?.workspace.online}
+                  dismissible={!catalog && !!observation?.fresh && !current.has(key)}
                   hidden={!shown.has(key)}
                   focusMode={focusMode}
                   expanded={expanded === key}
@@ -387,7 +428,7 @@ function RunningOverview({
                         : undefined
                   }
                   reorder={
-                    focusMode || expandedTask || visible.length < 2 || !shown.has(key)
+                    catalog || focusMode || expandedTask || visible.length < 2 || !shown.has(key)
                       ? undefined
                       : {
                           onPointerDown: (event) => {
@@ -422,6 +463,7 @@ function RunningOverview({
                   onRefresh={onRefresh}
                   onExpand={() => setExpanded(expanded === key ? undefined : key)}
                   onOpen={() => onOpenSession(task.workspace.id, session.id)}
+                  options={catalog?.paneOptions(session.id)}
                   onDismiss={() => {
                     dismissTask(key);
                     if (expanded === key) setExpanded(undefined);
@@ -431,31 +473,40 @@ function RunningOverview({
             })}
           </div>
         ) : (
-          <div className="running-overview-empty">已同步的工作空间中暂无运行中的会话。</div>
+          <div className="running-overview-empty">{catalog?.empty ?? '已同步的工作空间中暂无运行中的会话。'}</div>
         )}
-        {!focusMode && pageCount > 1 && !expandedTask && (
+        {(showPages || loadMore) && (
           <footer className="running-overview-pager">
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="上一页"
-              disabled={!activePage}
-              onClick={() => setPage(activePage - 1)}
-            >
-              <ChevronLeft size={17} />
-            </button>
-            <span aria-live="polite">
-              {start + 1}–{start + visible.length} / {tasks.length} 个会话
-            </span>
-            <button
-              type="button"
-              className="icon-button"
-              aria-label="下一页"
-              disabled={activePage === pageCount - 1}
-              onClick={() => setPage(activePage + 1)}
-            >
-              <ChevronRight size={17} />
-            </button>
+            {showPages && (
+              <>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="上一页"
+                  disabled={!activePage}
+                  onClick={() => setPage(activePage - 1)}
+                >
+                  <ChevronLeft size={17} />
+                </button>
+                <span aria-live="polite">
+                  {start + 1}–{start + visible.length} / {tasks.length} 个会话
+                </span>
+                <button
+                  type="button"
+                  className="icon-button"
+                  aria-label="下一页"
+                  disabled={activePage === pageCount - 1}
+                  onClick={() => setPage(activePage + 1)}
+                >
+                  <ChevronRight size={17} />
+                </button>
+              </>
+            )}
+            {loadMore && (
+              <button type="button" className="secondary" disabled={catalog?.loadingMore} onClick={loadMore}>
+                {catalog?.loadingMore ? '正在加载…' : '加载更多会话'}
+              </button>
+            )}
           </footer>
         )}
       </div>
@@ -467,17 +518,19 @@ function RunningOverview({
           {notice}
         </div>
       )}
-      <WorkspaceActionDialogs
-        action={overlay}
-        user={user}
-        groups={groups}
-        workspaceId={workspaceId}
-        historyContainer={area.current?.closest('dialog') ?? undefined}
-        onClose={() => setOverlay(undefined)}
-        onOpenSession={onOpenSession}
-        onCreated={showCreatedSession}
-        onContinue={(workspace, session) => showTask({ workspace, session })}
-      />
+      {!catalog && (
+        <WorkspaceActionDialogs
+          action={overlay}
+          user={user}
+          groups={groups}
+          workspaceId={workspaceId}
+          historyContainer={area.current?.closest('dialog') ?? undefined}
+          onClose={() => setOverlay(undefined)}
+          onOpenSession={onOpenSession}
+          onCreated={showCreatedSession}
+          onContinue={(workspace, session) => showTask({ workspace, session })}
+        />
+      )}
     </div>
   );
 }
@@ -502,6 +555,7 @@ function OverviewPane({
   onExpand,
   onOpen,
   onDismiss,
+  options,
 }: {
   user: User;
   task: RunningTask;
@@ -522,11 +576,14 @@ function OverviewPane({
   onExpand: () => void;
   onOpen: () => void;
   onDismiss: () => void;
+  options?: OverviewPaneOptions;
 }) {
   const { id: sessionId } = session;
   const pane = useRef<HTMLElement>(null);
-  const { page, outlineData, outlineError, detailError, detailBusy, detailSyncing, loadDetail, loadOutlineEntry } =
+  const { page: loaded, outlineData, outlineError, detailError, detailBusy, detailSyncing, loadDetail, loadOutlineEntry } =
     useSessionDetail(sessionId, workspace.id, { poll: true, enabled: online && !hidden });
+  const outsideScope = loaded && options && !options.acceptsSession(loaded.session);
+  const page = outsideScope ? undefined : loaded;
   const title =
     page?.session.title || session.title || (page || session.status ? '未命名会话' : '新会话');
   const updatedAt = Math.max(session.updatedAt, page?.session.updatedAt ?? 0);
@@ -548,17 +605,22 @@ function OverviewPane({
       <Detail
         user={user}
         page={page}
+        displayActivity={options?.displayActivity}
         workspaceId={workspace.id}
         workspaceName={workspaceName}
         activeSessions={activeSessions}
-        outlineData={outlineData}
-        outlineError={outlineError}
+        outlineData={outsideScope ? undefined : outlineData}
+        outlineError={outsideScope ? '' : outlineError}
         onOutlineEntry={loadOutlineEntry}
         loading={online && detailBusy}
         syncing={detailSyncing}
         connected={online}
         reconnect={online ? page?.reconnect : undefined}
-        error={detailError}
+        error={outsideScope ? '此会话不属于当前项目。' : detailError}
+        canSend={options ? !!page && options.canSend : undefined}
+        messageUrl={options?.messageUrl}
+        draftKey={options?.draftKey}
+        headerActions={!outsideScope && options?.headerActions}
         onRetry={refresh}
         onOlder={() => loadDetail(sessionId, true, page?.before ?? undefined)}
         onMessageSent={() => {

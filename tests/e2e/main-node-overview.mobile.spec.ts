@@ -60,13 +60,17 @@ async function jumpToFirstPrompt(detail: Locator, outline: Locator, prompt: stri
 }
 
 for (const width of [320, 390]) {
-  test(`Main Node overview loads children only for the tapped row at ${width}px`, async ({
+  test(`Main Node overview reads one parent at a time and loads its children on demand at ${width}px`, async ({
     page,
     signedIn: _signedIn,
     local,
     monitor,
   }, info) => {
     await page.setViewportSize({ width, height: width === 320 ? 720 : 844 });
+    const mainTitle = `${localTitle}，在窄屏保留主会话标题和子会话入口`;
+    const mainBody = '手机全览从当前主会话的真实对话开始。';
+    local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(mainTitle, ids.modern);
+    local.data.append(mainBody);
     const targetTitle = '跨空间执行会话';
     const target = await monitor.addWorkspace('执行工作空间', targetTitle);
     target.data.append('跨空间子会话的最新动态。');
@@ -78,30 +82,41 @@ for (const width of [320, 390]) {
     const list = await openMainNodeList(page, local.id);
     await list.getByRole('button', { name: '全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
-    const table = overview.getByRole('table', { name: '主会话表格' });
     const otherTitle = '检查旧版本会话解析';
-    const rowA = table.getByRole('row', { name: new RegExp(localTitle) });
-    const rowB = table.getByRole('row', { name: new RegExp(otherTitle) });
-    const childrenA = rowA.getByRole('button', { name: '子会话', exact: true });
-    const childrenB = rowB.getByRole('button', { name: '子会话', exact: true });
-    await expect(rowA).toHaveCount(1);
-    await expect(rowB).toHaveCount(1);
+    const paneA = overview.getByRole('region', {
+      name: `本机工作空间 · ${mainTitle}`,
+      exact: true,
+    });
+    const paneB = overview.getByRole('region', {
+      name: `本机工作空间 · ${otherTitle}`,
+      exact: true,
+    });
+    const childrenA = paneA
+      .locator('.detail-actions')
+      .getByRole('button', { name: '子会话', exact: true });
+    const childrenB = paneB
+      .locator('.detail-actions')
+      .getByRole('button', { name: '子会话', exact: true });
+    const navigation = overview.getByRole('navigation', { name: '全览会话' });
+    await expect(paneA.getByText(mainBody, { exact: true })).toBeInViewport();
+    await expect(paneB).toHaveCount(0);
+    await expect(overview.locator('.running-overview-pane')).toHaveCount(1);
     for (const button of [
       childrenA,
-      childrenB,
+      paneA.getByRole('button', more),
       overview.getByRole('button', { name: '退出全览' }),
     ]) {
       await expect(button).toBeInViewport({ ratio: 1 });
       expect((await button.boundingBox())!.height).toBeGreaterThanOrEqual(44);
     }
-    const dimensions = await table.evaluate((element) => ({
-      tableOverflow: element.scrollWidth - element.clientWidth,
+    const dimensions = await paneA.locator('.detail-heading-row').evaluate((element) => ({
+      headingOverflow: element.scrollWidth - element.clientWidth,
       pageWidth: document.documentElement.scrollWidth,
     }));
-    expect(dimensions).toEqual({ tableOverflow: 0, pageWidth: width });
-    await expect(table.getByText(targetTitle, { exact: true })).toHaveCount(0);
+    expect(dimensions).toEqual({ headingOverflow: 0, pageWidth: width });
+    await expect(overview.getByRole('heading', { name: targetTitle, exact: true })).toHaveCount(0);
     expect(reads).toEqual([]);
-    await captureMainNodeList(page, info, `main-node-overview-table-${width}px`);
+    await captureMainNodeList(page, info, `main-node-overview-timeline-${width}px`);
 
     const records = overview.getByRole('dialog', { name: '执行记录', exact: true });
     await childrenA.tap();
@@ -117,13 +132,18 @@ for (const width of [320, 390]) {
     await expect(childrenA).toBeFocused();
     const afterA = reads.length;
 
+    await navigation.getByRole('button', { name: new RegExp(otherTitle) }).tap();
+    await expect(paneB.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
+    await expect(paneA).toHaveCount(0);
+    expect(reads).toHaveLength(afterA);
     await childrenB.tap();
     await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
     expect(reads.slice(afterA)).toEqual([{ parentId: ids.legacy, offset: 0 }]);
     await records.getByRole('button', { name: '关闭执行记录' }).tap();
     await expect(childrenB).toBeFocused();
     const afterB = reads.length;
-    await rowB.getByRole('link', { name: otherTitle, exact: true }).tap();
+    await paneB.getByRole('button', more).tap();
+    await paneB.getByRole('button', { name: '打开会话详情', exact: true }).tap();
     await expect(overview).toBeHidden();
     const detail = page.getByRole('region', { name: '会话详情', exact: true });
     await expect(detail.getByRole('heading', { name: otherTitle, exact: true })).toBeVisible();
@@ -226,16 +246,19 @@ for (const width of [320, 390]) {
     await execution.getByRole('button', more).tap();
     await execution.getByRole('button', { name: '打开任务全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
-    const table = overview.getByRole('table', { name: '主会话表格' });
-    await expect(table.getByRole('link', { name: mainTitle, exact: true })).toBeVisible();
+    const parent = overview.getByRole('region', {
+      name: `本机工作空间 · ${mainTitle}`,
+      exact: true,
+    });
+    await expect(parent.getByRole('heading', { name: mainTitle, exact: true })).toBeVisible();
     const readCount = reads.length;
-    await expect(
-      table.getByRole('link', { name: '检查旧版本会话解析', exact: true }),
-    ).toBeVisible();
     await expect(overview.getByRole('dialog', { name: '执行记录' })).toHaveCount(0);
     await expect(overview.getByText(targetTitle, { exact: true })).toHaveCount(0);
-    await overview.getByRole('textbox', { name: '搜索主会话' }).fill(mainTitle);
-    await expect(table.getByRole('link')).toHaveCount(1);
+    const navigation = overview.getByRole('navigation', { name: '全览会话' });
+    await navigation.getByRole('button', { name: /检查旧版本会话解析/ }).tap();
+    await expect(
+      overview.getByRole('heading', { name: '检查旧版本会话解析', exact: true }),
+    ).toBeVisible();
     expect(reads).toHaveLength(readCount);
     const exit = overview.getByRole('button', { name: '退出全览' });
     await expect(exit).toBeInViewport({ ratio: 1 });

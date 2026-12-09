@@ -519,9 +519,11 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await execution.getByRole('button', { name: '更多会话操作' }).click();
   await execution.getByRole('button', { name: '打开任务全览' }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
-  const table = overview.getByRole('table', { name: '主会话表格' });
-  await expect(table.getByText(executionTitle, { exact: true })).toHaveCount(0);
-  const parent = table.getByRole('row', { name: new RegExp(localTitle) });
+  const parent = overview.getByRole('region', { name: `本机工作空间 · ${localTitle}`, exact: true });
+  await expect(parent.getByText('已接入本机会话。', { exact: true })).toBeVisible();
+  await expect(parent.getByRole('button', { name: /^(发送消息|追加消息)$/ })).toHaveCount(0);
+  await expect(overview.getByRole('dialog', { name: '执行记录', exact: true })).toHaveCount(0);
+  await expect(overview.getByRole('heading', { name: executionTitle, exact: true })).toHaveCount(0);
   await parent.getByRole('button', { name: '子会话', exact: true }).click();
   const records = overview.getByRole('dialog', { name: '执行记录', exact: true });
   await records.getByRole('button', { name: executionTitle, exact: true }).click();

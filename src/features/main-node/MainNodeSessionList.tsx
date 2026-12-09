@@ -1,6 +1,5 @@
 import { ChevronDown, LayoutGrid, LoaderCircle, Radio, Search, TriangleAlert } from 'lucide-react';
 import { Fragment, useEffect, useId, type MouseEvent, type RefObject } from 'react';
-import type { MainNodeSession } from '../../control-types';
 import { relative } from '../../shared/format';
 import { Status } from '../../shared/ui/Status';
 import { SessionSearch } from '../workspace/SessionSearch';
@@ -13,39 +12,13 @@ const filters = [
   ['archived', '已归档'],
 ] as const;
 
-export function MainNodeSessionList({
+export function MainNodeSessionFilters({
+  list: { search, setSearch, filter, setFilter },
   searchRef,
-  list,
-  online,
-  selected,
-  link,
-  onFollow,
-  onOpenOverview,
-  table,
 }: {
-  searchRef: RefObject<HTMLInputElement | null>;
   list: ReturnType<typeof useMainNodeSessionList>;
-  online: boolean;
-  selected?: string;
-  link: (id: string) => string;
-  onFollow: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
-  onOpenOverview?: () => void;
-  table?: { openFor?: string; onOpenChildren: (session: MainNodeSession) => void };
+  searchRef: RefObject<HTMLInputElement | null>;
 }) {
-  const {
-    rows,
-    total,
-    search,
-    query,
-    setSearch,
-    filter,
-    setFilter,
-    busy,
-    error,
-    cached,
-    loadList,
-  } = list;
-  const listId = useId();
   useEffect(() => {
     function shortcut(event: KeyboardEvent) {
       const input = searchRef.current;
@@ -70,6 +43,48 @@ export function MainNodeSessionList({
     window.addEventListener('keydown', shortcut);
     return () => window.removeEventListener('keydown', shortcut);
   }, [searchRef, setSearch]);
+
+  return (
+    <>
+      <SessionSearch inputRef={searchRef} label="搜索主会话" value={search} onChange={setSearch} />
+      <div className="filter-row main-node-list-filters" role="group" aria-label="主会话状态筛选">
+        <div className="filter-tabs">
+          {filters.map(([value, label]) => (
+            <button
+              key={value}
+              type="button"
+              className={filter === value ? 'active' : undefined}
+              aria-pressed={filter === value}
+              onClick={() => setFilter(value)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+      </div>
+    </>
+  );
+}
+
+export function MainNodeSessionList({
+  searchRef,
+  list,
+  online,
+  selected,
+  link,
+  onFollow,
+  onOpenOverview,
+}: {
+  searchRef: RefObject<HTMLInputElement | null>;
+  list: ReturnType<typeof useMainNodeSessionList>;
+  online: boolean;
+  selected?: string;
+  link: (id: string) => string;
+  onFollow: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
+  onOpenOverview: () => void;
+}) {
+  const { rows, total, query, filter, busy, error, cached, loadList } = list;
+  const listId = useId();
 
   const totalLabel = total === undefined ? '—' : `${total.toLocaleString('zh-CN')} 条`;
   const hasMore = total !== undefined && rows.length < total;
@@ -109,37 +124,6 @@ export function MainNodeSessionList({
       'aria-current': session.id === selected ? ('page' as const) : undefined,
       onClick: (event: MouseEvent<HTMLAnchorElement>) => onFollow(event, href),
     };
-    if (table) {
-      return (
-        <tr key={session.id}>
-          <th scope="row">
-            <a className="main-node-overview-title" title={title} {...sessionLink}>
-              <span>{title}</span>
-            </a>
-          </th>
-          <td>
-            <div className="main-node-overview-status">{status}</div>
-          </td>
-          <td>{updated ?? '—'}</td>
-          <td>
-            <button
-              type="button"
-              className="main-node-children-trigger"
-              aria-haspopup="dialog"
-              aria-expanded={table.openFor === session.id}
-              aria-describedby={countId}
-              onClick={(event) => {
-                event.currentTarget.focus({ preventScroll: true });
-                table.onOpenChildren(session);
-              }}
-            >
-              子会话
-              <ExecutionCount {...count} descriptionId={countId} />
-            </button>
-          </td>
-        </tr>
-      );
-    }
     return (
       <Fragment key={session.id}>
         {heading && (
@@ -170,7 +154,7 @@ export function MainNodeSessionList({
   });
   return (
     <section
-      id={table ? undefined : 'workspace-sessions'}
+      id="workspace-sessions"
       className="session-panel main-node-sessions"
       aria-label="主会话列表"
     >
@@ -180,40 +164,18 @@ export function MainNodeSessionList({
           <span className="count" aria-live="polite" aria-atomic="true">
             {totalLabel}
           </span>
-          {onOpenOverview && (
-            <button
-              type="button"
-              className="running-overview-trigger"
-              title="任务全览"
-              aria-haspopup="dialog"
-              onClick={onOpenOverview}
-            >
-              <LayoutGrid size={15} aria-hidden="true" />
-              全览
-            </button>
-          )}
+          <button
+            type="button"
+            className="running-overview-trigger"
+            title="任务全览"
+            aria-haspopup="dialog"
+            onClick={onOpenOverview}
+          >
+            <LayoutGrid size={15} aria-hidden="true" />
+            全览
+          </button>
         </div>
-        <SessionSearch
-          inputRef={searchRef}
-          label="搜索主会话"
-          value={search}
-          onChange={setSearch}
-        />
-        <div className="filter-row main-node-list-filters" role="group" aria-label="主会话状态筛选">
-          <div className="filter-tabs">
-            {filters.map(([value, label]) => (
-              <button
-                key={value}
-                type="button"
-                className={filter === value ? 'active' : undefined}
-                aria-pressed={filter === value}
-                onClick={() => setFilter(value)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
+        <MainNodeSessionFilters list={list} searchRef={searchRef} />
       </header>
       {(error || cached) && (
         <div className="main-node-list-feedback" role={error ? 'alert' : 'status'}>
@@ -243,21 +205,7 @@ export function MainNodeSessionList({
               </p>
             )
           ))}
-        {table ? (
-          <table className="main-node-overview-table" aria-label="主会话表格">
-            <thead>
-              <tr>
-                <th scope="col">主会话标题</th>
-                <th scope="col">状态</th>
-                <th scope="col">更新时间</th>
-                <th scope="col">子会话</th>
-              </tr>
-            </thead>
-            <tbody>{entries}</tbody>
-          </table>
-        ) : (
-          entries
-        )}
+        {entries}
         {hasMore && (
           <div className="main-node-list-pagination">
             {online && !cached && !error && (

@@ -1,5 +1,5 @@
 import { Plus } from 'lucide-react';
-import { useEffect, useId, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import type { AttentionSession } from '../../attention-types';
 import {
   mainNodeSessionPresentation,
@@ -23,8 +23,8 @@ import { TaskDock } from '../workspace/TaskDock';
 import type { WorkspaceAction } from '../workspace/WorkspaceActions';
 import { useDesktopLayout } from '../workspace/useDesktopLayout';
 import { useWorkspaces } from '../workspaces/useWorkspaces';
-import { ExecutionCount, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
-import { MainNodeExecutionDetail, MainNodeExecutionRecords } from './MainNodeExecutionRecords';
+import { sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
+import { MainNodeExecutionDetail, MainNodeExecutionRecords, MainNodeExecutionTrigger } from './MainNodeExecutionRecords';
 import { MainNodeOverview } from './MainNodeOverview';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcuts } from './MainNodeShortcuts';
@@ -254,6 +254,10 @@ function MainNodeWorkspace({
     : undefined;
   const listed = list.sessions.find(({ id }) => id === selected);
   const counts = useMainNodeExecutionCounts(target.revision, online, selected && !listed ? [selected] : []);
+  const executionCount = listed
+    ? sessionExecutionCount(listed, online, list.cached)
+    : { count: selected ? counts.counts[selected] : undefined, state: counts.state };
+  const executionActivity = listed ? listed.executionActivity : selected ? counts.activities[selected] : undefined;
   const [selectedExecution, setSelectedExecution] = useState<{ mainId: string; execution: ExecutionSelection }>();
   const execution = selectedExecution && selectedExecution.mainId === selected ? selectedExecution.execution : undefined;
   const recordsInSheet = useMediaQuery('(max-width: 1100px)');
@@ -266,12 +270,12 @@ function MainNodeWorkspace({
   const composeUrl = `/api/main-node/${target.revision}/sessions`;
   const executionWorkspace = workspaces.find(({ id }) => id === execution?.workspaceId);
 
-  function openOverviewSession(href: string) {
+  function openOverviewSession(sessionId: string) {
     setSelectedExecution(undefined);
     setRecordsFor(undefined);
     layout.closeSessionDrawer();
-    if (href === link(selected)) closeMainNodeOverview();
-    else navigateMainNode(href, true);
+    if (sessionId === selected) closeMainNodeOverview();
+    else navigateMainNode(link(sessionId), true);
   }
 
   return (
@@ -332,10 +336,8 @@ function MainNodeWorkspace({
             page={page}
             taskWatches={taskWatches}
             activeSessions={list.activeSessions}
-            executionCount={listed
-              ? sessionExecutionCount(listed, online, list.cached)
-              : { count: counts.counts[selected], state: counts.state }}
-            executionActivity={listed ? listed.executionActivity : counts.activities[selected]}
+            executionCount={executionCount}
+            executionActivity={executionActivity}
             canSend={canSend}
             composeUrl={composeUrl}
             notify={notify}
@@ -363,15 +365,19 @@ function MainNodeWorkspace({
       {overview && (
         <MainNodeOverview
           user={user}
-          revision={target.revision}
-          targetLabel={`${workspace?.name ?? target.workspaceId} / ${target.projectName}`}
-          online={online}
+          target={target}
+          workspace={workspace}
           workspaces={workspaces}
           list={list}
           selected={selected}
+          selectedParent={page && {
+            session: mainNodeSessionPresentation(page.session, executionActivity),
+            count: executionCount,
+          }}
+          canSend={canSend}
+          composeUrl={composeUrl}
           taskWatches={taskWatches}
-          link={link}
-          onFollow={(event, href) => follow(event, href, openOverviewSession)}
+          onOpenSession={openOverviewSession}
           onClose={closeMainNodeOverview}
         />
       )}
@@ -470,7 +476,6 @@ function MainNodeDetail({
   onMessageSent: () => void;
 }) {
   const online = !!workspace?.online;
-  const countId = useId();
   const scopeError = detail.page && !page ? '此会话不属于当前 Main Node 项目。' : '';
   const refresh = () => {
     if (online) void detail.loadDetail(sessionId);
@@ -510,20 +515,11 @@ function MainNodeDetail({
         }}
         notify={notify}
         headerActions={recordsSheet && page && (
-          <button
-            className="main-node-children-trigger"
-            type="button"
-            aria-haspopup="dialog"
-            aria-expanded={recordsSheet.open}
-            aria-describedby={countId}
-            onClick={(event) => {
-              event.currentTarget.focus({ preventScroll: true });
-              onShowRecords();
-            }}
-          >
-            子会话
-            <ExecutionCount {...executionCount} descriptionId={countId} />
-          </button>
+          <MainNodeExecutionTrigger
+            executionCount={executionCount}
+            open={recordsSheet.open}
+            onOpen={onShowRecords}
+          />
         )}
       />
       {page && (

@@ -106,6 +106,7 @@ export function DetailHeader({
           {!creationTitle && (session || overview) && (
             <div className="detail-heading-meta">
               {offline ? <span>离线</span> : status && <Status status={status} />}
+              {overview && displayActivity && session?.archived && <span className="detail-archived">已归档</span>}
               {location && (
                 <span className="detail-summary-project" title={session?.cwd ?? location}>
                   {location}
@@ -139,6 +140,7 @@ export function DetailHeader({
             {!overview && mobileOutline?.()}
             {overview?.attention}
             {overview?.composer}
+            {overview && actions}
             {(session || overview) && <Popover
               label="更多会话操作"
               className="session-actions-trigger"
@@ -237,7 +239,7 @@ export function DetailHeader({
           </div>
         )}
       </div>
-      {actions && <div className="detail-header-extra">{actions}</div>}
+      {!overview && actions && <div className="detail-header-extra">{actions}</div>}
       {showInfo && page && (
         <SessionInformation
           page={page}

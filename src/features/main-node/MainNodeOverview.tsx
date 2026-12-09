@@ -1,98 +1,171 @@
-import { LayoutGrid, X } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
-import type { MainNodeSession } from '../../control-types';
-import type { User } from '../../types';
+import { ListFilter } from 'lucide-react';
+import { useMemo, useRef, useState } from 'react';
+import type { MainNodeTarget } from '../../control-types';
+import { Popover } from '../../shared/ui/Popover';
+import type { Session, User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
+import { useAttention } from '../attention/useAttention';
 import type { useTaskWatches } from '../attention/useTaskWatches';
-import { sessionExecutionCount } from './ExecutionCount';
-import { MainNodeExecutionDetail, MainNodeExecutionRecords } from './MainNodeExecutionRecords';
-import { MainNodeSessionList } from './MainNodeSessionList';
+import { RunningOverviewDialog } from '../workspace/RunningOverview';
+import { overviewTasks, taskKey } from '../workspace/running-overview-model';
+import { sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
+import {
+  MainNodeExecutionDetail,
+  MainNodeExecutionRecords,
+  MainNodeExecutionTrigger,
+} from './MainNodeExecutionRecords';
+import { MainNodeSessionFilters } from './MainNodeSessionList';
+import { isMainNodeSession } from './useMainNode';
 import type { ExecutionSelection } from './useMainNodeExecutions';
 import type { useMainNodeSessionList } from './useMainNodeSessionList';
 
+type OverviewParent = { session: Session; count: ExecutionCountProps; pendingApproval?: boolean };
+
 export function MainNodeOverview({
   user,
-  revision,
-  targetLabel,
-  online,
+  target,
+  workspace,
   workspaces,
   list,
   selected,
+  selectedParent,
+  canSend,
+  composeUrl,
   taskWatches,
-  link,
-  onFollow,
+  onOpenSession,
   onClose,
 }: {
   user: User;
-  revision: string;
-  targetLabel: string;
-  online: boolean;
+  target: MainNodeTarget;
+  workspace: ManagedWorkspace | null;
   workspaces: ManagedWorkspace[];
   list: ReturnType<typeof useMainNodeSessionList>;
   selected?: string;
+  selectedParent?: OverviewParent;
+  canSend: boolean;
+  composeUrl: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
-  link: (id: string) => string;
-  onFollow: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
+  onOpenSession: (sessionId: string) => void;
   onClose: () => void;
 }) {
-  const dialog = useRef<HTMLDialogElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const headingId = useId();
-  const [parent, setParent] = useState<MainNodeSession>();
+  const [parent, setParent] = useState<OverviewParent>();
   const [execution, setExecution] = useState<ExecutionSelection>();
-  const currentParent = parent && (list.sessions.find(({ id }) => id === parent.id) ?? parent);
-
-  useLayoutEffect(() => {
-    const element = dialog.current!;
-    element.showModal();
-    return () => element.close();
-  }, []);
+  const online = !!workspace?.online;
+  const sources = useMemo(() => (workspace ? [workspace] : []), [workspace]);
+  const attention = useAttention(sources, user.id);
+  const taskAttention = new Map(
+    overviewTasks(attention.groups).map((task) => [taskKey(task), task]),
+  );
+  const parents = new Map<string, OverviewParent>();
+  for (const { session } of list.rows) {
+    if (!isMainNodeSession(session, target.projectPath)) continue;
+    parents.set(session.id, {
+      session,
+      count: sessionExecutionCount(session, online, list.cached),
+      pendingApproval: online && session.hasPendingApproval,
+    });
+  }
+  // A detail link can point past the first page of the unfiltered project list.
+  if (
+    selectedParent &&
+    list.filter === 'all' &&
+    !list.query &&
+    !parents.has(selectedParent.session.id)
+  ) {
+    parents.set(selectedParent.session.id, selectedParent);
+  }
+  const tasks = workspace
+    ? [...parents.values()].map(({ session, pendingApproval }) => {
+        const task = { workspace, session };
+        const live = taskAttention.get(taskKey(task));
+        return {
+          ...task,
+          approval: pendingApproval || live?.approval ? (true as const) : undefined,
+          questions: live?.questions,
+        };
+      })
+    : [];
+  const currentParent = parent && (parents.get(parent.session.id) ?? parent);
+  const loadMore =
+    online &&
+    !list.cached &&
+    !list.error &&
+    list.total !== undefined &&
+    list.rows.length < list.total;
+  const empty = list.error ? (
+    <div role="alert">
+      {list.error}{' '}
+      <button className="secondary" type="button" onClick={() => void list.loadList(false, true)}>
+        重试
+      </button>
+    </div>
+  ) : (
+    <span role="status">
+      {list.busy ? '正在读取主会话…' : online ? '没有匹配的主会话。' : '节点连接后将读取主会话。'}
+    </span>
+  );
 
   return (
-    <dialog
-      ref={dialog}
-      className="running-overview-dialog main-node-overview"
-      aria-labelledby={headingId}
-      onCancel={(event) => {
-        if (event.target !== event.currentTarget) return;
-        event.preventDefault();
-        onClose();
+    <RunningOverviewDialog
+      user={user}
+      groups={attention.groups}
+      workspaceId={target.workspaceId}
+      taskWatches={taskWatches}
+      onRefresh={() => {
+        attention.refresh();
+        void list.loadList(false, true);
+      }}
+      onOpenSession={(_, sessionId) => {
+        if (parents.has(sessionId)) onOpenSession(sessionId);
+      }}
+      onClose={onClose}
+      catalog={{
+        id: `main-node.${target.revision}`,
+        tasks,
+        initialTask: selected ? JSON.stringify([target.workspaceId, selected]) : undefined,
+        controls: (
+          <Popover
+            label="筛选主会话"
+            displayLabel="筛选"
+            icon={<ListFilter size={16} aria-hidden="true" />}
+            className="main-node-overview-filter"
+            active={!!list.query || list.filter !== 'all'}
+            placement="below"
+          >
+            {() => <MainNodeSessionFilters list={list} searchRef={searchRef} />}
+          </Popover>
+        ),
+        empty,
+        loadMore: loadMore ? () => void list.loadList(true) : undefined,
+        loadingMore: list.busy,
+        paneOptions: (sessionId) => {
+          const item = parents.get(sessionId);
+          return {
+            acceptsSession: (session) => !!item && isMainNodeSession(session, target.projectPath),
+            displayActivity: item?.session,
+            canSend,
+            messageUrl: `${composeUrl}/${sessionId}/messages`,
+            draftKey: `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}`,
+            headerActions: item && (
+              <MainNodeExecutionTrigger
+                executionCount={item.count}
+                open={currentParent?.session.id === sessionId}
+                onOpen={() => setParent(item)}
+              />
+            ),
+          };
+        },
       }}
     >
-      <header className="running-overview-header">
-        <h2 id={headingId}>
-          <LayoutGrid size={19} aria-hidden="true" /> 任务全览
-        </h2>
-        <span className="main-node-overview-target" title={targetLabel}>
-          {targetLabel}
-        </span>
-        <button
-          autoFocus
-          type="button"
-          className="secondary main-node-overview-close"
-          onClick={onClose}
-        >
-          <X size={16} aria-hidden="true" />
-          <span>退出全览</span>
-        </button>
-      </header>
-      <MainNodeSessionList
-        searchRef={searchRef}
-        list={list}
-        online={online}
-        selected={selected}
-        link={link}
-        onFollow={onFollow}
-        table={{ openFor: parent?.id, onOpenChildren: setParent }}
-      />
       {currentParent && (
         <MainNodeExecutionRecords
-          key={currentParent.id}
-          revision={revision}
-          sessionId={currentParent.id}
-          sessionTitle={currentParent.title || '未命名会话'}
+          key={currentParent.session.id}
+          revision={target.revision}
+          sessionId={currentParent.session.id}
+          sessionTitle={currentParent.session.title || '未命名会话'}
           online={online}
-          executionCount={sessionExecutionCount(currentParent, online, list.cached)}
+          executionCount={currentParent.count}
           sheet={{
             open: true,
             onClose: () => {
@@ -113,6 +186,6 @@ export function MainNodeOverview({
           onClose={() => setExecution(undefined)}
         />
       )}
-    </dialog>
+    </RunningOverviewDialog>
   );
 }
