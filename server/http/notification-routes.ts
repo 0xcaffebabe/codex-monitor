@@ -39,7 +39,7 @@ const larkStart = z.object({
   new Set(targets.map((target) => target.alias)).size === targets.length)
   .transform(({ targets }) => ({ targets }));
 
-export const notificationSettings = z
+const notificationSettings = z
   .object({
     enabled: z.boolean(),
     provider: z.literal('lark'),
@@ -54,7 +54,7 @@ export const notificationSettings = z
   })
   .strict();
 
-export const notificationDismissal = z
+const notificationDismissal = z
   .object({
     generation: z.uuid(),
     ids: z.array(z.number().int().positive().max(Number.MAX_SAFE_INTEGER)).min(1).max(50),
@@ -63,7 +63,7 @@ export const notificationDismissal = z
   .strict()
   .refine(({ ids, markRead }) => !markRead || ids.length === 1);
 
-export const notificationWatch = z.strictObject({
+const notificationWatch = z.strictObject({
   workspaceId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
   sessionId: z.string().regex(/^[A-Za-z0-9_-]{1,100}$/),
   watched: z.boolean(),
@@ -79,7 +79,6 @@ export function installNotificationRoutes(
   const streams = new Map<string, number>();
   let streamCount = 0;
   const actions = {
-    snapshot: () => notifications.completions.snapshot(),
     state: () => notifications.state(),
     watches: () => ({ watches: notifications.store.watches() }),
     dismiss(raw: unknown) {
@@ -190,5 +189,4 @@ export function installNotificationRoutes(
   app.post('/api/notifications/test', admin, sendOperation((req) =>
     actions.test({ identity: req.identity!, ip: req.ip ?? '' }),
   ));
-  return actions;
 }

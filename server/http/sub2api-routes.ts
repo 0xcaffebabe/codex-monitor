@@ -6,7 +6,7 @@ import { admin } from './access.js';
 import type { WorkspaceAuth } from '../authorization.js';
 import { OperationError, sendOperation, type OperationActor } from './operation.js';
 
-export const sub2apiSettingsInput = z
+const sub2apiSettingsInput = z
   .object({
     baseUrl: z.string().trim().min(1).max(2048),
     adminKey: z
@@ -111,40 +111,33 @@ export function installSub2ApiRoutes(app: Express, auth: WorkspaceAuth) {
     schema: S,
     load: (client: Sub2ApiClient, input: z.output<S>) => Promise<unknown>,
   ) {
-    async function run(input: z.output<S>, signal: AbortSignal) {
-      const saved = connection();
-      if (!saved) throw new OperationError('请先配置 Sub2API', 409);
-      try {
-        return await load(new Sub2ApiClient(saved, signal), input);
-      } catch (error) {
-        if (!(error instanceof Sub2ApiError)) throw error;
-        throw new OperationError(error.message, 502);
-      }
-    }
     app.get(
       '/api/sub2api/' + path,
       admin,
-      sendOperation((req, signal) => {
+      sendOperation(async (req, signal) => {
         const input = schema.safeParse(req.query);
         if (!input.success) throw new OperationError('Sub2API 查询参数无效', 400);
-        return run(input.data, signal);
+        const saved = connection();
+        if (!saved) throw new OperationError('请先配置 Sub2API', 409);
+        try {
+          return await load(new Sub2ApiClient(saved, signal), input.data);
+        } catch (error) {
+          if (!(error instanceof Sub2ApiError)) throw error;
+          throw new OperationError(error.message, 502);
+        }
       }),
     );
-    return { schema, run };
   }
 
-  const queries = {
-    accounts: query('accounts', accounts, (client, input) => client.accounts(input)),
-    credits: query('account-credits', z.object({ accountId }).strict(), (client, input) =>
-      client.accountCredits(input.accountId),
-    ),
-    accountDetails: query(
-      'account-details',
-      z.object({ accountId, platform: z.enum(['openai', 'anthropic']) }).strict(),
-      (client, input) => client.accountDetails(input.accountId, input.platform),
-    ),
-    keys: query('keys', keys, (client, input) => client.keys(input)),
-    calls: query('calls', calls, (client, input) => client.callRecords(input)),
-  };
-  return { getSettings, setSettings, clearSettings, queries };
+  query('accounts', accounts, (client, input) => client.accounts(input));
+  query('account-credits', z.object({ accountId }).strict(), (client, input) =>
+    client.accountCredits(input.accountId),
+  );
+  query(
+    'account-details',
+    z.object({ accountId, platform: z.enum(['openai', 'anthropic']) }).strict(),
+    (client, input) => client.accountDetails(input.accountId, input.platform),
+  );
+  query('keys', keys, (client, input) => client.keys(input));
+  query('calls', calls, (client, input) => client.callRecords(input));
 }

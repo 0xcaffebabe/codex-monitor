@@ -55,3 +55,30 @@ test('concurrent legacy detail and export reads recover after an oversized or pa
     rmSync(f.root, { recursive: true, force: true });
   }
 });
+
+test('JSONL-only session names update on refresh without waiting for the rollout rescan', async () => {
+  const f = fixture();
+  f.close();
+  rmSync(path.join(f.home, 'state_5.sqlite'));
+  rmSync(path.join(f.home, 'thread_history_1.sqlite'));
+  const index = path.join(f.home, 'session_index.jsonl');
+  const title = '完善 Main Code 登录入口与全览交互';
+  const addTitle = (name: string) =>
+    appendFileSync(index, JSON.stringify({ id: ids.legacy, thread_name: name }) + '\n');
+  const source = new CodexSource(f.home);
+  try {
+    addTitle('原有任务');
+    const before = (await source.detail(ids.legacy))!;
+    assert.equal(before.session.title, '原有任务');
+    addTitle(title);
+    await source.refresh(true);
+    const after = (await source.detail(ids.legacy))!;
+    assert.deepEqual(after.session, { ...before.session, title });
+    assert.notEqual(after.version, before.version);
+    assert.deepEqual(after.events, before.events);
+    assert.equal((await source.list({ q: title })).sessions[0]?.title, title);
+  } finally {
+    source.close();
+    rmSync(f.root, { recursive: true, force: true });
+  }
+});

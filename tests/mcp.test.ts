@@ -21,16 +21,15 @@ import { ApprovalFixtureDesktop } from './approval-fixture.js';
 import { seedComputerUse, screenshot } from './computer-use-fixture.js';
 import { projectId } from './control-fixture.js';
 import { fixture, ids } from './fixture.js';
-import { sub2ApiAdminKey, sub2ApiFixture, upstreamCredential } from './sub2api-fixture.js';
 
 const modern = '2026-07-28';
 const legacy = '2025-11-25';
 const accept = 'application/json, text/event-stream';
 
-async function setup(t: TestContext, services?: Parameters<typeof createMonitorServer>[1]) {
+async function setup(t: TestContext) {
   const central = fixture();
   const config = { ...central.config, dataDir: path.join(central.root, 'central') };
-  const service = createMonitorServer(config, services);
+  const service = createMonitorServer(config);
   const server = createServer(service.app);
   service.gateway.attach(server, requestGuard(config));
   server.listen(0, '127.0.0.1');
@@ -118,7 +117,7 @@ async function setup(t: TestContext, services?: Parameters<typeof createMonitorS
       }),
     });
 
-  async function result(response: Response) {
+  async function envelope(response: Response) {
     assert.equal(response.status, 200, await response.clone().text());
     const body = await response.text();
     const json = response.headers.get('content-type')?.includes('text/event-stream')
@@ -128,7 +127,10 @@ async function setup(t: TestContext, services?: Parameters<typeof createMonitorS
           ?.slice(6)
       : body;
     assert.ok(json, body);
-    const message = JSON.parse(json!);
+    return JSON.parse(json!);
+  }
+  async function result(response: Response) {
+    const message = await envelope(response);
     assert.ok(message.result, JSON.stringify(message.error));
     return message.result;
   }
@@ -173,7 +175,7 @@ async function setup(t: TestContext, services?: Parameters<typeof createMonitorS
     if (index >= 0) clients.splice(index, 1);
     await client.close();
   }
-  return { base, service, settings, issue, rpc, result, call, connect, closeClient, login, viewer };
+  return { base, service, settings, issue, rpc, envelope, result, call, connect, closeClient, login, viewer };
 }
 
 async function until(check: () => boolean | Promise<boolean>) {
@@ -237,12 +239,38 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
     'create_session',
     'get_request_receipt',
     'get_session',
+    'get_turn_wait',
     'list_projects',
     'list_sessions',
     'list_workspaces',
     'read_session_messages',
     'read_turn',
+    'register_turn_wait',
+    'rename_session',
+    'rename_workspace',
+    'upload_attachment',
     'wait_for_turns',
+  ].map((name) => 'codex_monitor_' + name);
+  const removed = [
+    'get_server_settings',
+    'update_server',
+    'update_workspace_client',
+    'get_usage',
+    'get_sub2api_settings',
+    'set_sub2api_settings',
+    'clear_sub2api_settings',
+    'list_sub2api_accounts',
+    'get_sub2api_account_details',
+    'get_sub2api_account_credits',
+    'list_sub2api_calls',
+    'list_sub2api_keys',
+    'get_notifications',
+    'set_notification_settings',
+    'test_notification',
+    'list_notification_watches',
+    'set_notification_watch',
+    'list_completion_notifications',
+    'dismiss_completion_notifications',
   ].map((name) => 'codex_monitor_' + name);
   let names: string[] | undefined;
   for (const version of [modern, legacy]) {
@@ -250,10 +278,15 @@ test('one administrator-issued token authenticates both MCP protocol revisions a
     assert.equal(response.headers.get('cache-control'), 'no-store');
     const list = await app.result(response);
     const actual = list.tools.map((tool: { name: string }) => tool.name).sort();
+    assert.equal(new Set(actual).size, 47);
+    assert.equal(actual.length, 47);
     assert.ok(existing.every((name) => actual.includes(name)));
-    assert.ok(actual.includes('codex_monitor_upload_attachment'));
-    assert.ok(actual.includes('codex_monitor_get_usage'));
-    assert.ok(actual.includes('codex_monitor_set_notification_settings'));
+    for (const name of removed) {
+      assert.ok(!actual.includes(name), name);
+      const reply = await app.envelope(await app.rpc(first.token, 'tools/call', { name, arguments: {} }, version));
+      assert.deepEqual(reply.error, { code: -32602, message: `Tool ${name} not found` });
+      assert.equal(reply.result, undefined);
+    }
     assert.ok(
       !actual.some((name: string) =>
         /(?:^|_)(?:login|logout|password|devices?|users?|token)(?:_|$)|connection_key|raw_api/.test(
@@ -480,6 +513,68 @@ test('MCP reads workspace-specific SQLite and JSONL history through the encrypte
     legacy,
   );
   assert.match(JSON.stringify(jsonl), /旧版会话读取成功/);
+});
+
+test('MCP renames the scoped running session and returns its saved title without submitting input', async (t) => {
+  const app = await setup(t);
+  const target = await app.connect('fixture main');
+  const other = await app.connect('fixture other');
+  const { token } = await app.issue();
+  const scope = { workspaceId: target.workspaceId, sessionId: ids.modern };
+  const title = '完善 Main Code 登录入口与全览交互';
+  const tool = 'codex_monitor_rename_session';
+  const writeCalls: { sessionId: string; title: string }[] = [];
+
+  // Simulate Codex persisting a native title. The MCP, gateway and readers are real.
+  Object.assign(target.control, {
+    async renameSession(sessionId: string, title: string, authorize: () => Promise<void>) {
+      await authorize();
+      writeCalls.push({ sessionId, title });
+      writeFileSync(path.join(target.local.home, 'session_index.jsonl'), JSON.stringify({
+        id: sessionId, thread_name: title,
+      }) + '\n');
+    },
+  });
+  const listed = await app.result(await app.rpc(token, 'tools/list'));
+  const rename = listed.tools.find(({ name }: { name: string }) => name === tool);
+  assert.deepEqual(rename?.inputSchema.required, ['workspaceId', 'sessionId', 'title']);
+  assert.equal(rename.annotations.readOnlyHint, false);
+
+  const before = await app.call(token, 'get_session', scope);
+  const messages = await app.call(token, 'read_session_messages', scope);
+  assert.equal(before.status, 'running');
+  assert.deepEqual(
+    await app.call(token, 'rename_session', { ...scope, title: '  ' + title.replace(' ', '\n') + '  ' }),
+    { workspaceId: scope.workspaceId, status: 200, data: { sessionId: scope.sessionId, title } },
+  );
+  assert.deepEqual(await app.call(token, 'get_session', scope), { ...before, title });
+  assert.deepEqual(await app.call(token, 'read_session_messages', scope), messages);
+  const list = await app.call(token, 'list_sessions', { workspaceId: scope.workspaceId, q: title });
+  assert.deepEqual(list.sessions.map(({ title }: { title: string }) => title), [title]);
+  assert.equal((await app.call(token, 'get_session', { ...scope, workspaceId: other.workspaceId })).title, 'fixture other');
+  assert.equal(target.control.sends, 0);
+
+  for (const args of [{ title: ' \n\t ' }, { title: '😀'.repeat(61) }, { sessionId: '../not-a-session' }]) {
+    const invalid = await app.result(await app.rpc(token, 'tools/call', {
+      name: tool, arguments: { ...scope, title, ...args },
+    }));
+    assert.equal(invalid.isError, true);
+  }
+  assert.equal((await app.call(token, 'rename_session', { ...scope, sessionId: randomUUID(), title })).code, 'NOT_FOUND');
+  assert.equal((await app.call(token, 'rename_session', { ...scope, sessionId: ids.archived, title })).code, 'CONFLICT');
+  assert.equal((await app.call(token, 'rename_session', { ...scope, sessionId: ids.child, title })).code, 'CONFLICT');
+  assert.equal((await app.rpc(app.viewer, 'tools/call', {
+    name: tool, arguments: { ...scope, title },
+  })).status, 401);
+  assert.equal((await fetch(`${app.base}/api/workspaces/${scope.workspaceId}/sessions/${scope.sessionId}/title`, {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + app.viewer, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ title }),
+  })).status, 403);
+  await app.closeClient(target.client);
+  await until(() => !app.service.gateway.list(false).find(({ id }) => id === scope.workspaceId)?.online);
+  assert.equal((await app.call(token, 'rename_session', { ...scope, title })).code, 'WORKSPACE_OFFLINE');
+  assert.deepEqual(writeCalls, [{ sessionId: scope.sessionId, title }]);
 });
 
 test('MCP reuses existing Client writes, deduplication and receipts across token rotation', async (t) => {
@@ -783,7 +878,7 @@ test('a legacy Client without turn proof stays recoverable and aborting HTTP can
   await until(() => cancelled);
 });
 
-test('MCP control, project, terminal and usage tools use the same workspace APIs as the web', async (t) => {
+test('MCP control, project and terminal tools use the same workspace APIs as the web', async (t) => {
   const app = await setup(t);
   const { workspaceId, control, project, local } = await app.connect('control workspace');
   const { token } = await app.issue();
@@ -805,7 +900,6 @@ test('MCP control, project, terminal and usage tools use the same workspace APIs
   assert.equal(detail.session.id, ids.modern);
   assert.ok(detail.events.length > 0);
   assert.equal((await call('read_session_outline', session)).status, 200);
-  assert.equal((await call('get_usage', { refresh: true, limit: 3 })).status, 200);
   const exported = await call('export_session', { ...session, length: 128 });
   assert.match(exported.mimeType, /text\/markdown/);
   assert.equal(Buffer.from(exported.contentBase64, 'base64').length, 128);
@@ -945,124 +1039,16 @@ test('MCP control, project, terminal and usage tools use the same workspace APIs
   );
 });
 
-test('MCP notification and Sub2API changes share the Server settings and its existing authorization', async (t) => {
-  const deliveries: unknown[] = [];
-  const app = await setup(t, {
-    larkTransport: async (url, init) => {
-      const endpoint = new URL(String(url));
-      if (endpoint.pathname.endsWith('/tenant_access_token/internal'))
-        return Response.json({ code: 0, tenant_access_token: 'fixture-token', expire: 7200 });
-      if (endpoint.pathname.endsWith('/files'))
-        return Response.json({ code: 0, data: { file_key: 'file_test' } });
-      deliveries.push(JSON.parse(String(init?.body)));
-      return Response.json({ code: 0, data: { message_id: 'om_fixture' } });
-    },
-    larkReplyListener: () => ({
-      close() {},
-      getConnectionStatus: () => ({ state: 'connected', reconnectAttempts: 0 }),
-    }),
-  });
-  const { workspaceId, control } = await app.connect('settings workspace');
+test('MCP still renames a registered workspace through the shared Server operation', async (t) => {
+  const app = await setup(t);
+  const { workspace } = app.service.gateway.store.create('settings workspace');
   const { token } = await app.issue();
-  const call = (tool: string, args: object = {}) => app.call(token, tool, args);
-  assert.deepEqual(Object.keys((await call('get_server_settings')).data), ['serverBuildCommitAt']);
-  assert.equal((await call('update_server')).code, 'CONFLICT');
-  assert.equal((await call('update_workspace_client', { workspaceId })).code, 'CONFLICT');
-  assert.equal(
-    (await call('rename_workspace', { workspaceId, name: 'renamed fixture' })).data.ok,
-    true,
-  );
-  assert.equal((await call('list_workspaces')).workspaces[0].name, 'renamed fixture');
-
-  const notificationConfig = {
-    enabled: true,
-    provider: 'lark',
-    publicUrl: 'https://monitor.example.test/',
-  };
-  assert.equal(
-    (await call('set_notification_settings', notificationConfig)).code,
-    'INVALID_ARGUMENT',
-  );
-  const configured = await fetch(app.base + '/api/notifications', {
-    method: 'PUT',
-    headers: { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' },
-    body: JSON.stringify({
-      ...notificationConfig,
-      enabled: false,
-      appId: 'cli_fixture',
-      appSecret: 'fixture-app-secret',
-      replyOpenIds: ['ou_fixture'],
-    }),
+  const name = 'renamed fixture';
+  assert.deepEqual(await app.call(token, 'rename_workspace', { workspaceId: workspace.id, name }), {
+    data: { ok: true },
   });
-  assert.equal(configured.status, 200);
-  const notification = await call('set_notification_settings', {
-    ...notificationConfig,
-    completionMode: 'watched',
-  });
-  assert.equal(notification.data.settings.enabled, true);
-  assert.doesNotMatch(JSON.stringify(notification), /fixture-app-secret/);
-  assert.equal(
-    (await call('get_notifications')).data.settings.publicUrl,
-    notificationConfig.publicUrl,
-  );
-  assert.equal((await call('test_notification')).data.ok, true);
-  assert.ok(deliveries.length > 0);
-
-  const watch = { workspaceId, sessionId: ids.modern, watched: true };
-  assert.equal((await call('set_notification_watch', watch)).data.watches.length, 1);
-  assert.equal((await call('list_notification_watches')).data.watches.length, 1);
-  const completions = app.service.notifications.completions;
-  completions.publish([
-    {
-      id: 999,
-      workspaceId,
-      workspaceName: 'settings workspace',
-      sessionId: ids.modern,
-      title: 'MCP fixture complete',
-      status: 'completed',
-      completedAt: Date.now(),
-    },
-  ]);
-  const snapshot = (await call('list_completion_notifications')).data;
-  assert.ok(snapshot.notifications.some((notice: { id: number }) => notice.id === 999));
-  const dismissed = await call('dismiss_completion_notifications', {
-    generation: snapshot.generation,
-    ids: [999],
-    markRead: true,
-  });
-  assert.ok(dismissed.data.notifications.every((notice: { id: number }) => notice.id !== 999));
-  await until(() => control.readThreads.includes(ids.modern));
-
-  const sub2api = await sub2ApiFixture();
-  t.after(sub2api.close);
-  assert.equal((await call('get_sub2api_settings')).data.configured, false);
-  assert.equal(
-    (await call('set_sub2api_settings', { baseUrl: sub2api.baseUrl, adminKey: sub2ApiAdminKey }))
-      .data.configured,
-    true,
-  );
-  const dates = { startDate: '2026-11-20', endDate: '2026-11-20', timezone: 'Asia/Shanghai' };
-  for (const [tool, args] of [
-    ['list_sub2api_accounts', {}],
-    ['get_sub2api_account_credits', { accountId: 41 }],
-    ['get_sub2api_account_details', { accountId: 41, platform: 'openai' }],
-    ['list_sub2api_keys', dates],
-    ['list_sub2api_calls', { ...dates, userId: '1' }],
-  ] as const) {
-    const output = await call(tool, args);
-    assert.ok(output.data, JSON.stringify(output));
-    assert.doesNotMatch(
-      JSON.stringify(output),
-      new RegExp(sub2ApiAdminKey + '|' + upstreamCredential),
-    );
-  }
-  assert.equal((await call('clear_sub2api_settings')).data.configured, false);
-  await app.settings('DELETE');
-  assert.equal(
-    (await app.rpc(token, 'tools/call', { name: 'codex_monitor_get_notifications', arguments: {} }))
-      .status,
-    401,
-  );
+  assert.equal((await app.call(token, 'list_workspaces', {})).workspaces[0].name, name);
+  assert.equal((await app.call(token, 'rename_workspace', { workspaceId: randomUUID(), name })).code, 'NOT_FOUND');
 });
 
 test('Main Node permission endpoints require the Server adapter and an attested source', async (t) => {

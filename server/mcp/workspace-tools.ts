@@ -6,6 +6,7 @@ import {
 } from '../http/session-process-routes.js';
 import { terminalInput, terminalSize } from '../http/terminal-routes.js';
 import { imagePreviewQuery } from '../image-previews.js';
+import { sessionTitle } from '../session-title.js';
 import {
   projectId,
   requestId,
@@ -233,6 +234,15 @@ export function registerWorkspaceTools(
     ({ workspaceId, sessionId }) => get(workspaceId, urlForSession(sessionId) + '/control'),
   );
   register(
+    'rename_session',
+    'Set the title of a session in a workspace, including your own running session. The current turn continues.',
+    z.strictObject({ ...session, title: sessionTitle }),
+    { ...write, destructiveHint: false },
+    ({ workspaceId, sessionId, title }) => workspace.json(
+      workspaceId, credentialId, signal, 'PUT', urlForSession(sessionId) + '/title', { title },
+    ),
+  );
+  register(
     'get_session_goal',
     'Read the current session goal.',
     z.strictObject(session),
@@ -421,26 +431,5 @@ export function registerWorkspaceTools(
     write,
     ({ workspaceId, sessionId, terminalId }) =>
       remove(workspaceId, terminalRoute(sessionId, terminalId)),
-  );
-
-  register(
-    'get_usage',
-    'Read Codex usage, costs, groups and paged request logs for the workspace. Set refresh to scan again.',
-    z.strictObject({
-      workspaceId,
-      from: z.int().nonnegative().optional(),
-      to: z.int().nonnegative().optional(),
-      model: z.string().max(150).optional(),
-      sessionId: sessionId.optional(),
-      project: z.string().max(1000).optional(),
-      subagents: z.boolean().optional(),
-      timezoneOffset: z.int().min(-840).max(840).optional(),
-      offset: z.int().min(0).max(10000000).optional(),
-      limit: z.int().min(1).max(100).optional(),
-      refresh: z.boolean().optional(),
-    }),
-    readOnly,
-    ({ workspaceId, sessionId, ...query }) =>
-      get(workspaceId, withQuery('/api/usage', { ...query, session: sessionId })),
   );
 }

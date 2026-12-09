@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/server';
 import { z } from 'zod';
+import { OperationError } from '../http/operation.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
 import {
   turnIdSchema, turnResultSchema, turnWaitInputSchema, turnWaitOutputSchema,
@@ -9,11 +10,11 @@ import type { TurnWaits } from '../turn-waits/service.js';
 import { mcpCallOrigin, type McpCallOrigin } from './main-node-origin.js';
 import { registerManagedWaitTools } from './managed-wait-tools.js';
 import type { ManagedTurnWaits } from '../turn-waits/managed.js';
-import { registerCentralTools, type McpCentralServices } from './central-tools.js';
+import { workspaceName, type WorkspaceGateway } from '../workspaces/gateway.js';
 import type { McpCredentials } from './credentials.js';
 import { readOnly, toolError, toolResult, write } from './results.js';
 import { registerWorkspaceTools } from './workspace-tools.js';
-import type { createMcpWorkspace } from './workspace.js';
+import { errorFrom, type createMcpWorkspace } from './workspace.js';
 import {
   appendFields,
   attachment,
@@ -38,7 +39,7 @@ const nextCursor = cursorSchema.nullable();
 
 export function createMonitorMcpTools(
   workspace: ReturnType<typeof createMcpWorkspace>,
-  central: McpCentralServices,
+  gateway: Pick<WorkspaceGateway, 'renameWorkspace'>,
   credentials: Pick<McpCredentials, 'identity'>,
   credentialId: string,
   signal: AbortSignal,
@@ -100,6 +101,28 @@ export function createMonitorMcpTools(
       annotations: readOnly,
     },
     () => toolResult({ workspaces: workspace.list() }),
+  );
+  server.registerTool(
+    'codex_monitor_rename_workspace',
+    {
+      description: 'Rename an existing workspace registration.',
+      inputSchema: z.strictObject({ workspaceId, name: workspaceName }),
+      outputSchema: z.strictObject({ data: z.unknown() }),
+      annotations: write,
+    },
+    ({ workspaceId, name }) => {
+      signal.throwIfAborted();
+      const identity = credentials.identity(credentialId);
+      if (!identity) return toolError('TOKEN_REVOKED', 'MCP token 已换发或撤销。');
+      if (identity.user.role !== 'admin') return toolError('FORBIDDEN', '此操作需要管理员权限');
+      try {
+        return toolResult({ data: gateway.renameWorkspace(workspaceId, name) });
+      } catch (error) {
+        if (!(error instanceof OperationError)) throw error;
+        const failure = errorFrom({ status: error.status, body: { error: error.message } });
+        return toolError(failure.code, failure.message);
+      }
+    },
   );
 
   server.registerTool(
@@ -325,6 +348,5 @@ export function createMonitorMcpTools(
   );
   registerManagedWaitTools(server, workspace, managedWaits, () => credentials.identity(credentialId), signal, originHeader);
   registerWorkspaceTools(server, workspace, credentialId, signal);
-  registerCentralTools(server, central, credentials, credentialId, signal);
   return server;
 }

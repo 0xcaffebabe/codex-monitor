@@ -1,4 +1,4 @@
-import { createReadStream, existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { createReadStream, existsSync, readdirSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { SessionStatus } from '../../src/types.js';
@@ -7,7 +7,7 @@ import type { InternalSession } from './session.js';
 export async function scanSessions(
   home: string,
   status: (id: string) => SessionStatus,
-): Promise<InternalSession[]> {
+): Promise<Omit<InternalSession, 'title'>[]> {
   const files: { file: string; archived: boolean }[] = [];
   const walk = (dir: string, archived: boolean) => {
     if (!existsSync(dir)) return;
@@ -19,16 +19,7 @@ export async function scanSessions(
   };
   for (const dir of ['sessions', 'archived_sessions'])
     walk(path.join(home, dir), dir === 'archived_sessions');
-  const titles = new Map<string, string>();
-  try {
-    for (const line of readFileSync(path.join(home, 'session_index.jsonl'), 'utf8').split('\n')) {
-      try {
-        const r = JSON.parse(line);
-        titles.set(r.id, r.thread_name);
-      } catch {}
-    }
-  } catch {}
-  const sessions: InternalSession[] = [];
+  const sessions: Omit<InternalSession, 'title'>[] = [];
   for (const { file, archived } of files) {
     const id = path.basename(file).match(/[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}/i)?.[0];
     if (!id) continue;
@@ -53,7 +44,6 @@ export async function scanSessions(
     const cwd = meta.cwd || '';
     sessions.push({
       id,
-      title: titles.get(id) || `会话 ${id.slice(0, 8)}`,
       cwd,
       project: path.basename(cwd.replaceAll('\\', '/')) || '未指定项目',
       createdAt: Date.parse(meta.timestamp) || stat.birthtimeMs,

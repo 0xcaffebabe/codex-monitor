@@ -13,7 +13,7 @@ export class SessionIndex {
   private sessions: InternalSession[] = [];
   private lastRefresh = 0;
   private titles = new Map<string, string>();
-  private titlesMtime = 0;
+  private titlesVersion = '';
   private filesScannedAt = 0;
   constructor(
     public home: string,
@@ -21,28 +21,34 @@ export class SessionIndex {
     private rollouts: Pick<RolloutStore, 'status'>,
     private allows: (id: string) => boolean = () => true,
   ) {}
+  private fileTitle(id: string) {
+    return this.titles.get(id) || `会话 ${id.slice(0, 8)}`;
+  }
   private async scanFiles() {
     this.filesScannedAt = Date.now();
-    this.sessions = (await scanSessions(this.home, (id) => this.rollouts.status(id))).filter((s) =>
-      this.allows(s.id),
-    );
+    this.sessions = (await scanSessions(this.home, (id) => this.rollouts.status(id)))
+      .filter((session) => this.allows(session.id))
+      .map((session) => ({ ...session, title: this.fileTitle(session.id) }));
   }
   async refresh(force = false) {
     if (!force && Date.now() - this.lastRefresh < 1200) return;
     this.lastRefresh = Date.now();
     const indexFile = path.join(this.home, 'session_index.jsonl');
     try {
-      const mtime = statSync(indexFile).mtimeMs;
-      if (mtime !== this.titlesMtime) {
+      const { size, mtimeMs } = statSync(indexFile);
+      const version = `${size}:${mtimeMs}`;
+      if (version !== this.titlesVersion) {
         const titles = new Map<string, string>();
         for (const line of readFileSync(indexFile, 'utf8').split('\n')) {
           try {
             const row = JSON.parse(line);
-            if (row.id && row.thread_name) titles.set(row.id, row.thread_name);
+            if (row.id && (row.thread_name || !this.databases.state)) titles.set(row.id, row.thread_name);
           } catch {}
         }
         this.titles = titles;
-        this.titlesMtime = mtime;
+        this.titlesVersion = version;
+        if (!this.databases.state)
+          this.sessions = this.sessions.map((session) => ({ ...session, title: this.fileTitle(session.id) }));
       }
     } catch {}
     if (!this.databases.state) {

@@ -21,9 +21,11 @@ import { ProjectFiles } from './project-files.js';
 import { installProjectFileRoutes } from './http/project-file-routes.js';
 import { installApprovalRoutes } from './http/approval-routes.js';
 import { installAttentionRoute } from './http/attention-route.js';
+import { admin as requireAdmin, fail } from './http/access.js';
 import { inheritedPermissions, mainNodeChildRoute, projectPathKey } from './main-node-permissions.js';
 import { installMainNodePermissionOrigin } from './http/main-node-permission-origin.js';
 import { mainNodeResumeInput, mainNodeResumeRoute } from './turn-waits/managed-protocol.js';
+import { sessionTitle } from './session-title.js';
 import {
   creationReceipt,
   restoreControlRequests,
@@ -38,6 +40,7 @@ type ClientLarkReplyResult = LarkReplyResult & {
   result: 'sent' | 'queued' | 'unavailable' | 'failed' | 'unknown' | 'imageFailed' | 'attachmentFailed';
 };
 type ClientLarkReplyInput = Pick<LarkReplySubmission, 'requestId' | 'prompt' | 'channel'> & { nextTurn?: true };
+const renameInput = z.strictObject({ title: sessionTitle });
 
 export function installControl(
   app: Express,
@@ -764,6 +767,30 @@ export function installControl(
     } catch (error) {
       if (!(error instanceof ControlError)) throw error;
       res.status(error.status).json({ error: error.message });
+    }
+  });
+  app.put('/api/sessions/:id/title', requireAdmin, async (req, res) => {
+    const sessionId = String(req.params.id);
+    const parsed = renameInput.safeParse(req.body);
+    if (!validId(sessionId) || !parsed.success)
+      return fail(res, 400, '请提供有效的会话 ID 和 1–60 字符的标题。');
+    try {
+      await authorize(req);
+      await source.refresh(true);
+      const session = await source.get(sessionId);
+      if (!session) return fail(res, 404, '找不到此会话');
+      if (session.archived || session.subagent)
+        return fail(res, 409, '归档或内部子代理会话不能重命名。');
+      if (!bridge.renameSession)
+        return fail(res, 409, '此客户端暂不支持会话重命名。');
+      const { title } = parsed.data;
+      await bridge.renameSession(sessionId, title, () => authorize(req));
+      await source.refresh(true);
+      appendAudit(db, 'session_renamed', req.identity!.user.username, req.ip ?? '');
+      res.json({ sessionId, title });
+    } catch (error) {
+      if (!(error instanceof ControlError)) throw error;
+      fail(res, error.status, error.message);
     }
   });
   app.post('/api/sessions/:id/messages', admin, async (req, res) => {

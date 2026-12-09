@@ -39,7 +39,7 @@ flowchart TD
 | 控制表单 | `features/control` | 草稿/请求 ID/回执在 hooks；共享请求/结果类型在顶层 |
 | 设计与布局 | `styles.css` 有序导入、`styles/*`、`shared/ui` | 保留 CSS 覆盖顺序；通用展示不反向依赖业务 feature |
 | Server 身份 | `auth.ts`、`authorization.ts`、`http/access.ts` | Server DB 是用户、设备和审计权威；authorization 拥有设备复核规则，HTTP adapter 负责身份提取与响应 |
-| MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/central-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具组合工作空间 API 和中心操作 |
+| MCP 接入 | `mcp/http.ts`、`mcp/tools.ts`、`mcp/workspace.ts`、`mcp/workspace-tools.ts` | Server 在读取附件请求体前校验全局 token，按固定工具转发工作空间操作。工作空间改名复用中心登记操作 |
 | Main Node 路由 | `http/main-node-routes.ts` | Server 确认配置版本及项目归属，经网关复用 Client 会话提交与回执 |
 | Main Node 执行记录 | `source/main-node-executions.ts`、`http/main-node-execution-routes.ts`、`MainNodeExecutionRecords.tsx` | 来源 Client 共享投递分组与版本缓存，Server 为卡片查询目标摘要及上下文，为列表批量读取计数、关联目标活动和项目，浏览器按工作空间和会话隔离详情及处理 |
 | Main Node 子会话权限 | `native-mcp-origin.ts`、`source/turn-permissions.ts`、`mcp/main-node-origin.ts` | 来源 Client 确认运行时、轮次与调用凭据，Server 复核当前项目并经加密网关传递，目标 App Server 确认并保存实际权限 |
@@ -51,6 +51,7 @@ flowchart TD
 | 原生会话审批 | `native-approvals.ts` | Monitor 承载的原进程等待网页答复，MCP 审批归发起调用的会话 |
 | 会话残留进程 | `http/session-process-routes.ts`、`session-processes.ts`、各平台适配器 | 所属 Client 按会话状态分组并复核管理员设备及选中的会话。Windows 用进程句柄复核进程身份并终止，macOS 用 audit token 绑定身份并发信号 |
 | 会话事实 | `source.ts` + 专用 readers | Codex 原始库只读；SQLite 与 rollout 是不同版本和故障回退来源 |
+| 会话标题 | Codex App Server / `session-title.ts`、`source/session-index.ts` | Client 经管理员与会话范围校验调用原生标题写入。列表和详情读取 Codex 保存的名称，JSONL 回退从名称索引刷新 |
 | 上传与文件读取 | uploads、project-files、file-preview、media | 上传绑定/范围/路径校验不同，不合并成万能文件服务 |
 | 会话可视化预览 | source/message-files、file-preview、visualization-preview.html | 按消息引用和会话归属读取，HTML 以 JSON 传输并在隔离框架内执行 |
 | 用量与计价 | usage、usage-parser、usage-query、pricing | parser 版本决定缓存失效；配置 JSON 是价格权威 |

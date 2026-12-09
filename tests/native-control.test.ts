@@ -484,6 +484,42 @@ test('new sessions save a generated native name in the background without adding
   }
 });
 
+test('an explicit rename wins over an in-flight generated title without touching the turn', async () => {
+  let generate!: (value: string) => void;
+  let startedRead!: () => void;
+  let completeRead!: () => void;
+  const generated = new Promise<string>((resolve) => { generate = resolve; });
+  const readingName = new Promise<void>((resolve) => { startedRead = resolve; });
+  const readHeld = new Promise<void>((resolve) => { completeRead = resolve; });
+  const f = fixture(() => generated);
+  const request = f.native.request;
+  f.native.request = async (method, params) => {
+    if (method === 'thread/read') {
+      startedRead();
+      await readHeld;
+    }
+    return request(method, params);
+  };
+  try {
+    const { threadId } = await f.control.create('', 'project', '原始任务');
+    const start = f.calls.length;
+    generate('自动生成标题');
+    await readingName;
+    const rename = f.control.renameSession(threadId, '任务已更新', async () => {});
+    await nextTick();
+    completeRead();
+    await rename;
+    assert.deepEqual(f.calls.slice(start), [
+      { method: 'thread/read', params: { threadId, includeTurns: false } },
+      { method: 'thread/name/set', params: { threadId, name: '自动生成标题' } },
+      { method: 'thread/name/set', params: { threadId, name: '任务已更新' } },
+    ]);
+  } finally {
+    completeRead();
+    f.control.close();
+  }
+});
+
 test('late title results preserve existing names and cannot write after shutdown', async () => {
   for (const mode of ['renamed', 'closed', 'empty', 'failed']) {
     let finish!: (title: string | undefined) => void;

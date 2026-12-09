@@ -20,6 +20,20 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 
 创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`，默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。读取会话时，`codex_monitor_get_session` 的 `state: "syncing"` 表示本机会话索引正在同步。
 
+### 重命名会话
+
+`codex_monitor_rename_session` 接收 `workspaceId`、`sessionId` 和 `title`。使用现有 MCP 管理员 token，可指定当前运行中的主会话或目标 Client 范围内可操作的会话。连续空白合并为一个空格，去掉首尾空白后标题须为 1–60 个 Unicode 字符。
+
+```json
+{
+  "workspaceId": "workspace-a",
+  "sessionId": "e7cd3e02-e56f-4ee0-a779-fdfcb05b81ae",
+  "title": "完善 Main Code 登录入口与全览交互"
+}
+```
+
+成功返回 `{workspaceId, status: 200, data: {sessionId, title}}`。Codex 保存会话名称，原轮次继续运行。可用 `codex_monitor_get_session` 或 `codex_monitor_read_session_timeline` 回读，网页列表和详情随正常刷新显示标题。归档或内部子代理会话返回 `CONFLICT`，找不到工作空间或会话返回 `NOT_FOUND`，节点离线返回 `WORKSPACE_OFFLINE`。Server 和目标 Client 都需要包含此接口的版本。
+
 ### 等待提交的轮次
 
 把一次或多次创建、追加的原工作空间与请求 ID 交给 `codex_monitor_wait_for_turns`。每次接收 1–16 个唯一的目标，按传入顺序返回。可跨节点等待，同一轮追加的多个请求也可以一起等待。参数如下。
@@ -194,16 +208,14 @@ if (!workspaceId) {
 
 | 功能 | 工具名后缀 |
 | --- | --- |
-| 工作空间与项目 | `list_workspaces`、`get_workspaces_status`、`get_workspace_overview`、`rename_workspace`、`update_workspace_client`、`list_projects`、`get_control_options`、`list_models` |
+| 工作空间与项目 | `list_workspaces`、`get_workspaces_status`、`get_workspace_overview`、`rename_workspace`、`list_projects`、`get_control_options`、`list_models` |
 | 会话与活动 | `list_sessions`、`get_session`、`read_session_messages`、`wait_for_turns`、`read_turn`、`read_session_timeline`、`read_session_outline`、`read_computer_use`、`get_attention`、`export_session` |
-| 会话控制 | `create_session`、`append_message`、`get_request_receipt`、`manage_request`、`register_turn_wait`、`get_turn_wait`、`get_session_control`、`get_session_goal`、`run_session_command`、`read_approvals`、`answer_approval` |
+| 会话控制 | `create_session`、`append_message`、`rename_session`、`get_request_receipt`、`manage_request`、`register_turn_wait`、`get_turn_wait`、`get_session_control`、`get_session_goal`、`run_session_command`、`read_approvals`、`answer_approval` |
 | 附件与文件 | `upload_attachment`、`read_attachment`、`remove_attachment`、`list_project_files`、`read_session_image`、`preview_session_file`、`download_session_file` |
 | Git 和进程 | `read_git`、`list_git_branches`、`switch_git_branch`、`preview_process_cleanup`、`clean_session_processes`、`clean_workspace_processes` |
 | 项目终端 | `open_terminal`、`read_terminal`、`write_terminal`、`resize_terminal`、`close_terminal` |
-| 用量和 Sub2API | `get_usage`、`get_sub2api_settings`、`set_sub2api_settings`、`clear_sub2api_settings`、`list_sub2api_accounts`、`get_sub2api_account_credits`、`get_sub2api_account_details`、`list_sub2api_keys`、`list_sub2api_calls` |
-| 通知及 Server | `get_notifications`、`list_completion_notifications`、`dismiss_completion_notifications`、`list_notification_watches`、`set_notification_watch`、`set_notification_settings`、`test_notification`、`get_server_settings`、`update_server` |
 
-工作空间 JSON 工具通常返回 `{workspaceId, status, data}`。中心设置和通知工具返回 `{data}`。项目和会话列表每页最多 50 条，通过 `nextCursor` 翻页。文本消息按日志页读取，每页最多 20 条，可能出现空页或截断标记。详细时间线使用 `data.before` 读旧页。若 JSON 响应超出 4 MiB，使用该工具提供的分页或筛选参数缩小结果。
+工作空间 JSON 工具通常返回 `{workspaceId, status, data}`。`rename_workspace` 返回 `{data: {ok: true}}`。项目和会话列表每页最多 50 条，通过 `nextCursor` 翻页。文本消息按日志页读取，每页最多 20 条，可能出现空页或截断标记。详细时间线使用 `data.before` 读旧页。若 JSON 响应超出 4 MiB，使用该工具提供的分页或筛选参数缩小结果。
 
 附件、会话导出、截图和文件下载返回 `contentBase64`。按字节跟随 `nextOffset` 拼接内容，`null` 表示读完。单段最多 96 KiB，读取偏移最多 100 MiB。分段读取可变文件时，调用方需要保证各段来自同一版本。终端输出使用 `data.next` 作为下次读取的 `after`。终端与进程清理预览分别受当前 MCP 设备和工作空间约束。终端键入本身可能执行操作，重试前先读输出。
 
@@ -212,9 +224,10 @@ if (!workspaceId) {
 | 网页能力 | MCP 行为及原因 |
 | --- | --- |
 | 初始化、登录、退出、密码、登录设备、访问账号和 MCP token 状态及管理 | 这些操作由网页处理。MCP 使用独立服务身份。 |
-| 新注册、移除工作空间，读取或轮换 AES 连接密钥 | 这些操作建立或撤销节点信任，也可能交付连接凭据。由网页管理员管理。MCP 支持状态、改名和独立 Client 在线更新。 |
-| 飞书/Lark 应用区域、应用凭据、Open ID 接收与回复授权 | 既有接收人也可通过飞书获得会话操作权限，授权归属网页管理员。MCP 可查看公开配置、关注会话、切换投递策略、修改目标简称和使用已配置的测试投递。 |
-| 会话、完成通知实时推送 | 网页通过 SSE 持续订阅。MCP 可读取快照、关闭通知，以及按投递请求批量等待轮次。 |
+| 新注册、移除工作空间，读取或轮换 AES 连接密钥 | 这些操作建立或撤销节点信任，可能交付连接凭据，由网页管理员管理。MCP 可读取工作空间状态和修改名称。 |
+| Server 与独立 Client 在线更新、用量统计与 Sub2API | 从网页中的对应入口操作。`get_workspaces_status` 提供 Client 更新状态。 |
+| 飞书/Lark 设置、测试投递、会话关注及完成通知 | 网页提供配置、订阅和关闭通知。已授权接收人可通过飞书操作会话。 |
+| 会话活动实时推送 | 网页通过 SSE 持续订阅。MCP 可读取任务状态，以及按投递请求批量等待轮次。 |
 | 文件预览、截图和导出 | MCP 返回结构化预览或分段文件字节，浏览器负责渲染、文件保存和沙箱执行可视化页面。 |
 | 草稿、主题、布局、全览分屏、滚动位置、唤醒锁和剪贴板 | 状态或能力位于浏览器标签页、浏览器存储或设备。 |
 | 接手会话、插入文件路径和 Git 审查等编辑器快捷操作 | 网页在本地拼接提示词。MCP 调用方可读取相同的会话、文件和 Git 数据，再提交自己的提示词。 |

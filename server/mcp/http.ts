@@ -6,7 +6,7 @@ import { admin } from '../http/access.js';
 import type { MainNodeStore } from '../main-node.js';
 import { mainNodeOriginHeader } from '../main-node-permissions.js';
 import { MAX_JSON_BODY } from '../transport/protocol.js';
-import type { McpCentralServices } from './central-tools.js';
+import type { WorkspaceGateway } from '../workspaces/gateway.js';
 import type { McpCredentials } from './credentials.js';
 import { createMonitorMcpTools } from './tools.js';
 import { createMcpWorkspace } from './workspace.js';
@@ -32,8 +32,7 @@ function unauthorized() {
 export function installMcp(
   app: Express,
   credentials: McpCredentials,
-  gateway: Parameters<typeof createMcpWorkspace>[0],
-  central: McpCentralServices,
+  gateway: Parameters<typeof createMcpWorkspace>[0] & Pick<WorkspaceGateway, 'renameWorkspace'>,
   turnWaits: TurnWaits,
   managedWaits: ManagedTurnWaits,
   mainNodeTarget: MainNodeStore['target'],
@@ -54,7 +53,7 @@ export function installMcp(
       if (!authInfo || !requestInfo) throw new Error('Missing authorized MCP request');
       return createMonitorMcpTools(
         workspace,
-        central,
+        gateway,
         credentials,
         authInfo.clientId,
         requestInfo.signal,

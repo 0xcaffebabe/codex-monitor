@@ -3,6 +3,7 @@ import { readdir } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { ControlError, activeWriterError, compactingError } from './control-error.js';
 import { NativeRpc, compactOwnedThread, interruptOwnedThread } from './native.js';
+import { setSessionTitle } from './session-title.js';
 import type {
   CodexModel,
   SessionModelSettings,
@@ -45,6 +46,7 @@ export interface DesktopControl {
   projects(context: string): Promise<Project[]>;
   models(): Promise<CodexModel[]>;
   markRead?(threadId: string): Promise<void>;
+  renameSession?(threadId: string, title: string, authorize: () => Promise<void>): Promise<void>;
   state(
     context: string,
     threadId: string,
@@ -329,6 +331,10 @@ export class DesktopBridge implements DesktopControl {
     if (!result.threadId)
       throw new ControlError('新会话的创建结果待确认，请检查桌面应用，勿重复创建。', true, 502);
     return { threadId: result.threadId as string };
+  }
+  async renameSession(threadId: string, title: string, authorize: () => Promise<void>) {
+    await authorize();
+    await setSessionTitle(this.native, threadId, title);
   }
   async goal(
     threadId: string,

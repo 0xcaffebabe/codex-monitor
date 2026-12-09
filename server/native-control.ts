@@ -15,7 +15,7 @@ import {
 import type { SessionMessageSettings, SessionReconnect } from '../src/types.js';
 import { sessionPermissionModes, type SessionPermissionMode } from '../src/approval-types.js';
 import { NativeApprovals } from './native-approvals.js';
-import { generateSessionTitle } from './session-title.js';
+import { generateSessionTitle, setSessionTitle } from './session-title.js';
 import { NativeMcpOrigin } from './native-mcp-origin.js';
 import { hasPortableNetworkRequirements, projectPathKey } from './main-node-permissions.js';
 import {
@@ -624,15 +624,13 @@ export class NativeDesktopControl implements DesktopControl {
         signal: job.signal,
       });
       if (!name || this.closed || job.signal.aborted) return;
-      // Read metadata without acquiring the conversation's writer. Preserve any
-      // name the user or the desktop saved while generation was in progress.
-      const { thread } = await this.native.request('thread/read', {
-        threadId,
-        includeTurns: false,
+      await this.serial(threadId, async () => {
+        // Check the saved name in the same lane as explicit Monitor renames.
+        const { thread } = await this.native.request('thread/read', { threadId, includeTurns: false });
+        if (this.closed || job.signal.aborted || thread?.id !== threadId || thread.name?.trim())
+          return;
+        await setSessionTitle(this.runtimes.get(threadId) ?? this.native, threadId, name);
       });
-      if (this.closed || job.signal.aborted || thread?.id !== threadId || thread.name?.trim())
-        return;
-      await this.native.request('thread/name/set', { threadId, name });
     } catch (error) {
       if (!this.closed && !job.signal.aborted)
         logger.warn(
@@ -643,6 +641,13 @@ export class NativeDesktopControl implements DesktopControl {
     } finally {
       this.titleJobs.delete(threadId);
     }
+  }
+
+  renameSession(threadId: string, title: string, authorize: () => Promise<void>) {
+    return this.serial(threadId, async () => {
+      await authorize();
+      await setSessionTitle(this.runtimes.get(threadId) ?? this.native, threadId, title);
+    });
   }
 
   async create(

@@ -26,7 +26,7 @@ export function createMonitorServer(
 ) {
   const app = express(),
     auth = new AuthStore(config.dataDir, config.sessionDays);
-  const sub2api = installAccountApi(app, auth, config);
+  installAccountApi(app, auth, config);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport, services.larkReplyListener);
   const gateway = new WorkspaceGateway(auth, notifications);
   const turnWaits = new TurnWaits(auth.db, (workspaceId) => gateway.turnWaitConnection(workspaceId));
@@ -69,24 +69,16 @@ export function createMonitorServer(
     answer: gateway.answerLarkApproval.bind(gateway),
   });
   notifications.startReplies((input, signal) => gateway.submitLarkReply(input, signal));
-  const notificationActions = installNotificationRoutes(app, auth, notifications, ({ workspaceId, sessionId }) =>
+  installNotificationRoutes(app, auth, notifications, ({ workspaceId, sessionId }) =>
     gateway.markCompletionRead(workspaceId, sessionId),
   );
   const maintenance = services.maintenance;
-  const closeMcp = installMcp(app, mcpCredentials, gateway, {
-    gateway, notifications: notificationActions, sub2api,
-    ...(maintenance && {
-      maintenance: {
-        snapshot: maintenance.snapshot,
-        requestUpdate: (actor) => maintenance.requestUpdate(auth, actor),
-      },
-    }),
-  }, turnWaits, managedWaits, () => mainNode.target(), mainNodeTasks);
+  const closeMcp = installMcp(app, mcpCredentials, gateway, turnWaits, managedWaits, () => mainNode.target(), mainNodeTasks);
   notifications.readAttachment = (workspaceId, ref, signal) =>
     gateway.readNotificationAttachment(workspaceId, ref, signal);
   notifications.onConfigure = (policy, reset) => gateway.configureNotifications(policy, reset);
-  services.maintenance?.install(app, auth);
-  gateway.install(app, services.maintenance?.snapshot);
+  maintenance?.install(app, auth);
+  gateway.install(app, maintenance?.snapshot);
   installFrontend(app, path.resolve(services.publicDir || 'dist/public'));
   let closing: Promise<void> | undefined;
   return {

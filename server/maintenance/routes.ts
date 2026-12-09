@@ -90,7 +90,6 @@ export function serverMaintenance(config: Config, entry: string) {
       serverUpdateSupported: true,
       serverUpdate: readUpdateStatus(config.dataDir),
     }),
-    requestUpdate,
     install(app: Express, auth: AuthStore) {
       app.post(
         '/api/server/update',
