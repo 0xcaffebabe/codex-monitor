@@ -16,7 +16,7 @@ import {
   X,
 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { relative } from '../../shared/format';
+import { cx, relative } from '../../shared/format';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
 import type { Session } from '../../types';
@@ -95,7 +95,7 @@ export function DetailHeader({
     lastActiveAt > 0 && lastActiveAt <= 8.64e15 ? new Date(lastActiveAt) : undefined;
 
   return (
-    <header className="detail-header">
+    <header className={cx('detail-header', session && !overview && 'session-detail-header')}>
       <div className="detail-heading-row">
         {overview?.leading}
         {onBack && <button type="button" className="icon-button back-button" title={backLabel} onClick={onBack}>

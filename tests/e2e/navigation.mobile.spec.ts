@@ -252,6 +252,7 @@ test('the mobile session header keeps desktop ownership and the timer on one lin
   await expect(owner).toBeEmpty();
   await expect(timer).toBeVisible();
   const compactHeight = (await header.boundingBox())!.height;
+  expect(compactHeight).toBeLessThanOrEqual(56);
 
   for (const width of [320, 390, 440]) {
     await browserPage.setViewportSize({ width, height: 844 });

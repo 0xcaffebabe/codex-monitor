@@ -278,6 +278,25 @@
   .detail-heading-meta {
     gap: 5px;
   }
+  .session-detail-header {
+    padding-block: 4px;
+  }
+  .session-detail-header .detail-heading-row {
+    row-gap: 0;
+  }
+  .session-detail-header .detail-heading-meta {
+    margin-top: 2px;
+  }
+  .session-detail-header .detail-heading-meta .status {
+    line-height: 1.5;
+  }
+  .session-detail-header .detail-heading-meta > time {
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+  .session-detail-header :is(.back-button, .mobile-outline-launcher, .session-actions-trigger):focus-visible {
+    outline-offset: 2px;
+  }
   .detail-heading-row > .back-button {
     margin-left: -8px;
   }

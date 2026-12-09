@@ -23,7 +23,8 @@ async function checkHeader(
   back: string,
   location: string,
 ) {
-  const row = detail.locator('.detail-heading-row');
+  const header = detail.locator('.detail-header');
+  const row = header.locator('.detail-heading-row');
   const heading = row.getByRole('heading', { name: title, exact: true });
   await expect(heading).toHaveAttribute('title', title);
   await expect(heading).toBeInViewport({ ratio: 1 });
@@ -40,7 +41,10 @@ async function checkHeader(
   }
   await expect(row.getByText('进行中', { exact: true })).toBeInViewport({ ratio: 1 });
   await expect(row.getByText(location, { exact: true })).toBeInViewport({ ratio: 1 });
-  await expect(row.getByRole('timer')).toBeInViewport({ ratio: 1 });
+  const timer = row.getByRole('timer');
+  await expect(timer).toBeInViewport({ ratio: 1 });
+  await expect(timer).toHaveText(/^\d{2,}:\d{2}:\d{2}$/);
+  expect((await header.boundingBox())!.height).toBeLessThanOrEqual(75);
   const dimensions = await row.evaluate((element) => {
     const meta = element.querySelector('.detail-heading-meta')!;
     return [
@@ -336,7 +340,9 @@ for (const width of [320, 390]) {
         ids.modern,
         'user-1',
       );
-    local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(mainTitle, ids.modern);
+    const updatedAt = Date.now() - 120_000;
+    local.data.state.prepare('UPDATE threads SET title=?, updated_at=?, updated_at_ms=? WHERE id=?')
+      .run(mainTitle, Math.floor(updatedAt / 1000), updatedAt, ids.modern);
     local.data.hist.prepare('INSERT INTO thread_turns VALUES(?, ?, 1, ?, ?, NULL)')
       .run(ids.legacy, 'alternate-parent', 'inProgress', Math.floor(Date.now() / 1000));
     appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
@@ -348,6 +354,7 @@ for (const width of [320, 390]) {
     const main = page.getByRole('region', { name: '会话详情', exact: true });
     const mainOutline = page.getByRole('complementary', { name: '对话目录' });
     await checkHeader(main, width, mainTitle, '返回会话列表', 'project');
+    await expect(main.locator('.detail-heading-meta > time')).toHaveText('2 分钟前');
     await captureMainNodeList(page, info, `main-node-main-header-${width}px`);
     await jumpToFirstPrompt(main, mainOutline, '请开发一个实时会话监控应用。');
     const mainDraft = main.getByRole('textbox', { name: '发送给 Codex 的消息' });
