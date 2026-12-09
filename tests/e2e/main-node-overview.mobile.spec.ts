@@ -9,7 +9,7 @@ import {
   observeMainNodeExecutionReads,
   openMainNodeList,
 } from './main-node-sessions-fixture.js';
-import { expect, localTitle, test } from './monitor.js';
+import { expect, test } from './monitor.js';
 
 const more = { name: '更多会话操作', exact: true };
 const outlineButton = { name: '展开对话目录', exact: true };
@@ -67,28 +67,36 @@ for (const width of [320, 390]) {
     monitor,
   }, info) => {
     await page.setViewportSize({ width, height: width === 320 ? 720 : 844 });
-    const mainTitle = `${localTitle}，在窄屏保留主会话标题和子会话入口`;
+    const mainTitle = '主会话甲核验窄屏切换条的长中文标题与原会话正文';
+    const otherTitle = 'ParentBOverviewSessionWithALongUnbrokenEnglishTitle';
+    const workspaceName = '主节点';
+    const project = 'overview-project-with-a-long-name-for-mobile-navigation';
+    const source = await monitor.addWorkspace(
+      workspaceName,
+      mainTitle,
+      undefined,
+      path.join(local.data.root, project),
+    );
     const mainBody = '手机全览从当前主会话的真实对话开始。';
-    local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(mainTitle, ids.modern);
-    local.data.append(mainBody);
+    source.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(otherTitle, ids.legacy);
+    source.data.append(mainBody);
     const targetTitle = '跨空间执行会话';
     const target = await monitor.addWorkspace('执行工作空间', targetTitle);
     target.data.append('跨空间子会话的最新动态。');
-    appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
-    local.data.state
+    appendExecutions(source.data.home, ids.modern, executionEvent(target.id));
+    source.data.state
       .prepare('UPDATE threads SET cwd=? WHERE id=?')
-      .run(path.join(local.data.root, 'other-project'), ids.outside);
+      .run(path.join(source.data.root, 'other-project'), ids.outside);
     const reads = observeMainNodeExecutionReads(page);
-    const list = await openMainNodeList(page, local.id);
+    const list = await openMainNodeList(page, source.id);
     await list.getByRole('button', { name: '全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
-    const otherTitle = '检查旧版本会话解析';
     const paneA = overview.getByRole('region', {
-      name: `本机工作空间 · ${mainTitle}`,
+      name: `${workspaceName} · ${mainTitle}`,
       exact: true,
     });
     const paneB = overview.getByRole('region', {
-      name: `本机工作空间 · ${otherTitle}`,
+      name: `${workspaceName} · ${otherTitle}`,
       exact: true,
     });
     const childrenA = paneA
@@ -98,9 +106,60 @@ for (const width of [320, 390]) {
       .locator('.detail-actions')
       .getByRole('button', { name: '子会话', exact: true });
     const navigation = overview.getByRole('navigation', { name: '全览会话' });
+    const options = navigation.getByRole('button');
+    const optionA = options.filter({ hasText: mainTitle });
+    const optionB = options.filter({ hasText: otherTitle });
     await expect(paneA.getByText(mainBody, { exact: true })).toBeInViewport();
     await expect(paneB).toHaveCount(0);
     await expect(overview.locator('.running-overview-pane')).toHaveCount(1);
+    await expect(options).toHaveCount(3);
+    await expect(optionA).toHaveAttribute('aria-current', 'true');
+    await expect(optionA.locator('.status')).toHaveText('进行中');
+    await expect(optionB.locator('.status')).toHaveText('待续');
+    await expect(optionB.locator('.running-overview-location')).toHaveText(
+      `${workspaceName} · ${project}`,
+    );
+    const optionBounds = await options.evaluateAll((buttons) =>
+      buttons.map((button, index) => {
+        const bounds = button.getBoundingClientRect();
+        const title = button.querySelector('strong')!;
+        const metadata = button.querySelector('.running-overview-list-meta')!;
+        const location = metadata.firstElementChild!;
+        const status = metadata.lastElementChild!;
+        const next = buttons[index + 1]?.getBoundingClientRect();
+        const children = [title, metadata, location, status].map((element) =>
+          element.getBoundingClientRect(),
+        );
+        return {
+          title: title.textContent,
+          contentInside: children.every(
+            ({ left, right }) => left >= bounds.left && right <= bounds.right,
+          ),
+          beforeNext: !next || bounds.right <= next.left,
+          titleTruncated:
+            title.scrollWidth > title.clientWidth &&
+            getComputedStyle(title).textOverflow === 'ellipsis',
+          locationTruncated:
+            location.scrollWidth > location.clientWidth &&
+            getComputedStyle(location).textOverflow === 'ellipsis',
+          statusFits: status.scrollWidth <= status.clientWidth,
+        };
+      }),
+    );
+    for (const bounds of optionBounds) {
+      expect(bounds).toMatchObject({ contentInside: true, beforeNext: true, statusFits: true });
+    }
+    for (const title of [mainTitle, otherTitle]) {
+      expect(optionBounds.find((bounds) => bounds.title === title)).toMatchObject({
+        titleTruncated: true,
+        locationTruncated: true,
+      });
+    }
+    await expect(optionA).toBeInViewport({ ratio: 1 });
+    await expect(optionB).toBeInViewport({ ratio: 1 });
+    expect(await navigation.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(
+      true,
+    );
     for (const button of [
       childrenA,
       paneA.getByRole('button', more),
@@ -132,9 +191,28 @@ for (const width of [320, 390]) {
     await expect(childrenA).toBeFocused();
     const afterA = reads.length;
 
-    await navigation.getByRole('button', { name: new RegExp(otherTitle) }).tap();
+    const strip = (await navigation.boundingBox())!;
+    const touch = await page.context().newCDPSession(page);
+    const start = { x: strip.x + strip.width - 30, y: strip.y + strip.height / 2 };
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+    for (const distance of [30, 60, 100]) {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove',
+        touchPoints: [{ x: start.x - distance, y: start.y }],
+      });
+    }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+    await expect
+      .poll(() => navigation.evaluate((element) => element.scrollLeft))
+      .toBeGreaterThan(0);
+    await expect(optionA).toHaveAttribute('aria-current', 'true');
+    await optionB.tap();
+    await expect(optionB).toHaveAttribute('aria-current', 'true');
+    await expect(optionB.locator('.status')).toBeInViewport({ ratio: 1 });
     await expect(paneB.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
     await expect(paneA).toHaveCount(0);
+    await captureMainNodeList(page, info, `main-node-overview-switched-${width}px`);
     expect(reads).toHaveLength(afterA);
     await childrenB.tap();
     await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();

@@ -132,8 +132,10 @@
 .running-overview-list button {
   flex-shrink: 0;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
   min-width: 0;
+  overflow: hidden;
   padding: 8px;
   border: 1px solid transparent;
   border-radius: 6px;
@@ -153,6 +155,7 @@
 
 .running-overview-list strong,
 .running-overview-location {
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -169,6 +172,7 @@
 
 .running-overview-list-meta > :last-child {
   flex-shrink: 0;
+  white-space: nowrap;
 }
 
 .running-overview-grid {
@@ -510,7 +514,7 @@
   }
 
   .running-overview-list button {
-    width: clamp(155px, 46%, 215px);
+    width: clamp(144px, 46%, 215px);
   }
 
   .running-overview-pane .detail-header {
