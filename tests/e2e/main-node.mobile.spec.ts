@@ -3,13 +3,16 @@ import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('the homepage topbar keeps Main Node and the neighboring controls reachable at 320 pixels', async ({
+test('the Main Node homepage and workspace navigation stay reachable at 320 pixels', async ({
   page,
   signedIn,
   local,
 }, info) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto('/');
+  await expect(page).toHaveURL('/main-code');
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+  await page.getByRole('link', { name: '返回工作空间' }).tap();
   const { activityHeading, topbar, mainNodeShortcut, workspaceSelector } = signedIn.workspace;
   const menu = topbar.getByRole('button', { name: '打开菜单', exact: true });
   const refresh = topbar.getByRole('button', { name: '刷新数据', exact: true });
@@ -26,7 +29,7 @@ test('the homepage topbar keeps Main Node and the neighboring controls reachable
   await mainNodeShortcut.tap();
   await expect(page).toHaveURL(/\/main-node$/);
   await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
-  await page.getByRole('link', { name: '返回监控首页' }).tap();
+  await page.getByRole('link', { name: '返回工作空间' }).tap();
   await expect(activityHeading).toBeVisible();
 
   await page.goto(`/?workspace=${local.id}&session=${ids.modern}`);

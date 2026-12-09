@@ -223,12 +223,56 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
 });
 
-test('the homepage topbar opens Main Node before a project is configured', async ({
+test('root login opens the Main Node homepage and explicit session links survive login', async ({
+  page,
+  signedIn: { account, session },
+  monitor,
+  local,
+}) => {
+  await account.logOut();
+  await expect(account.signInHeading).toBeVisible();
+  await page.goto('/');
+  await expect(account.signInHeading).toBeVisible();
+  await expect(page).toHaveURL('/');
+  await account.logIn(monitor.credentials);
+  await expect(page).toHaveURL('/main-code');
+  await expect(page.getByRole('heading', { name: mainHeading })).toBeVisible();
+  await page.getByRole('button', { name: '配置工作空间和项目' }).click();
+  await saveTarget(page, local.id);
+  await page.getByTitle('关闭设置').click();
+  await page.getByRole('region', { name: '主会话列表' })
+    .getByRole('link', { name: localTitle, exact: true }).click();
+  await expect(page).toHaveURL((url) =>
+    url.pathname === '/main-code' && url.searchParams.get('session') === ids.modern,
+  );
+  await expect(session.heading(localTitle)).toBeVisible();
+
+  const legacyLink = new URL(page.url());
+  legacyLink.pathname = '/main-node';
+  await account.logOut();
+  await expect(account.signInHeading).toBeVisible();
+  await page.goto(legacyLink.href);
+  await expect(account.signInHeading).toBeVisible();
+  await account.logIn(monitor.credentials);
+  await expect(page).toHaveURL(legacyLink.href);
+  await expect(session.heading(localTitle)).toBeVisible();
+
+  const workspaceLink = `/?workspace=${local.id}&session=${ids.modern}&view=all`;
+  await account.logOut();
+  await expect(account.signInHeading).toBeVisible();
+  await page.goto(workspaceLink);
+  await expect(account.signInHeading).toBeVisible();
+  await account.logIn(monitor.credentials);
+  await expect(page).toHaveURL(workspaceLink);
+  await expect(session.heading(localTitle)).toBeVisible();
+});
+
+test('the workspace topbar opens Main Node before a project is configured', async ({
   page,
   signedIn,
   monitor,
 }, info) => {
-  await page.goto('/');
+  await page.goto('/?view=attention');
   const { activityHeading, topbar, mainNodeShortcut, workspaceSelector } = signedIn.workspace;
   const refresh = topbar.getByRole('button', { name: '刷新数据', exact: true });
   await expect(activityHeading).toBeVisible();
@@ -241,7 +285,7 @@ test('the homepage topbar opens Main Node before a project is configured', async
   await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
   await expect(page.getByRole('button', { name: '配置工作空间和项目' })).toBeVisible();
   await expect(page.getByRole('link', { name: '新建主会话' })).toHaveCount(0);
-  await page.getByRole('link', { name: '返回监控首页' }).click();
+  await page.getByRole('link', { name: '返回工作空间' }).click();
   await expect(activityHeading).toBeVisible();
 
   await page.goto('/?workspace=missing');
@@ -446,7 +490,7 @@ test('Main Node retains loaded history and drafts on disconnect and discards the
   await expect(page.getByRole('button', { name: '创建并发送' })).toBeDisabled();
   expect(local.control.sends).toBe(0);
   expect(target.control.sends).toBe(0);
-  await page.goto('/');
+  await page.goto('/?view=attention');
   await expect(signedIn.workspace.activityHeading).toBeVisible();
 });
 
@@ -489,8 +533,8 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await page.getByTitle('关闭设置').click();
   await signedIn.account.logOut();
   await signedIn.account.logIn(viewer);
-  const returnHome = page.getByRole('link', { name: '返回监控首页' });
-  await returnHome.click();
+  const returnToWorkspace = page.getByRole('link', { name: '返回工作空间' });
+  await returnToWorkspace.click();
   await signedIn.workspace.mainNodeShortcut.click();
   await page.getByRole('link', { name: localTitle }).click();
   await expect(
@@ -550,7 +594,7 @@ test('viewers can read the configured project and see when it becomes unavailabl
   await expect(
     page.getByRole('region', { name: '会话详情' }).getByRole('heading', { name: localTitle }),
   ).toBeVisible();
-  await returnHome.click();
+  await returnToWorkspace.click();
   await expect(signedIn.workspace.activityHeading).toBeVisible();
 
   for (const route of [

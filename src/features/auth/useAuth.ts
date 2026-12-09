@@ -1,12 +1,23 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api, clearToken, currentUser, getToken, post } from '../../api';
 import type { User } from '../../types';
+import { defaultHomePath } from '../../workspace-scope';
 
 export function useAuth() {
   const [user, setUser] = useState<User | null>(null),
     [loading, setLoading] = useState(true),
     [configured, setConfigured] = useState(true),
     [notice, setNotice] = useState('');
+  const login = useCallback((user: User) => {
+    const { pathname, search, hash } = location;
+    if (pathname === '/login' || pathname === '/login/' || (pathname === '/' && !search && !hash)) {
+      history.replaceState(history.state, '', defaultHomePath);
+    }
+    setConfigured(true);
+    setNotice('');
+    setUser(user);
+  }, []);
+
   useEffect(() => {
     let alive = true;
     const load = async () => {
@@ -15,7 +26,7 @@ export function useAuth() {
         if (alive) setConfigured(s.configured);
         if (getToken()) {
           const u = await currentUser();
-          if (alive) setUser(u);
+          if (alive) login(u);
         }
       } catch (e) {
         if (alive) setNotice((e as Error).message);
@@ -35,13 +46,8 @@ export function useAuth() {
       window.removeEventListener('monitor:logout', logout);
       window.removeEventListener('storage', storage);
     };
-  }, []);
+  }, [login]);
 
-  const login = (user: User) => {
-    setConfigured(true);
-    setNotice('');
-    setUser(user);
-  };
   const logout = async () => {
     try {
       await post('/api/auth/logout');

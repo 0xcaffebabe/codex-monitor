@@ -23,7 +23,7 @@ type Cleanup = (action: () => unknown) => void;
 type Monitor = Awaited<ReturnType<typeof startMonitor>>;
 
 async function startMonitor(defer: Cleanup) {
-  const publicDir = path.resolve('dist/public');
+  const publicDir = path.resolve(process.env.MONITOR_BUILD_DIR || 'dist', 'public');
   await access(path.join(publicDir, 'index.html')).catch(() => {
     throw new Error('Run npm run build before running the browser tests.');
   });

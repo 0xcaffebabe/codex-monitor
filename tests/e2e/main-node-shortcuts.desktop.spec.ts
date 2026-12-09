@@ -26,7 +26,7 @@ test('the configured Main Node desktop header keeps one row and its actions reac
     const actions = width > 1100 ? [history, settings] : [menu];
     await expect(logout).toHaveCount(0);
     const controls = [
-      header.getByRole('link', { name: '返回监控首页' }),
+      header.getByRole('link', { name: '返回工作空间' }),
       target.getByText('在线', { exact: true }),
       desk.trigger('create'),
       desk.trigger('workspaces'),
@@ -83,7 +83,7 @@ test('Main Node manages workspaces and opens usage without a configured project'
 }, info) => {
   const remote = await monitor.addWorkspace('远程节点', '远程用量会话');
   const desk = new MainNodeShortcutsPage(page);
-  await page.goto('/main-node');
+  await page.goto('/main-code');
   await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
 
   const manage = desk.trigger('workspaces');
@@ -97,7 +97,7 @@ test('Main Node manages workspaces and opens usage without a configured project'
   await page.keyboard.press('Escape');
   await expect(manager).toBeHidden();
   await expect(manage).toBeFocused();
-  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page).toHaveURL('/main-code');
 
   const usage = desk.dialog('usage');
   const workspace = usage.getByLabel('统计工作空间');
@@ -113,7 +113,7 @@ test('Main Node manages workspaces and opens usage without a configured project'
   await desk.closeButton('usage').click();
   await expect(usage).toBeHidden();
   await expect(desk.trigger('usage')).toBeFocused();
-  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page).toHaveURL('/main-code');
 
   await desk.trigger('usage').click();
   await workspace.selectOption(remote.id);
@@ -126,7 +126,7 @@ test('Main Node manages workspaces and opens usage without a configured project'
   );
   await expect(signedIn.session.heading('远程用量会话')).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page).toHaveURL('/main-code');
   await expect(usage).toBeHidden();
   await expect(desk.heading).toBeVisible();
 });

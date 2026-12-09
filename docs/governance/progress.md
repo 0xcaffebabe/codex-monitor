@@ -485,6 +485,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 桌面和手机共用执行记录的交互状态。Client 从审批队列和当前轮次的结构化待答复信息读取可选状态，沿用管理员可见范围。见 [ADR-029](decisions.md#adr-029-main-node-从来源会话读取-mcp-执行记录)、[ADR-036](decisions.md#adr-036-server-按投递请求等待精确轮次) 和 [ADR-037](decisions.md#adr-037-托管等待订阅轮次事实并复用主会话队列)。
 - mac-mini 隔离环境的 `npm run check` 通过。构建与 319 个模块的架构检查通过，单元及接口 370 项通过、3 项按 Windows 或 PM2 条件跳过，桌面与手机 Chromium 109 项通过、1 项按 Windows 条件跳过。桌面和 320 像素的阻塞用例均在整套回归通过。生产环境、Safari 和手机真机待验证。
 
+## G73 Main Node 作为 Web 登录首页
+
+- mac-mini 当前 `main` 上新增 `/main-code`。裸根入口和直接登录在账号认证后进入该地址，记住的登录也使用同一规则。保留 `/main-node` 和工作空间会话链接。两个任务台入口均可进入普通工作空间。
+- 隔离 Chromium 用例覆盖登录成功与密码错误、已登录打开根入口、工作空间及旧任务台链接回跳，以及 320 像素下的工作空间往返。
+- mac-mini 上使用 `TMPDIR=/private/tmp` 和独立构建目录运行 `npm run check`，构建及 319 个模块的架构检查通过。单元及接口 372 项通过、3 项按 Windows 或 PM2 条件跳过。桌面 Chromium 78 项和手机 Chromium 33 项通过，1 项 Windows 浏览器用例跳过。产物和报告使用临时目录，常驻 Client 持续运行。生产 Server、Windows、Linux、Safari 和手机真机待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

@@ -2,12 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { api, ApiError } from '../../api';
 import type { MainNodeSettings, MainNodeTarget, Project } from '../../control-types';
 import type { Session } from '../../types';
-import {
-  mainNodePath,
-  navigateMainNode,
-  subscribeNavigation,
-  workspaceUrl,
-} from '../../workspace-scope';
+import { navigateMainNode, subscribeNavigation, workspaceUrl } from '../../workspace-scope';
 
 export function useMainNode() {
   const [settings, setSettings] = useState<MainNodeSettings>();
@@ -19,7 +14,7 @@ export function useMainNode() {
     pending.current?.abort();
     const current = next.target?.revision ?? '';
     if (revision.current !== undefined && current !== revision.current)
-      navigateMainNode(mainNodePath, true);
+      navigateMainNode(location.pathname, true);
     revision.current = current;
     setSettings(next);
     setError('');
@@ -71,11 +66,11 @@ export function useMainNodeSelection(target?: MainNodeTarget | null) {
   const selected = target && !invalid ? session : undefined;
   const creating = !!target && !invalid && !selected && params.get('view') === 'new';
   function link(id?: string, newSession = false) {
-    if (!target || (!id && !newSession)) return mainNodePath;
+    if (!target || (!id && !newSession)) return location.pathname;
     const next = new URLSearchParams({ workspace: target.workspaceId, project: target.projectId });
     if (id) next.set('session', id);
     else next.set('view', 'new');
-    return mainNodePath + '?' + next;
+    return location.pathname + '?' + next;
   }
   return { search, selected, creating, invalid, overview: !!target && params.get('overview') === '1', link };
 }

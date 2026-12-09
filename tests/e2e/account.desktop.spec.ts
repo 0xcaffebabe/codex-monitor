@@ -133,30 +133,35 @@ test('an administrator can copy an agent prompt with the current MCP token', asy
 test('first-time setup, password login, remembered device and logout use the real account API', async ({
   app,
   monitor,
-  local,
 }) => {
-  const { account, workspace, browserPage } = app;
+  const { account, browserPage } = app;
+  const mainNode = browserPage.getByRole('heading', { name: 'Main Node 任务台', exact: true });
   await account.setUpOwner(monitor.setupKey, monitor.credentials);
-  await expect(workspace.activityHeading).toBeVisible();
-  await expect(workspace.workspaceSelector).toHaveValue(local.id);
+  await expect(browserPage).toHaveURL('/main-code');
+  await expect(mainNode).toBeVisible();
   await account.logOut();
   await expect(account.signInHeading).toBeVisible();
 
+  await browserPage.goto('/login');
+  await expect(account.signInHeading).toBeVisible();
   await account.logIn({ ...monitor.credentials, password: 'incorrect' });
   await expect(account.loginError).toContainText('用户名或密码错误');
+  await expect(browserPage).toHaveURL('/login');
   await expect(account.rememberDevice).toBeChecked();
   const loginResponse = browserPage.waitForResponse(
     (response) => new URL(response.url()).pathname === '/api/auth/login' && response.ok(),
   );
   await account.logIn(monitor.credentials);
   const { token } = (await (await loginResponse).json()) as { token: string };
-  await expect(workspace.activityHeading).toBeVisible();
+  await expect(browserPage).toHaveURL('/main-code');
+  await expect(mainNode).toBeVisible();
   await browserPage.reload();
-  await expect(workspace.activityHeading).toBeVisible();
+  await expect(mainNode).toBeVisible();
 
   const otherTab = await app.newTab();
   await otherTab.browserPage.goto('/');
-  await expect(otherTab.workspace.activityHeading).toBeVisible();
+  await expect(otherTab.browserPage).toHaveURL('/main-code');
+  await expect(otherTab.browserPage.getByRole('heading', { name: 'Main Node 任务台' })).toBeVisible();
   await account.logOut();
   await expect(account.signInHeading).toBeVisible();
   const revoked = await browserPage.request.get('/api/auth/me', {

@@ -13,7 +13,12 @@ import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
-import { closeMainNodeOverview, mainNodePath, navigateMainNode, openMainNodeOverview } from '../../workspace-scope';
+import {
+  closeMainNodeOverview,
+  navigateMainNode,
+  openMainNodeOverview,
+  workspaceHomeUrl,
+} from '../../workspace-scope';
 import { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail, NewSessionDetail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
@@ -50,7 +55,7 @@ function follow(
 }
 
 function returnToMainNodeList() {
-  navigateMainNode(mainNodePath);
+  navigateMainNode(location.pathname);
 }
 
 export default function MainNodePage({ user, onLogout }: { user: User; onLogout: () => void }) {
@@ -99,7 +104,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
         {showPane && (
           <SessionListToggle visible={layout.sessionsVisible} onToggle={layout.toggleSessions} />
         )}
-        <a className="main-node-brand" href="/" aria-label="返回监控首页">
+        <a className="main-node-brand" href={workspaceHomeUrl} aria-label="返回工作空间">
           <Brand />
           <h1>Main Node 任务台</h1>
         </a>

@@ -4,6 +4,8 @@ const scopedRoute = /^\/api\/(?:overview|sessions|control|uploads|usage|stream)(
 const navigationEvent = 'monitor:navigate';
 const overviewPath = '/overview';
 export const mainNodePath = '/main-node';
+export const defaultHomePath = '/main-code';
+export const workspaceHomeUrl = '/?view=attention';
 const navigationListeners = new Set<() => void>();
 export const currentWorkspace = () => active;
 const notifyNavigation = () => {
@@ -45,6 +47,8 @@ export function subscribeNavigation(listener: () => void) {
   };
 }
 export const isOverviewRoute = () => location.pathname === overviewPath;
+export const isMainNodeRoute = () =>
+  location.pathname === mainNodePath || location.pathname === defaultHomePath;
 
 export function navigateMainNode(url: string, replace = false) {
   if (url === location.pathname + location.search) return;
@@ -57,7 +61,7 @@ export function openMainNodeOverview() {
   const params = new URLSearchParams(location.search);
   if (params.get('overview') === '1') return;
   params.set('overview', '1');
-  history.pushState({ openedFromMainNode: true }, '', mainNodePath + '?' + params);
+  history.pushState({ openedFromMainNode: true }, '', location.pathname + '?' + params);
   window.dispatchEvent(new Event(navigationEvent));
 }
 
@@ -68,7 +72,7 @@ export function closeMainNodeOverview() {
   }
   const params = new URLSearchParams(location.search);
   params.delete('overview');
-  navigateMainNode(mainNodePath + (params.size ? '?' + params : ''), true);
+  navigateMainNode(location.pathname + (params.size ? '?' + params : ''), true);
 }
 
 export function openOverview() {
@@ -83,7 +87,7 @@ export function closeOverview() {
     history.back();
     return;
   }
-  history.replaceState(null, '', '/' + location.search);
+  history.replaceState(null, '', location.search ? '/' + location.search : workspaceHomeUrl);
   window.dispatchEvent(new Event(navigationEvent));
 }
 
@@ -99,7 +103,7 @@ export function navigateWorkspace(id: string, sessionId?: string, search?: URLSe
     if (params.get('view') === 'new') params.delete('view');
   } else params.delete('session');
   const query = '?' + params.toString();
-  if (location.pathname === mainNodePath) {
+  if (isMainNodeRoute()) {
     location.assign('/' + query);
     return;
   }

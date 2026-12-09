@@ -4,8 +4,8 @@ import { Login } from '../features/auth/Login';
 import { useAuth } from '../features/auth/useAuth';
 import { WorkspaceHost } from '../features/workspaces/WorkspaceHost';
 import { Brand } from '../shared/ui/Brand';
+import { isMainNodeRoute } from '../workspace-scope';
 import { useTheme } from './useTheme';
-import { mainNodePath } from '../workspace-scope';
 
 const MainNodePage = lazy(() => import('../features/main-node/MainNodePage'));
 
@@ -20,7 +20,7 @@ export function App() {
         <span>连接工作空间…</span>
       </div>
     );
-  if (user && location.pathname === mainNodePath) {
+  if (user && isMainNodeRoute()) {
     return (
       <Suspense fallback={<div className="full-loader" role="status">正在打开 Main Node…</div>}>
         <MainNodePage key={user.id} user={user} onLogout={logout} />
