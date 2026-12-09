@@ -167,12 +167,16 @@ test('a Visualize reference opens an interactive preview on its workspace', asyn
   await expect(frame.getByRole('status')).toHaveText('SecurityError · 请求已拦截');
   expect(previewRequests).not.toContain('/api/health');
   const chart = frame.getByRole('button', { name: '显示明细', exact: true });
-  // Wait for Chromium to deliver pointer input to the sandboxed frame before clicking.
-  await chart.hover();
-  await expect(frame.locator('#chart:hover')).toBeVisible();
+  const closePreview = dialog.getByRole('button', { name: '关闭可视化预览' });
+  // Re-enter the frame on each attempt so Chromium receives a new pointer movement.
+  await expect(async () => {
+    await closePreview.hover({ timeout: 2000 });
+    await chart.hover({ timeout: 2000 });
+    await expect(frame.locator('#chart:hover')).toBeVisible({ timeout: 750 });
+  }).toPass({ timeout: 10000 });
   await chart.click();
   await expect(frame.getByRole('button', { name: '已显示明细' })).toBeVisible();
-  await dialog.getByRole('button', { name: '关闭可视化预览' }).click();
+  await closePreview.click();
   await expect(link).toBeFocused();
 
   await browserPage.goto('/overview?workspace=' + remote.id + '&view=all');
