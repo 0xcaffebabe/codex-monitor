@@ -223,7 +223,8 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
   a.config.pollMs = b.config.pollMs = 50;
   const paths = [path.join(a.root, 'work'), path.join(b.root, 'work')];
   for (const project of paths) mkdirSync(project);
-  const desks = [new FixtureDesktop(a, 0, paths[0]), new FixtureDesktop(b, 0, paths[1])];
+  const desks = [a, b].map((item, index) =>
+    Object.assign(new FixtureDesktop(item, 0, paths[index]), { creationPermissions: true }));
   const remoteProject = randomUUID();
   const remoteProjects = async () => [{ id: remoteProject, name: 'work', path: paths[1] }];
   desks[1].projects = remoteProjects;
@@ -394,6 +395,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
       .get('%检查日志%');
     assert.ok(namedPrompt);
     assert.doesNotMatch(String(namedPrompt.item_json), /rt-pc\/work/);
+    assert.equal(desks[1].lastCreation.permissionMode, 'danger-full-access');
     await receive(event('om_quoted_name', '"Windows PC"/work 检查日志'));
     assert.match((await waitForCard('om_quoted_name')).text, /Windows PC/);
     assert.deepEqual(desks.map(({ creates }) => creates), [1, 1]);
@@ -432,6 +434,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
     const first = await waitForCard('om_default');
     assert.match(first.text, /Windows/);
     assert.match(first.text, /monitor\.example\.com/);
+    assert.equal(desks[0].lastCreation.permissionMode, 'danger-full-access');
     assert.ok(a.hist.prepare("SELECT 1 FROM thread_items WHERE json_extract(item_json,'$.type')='userMessage' AND item_json LIKE ?")
       .get('%migrate 查一下断线%'));
     await until(() => service.store.history().some(({ kind, title }) =>
@@ -448,6 +451,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
     const second = await waitForCard('om_quote_file');
     assert.match(second.text, /rt-pc/);
     assert.match(second.text, /附件：1 个/);
+    assert.equal(desks[1].lastCreation.permissionMode, 'danger-full-access');
     const store = server.service.notifications.store;
     const destination = store.config().larkDestination;
     await until(() => !!store.larkTarget(destination, second.id));
@@ -557,6 +561,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
     assert.match(receipt.text, /会话已启动/);
     assert.match(receipt.text, /Windows PC/);
     assert.match(receipt.text, /monitor\.example\.com/);
+    assert.equal(desks[0].lastCreation.permissionMode, 'danger-full-access');
     assert.deepEqual(desks.map(({ creates }) => creates), [3, 3]);
 
     const privateOptions = { privateChat: 'oc_private' };
@@ -570,6 +575,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
     await receive(event('om_private_start', 'm 分析私聊任务', privateOptions));
     const privateReceipt = await waitForCard('om_private_start');
     assert.match(privateReceipt.text, /会话已启动/);
+    assert.equal(desks[1].lastCreation.permissionMode, 'danger-full-access');
     await until(() => !!store.larkTarget(destination, privateReceipt.id));
     const privateTarget = store.larkTarget(destination, privateReceipt.id)!;
     assert.equal(privateTarget.chatId, 'oc_private');
@@ -605,6 +611,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
       assert.equal((await save(undefined, [])).status, 200);
       await receive(event('om_no_aliases', '无简称时的默认任务', privateOptions));
       assert.match((await waitForCard('om_no_aliases')).text, /会话已启动[\s\S]*Windows PC/);
+      assert.equal(desks[0].lastCreation.permissionMode, 'danger-full-access');
       const emptyMenu = await openCreation('om_empty_alias_menu');
       assert.deepEqual(emptyMenu.select.options?.map(({ text }) => text.content), ['Main Node（默认）']);
       assert.equal(emptyMenu.select.initial_option, emptyMenu.select.options?.[0].value);
@@ -612,6 +619,7 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
       await setMainNode(1);
       assert.equal((await emptyMenu.submit(emptyMenu.select.initial_option))?.toast?.type, 'info');
       assert.match((await waitForCard(emptyMenu.messageId)).text, /会话已启动[\s\S]*rt-pc/);
+      assert.equal(desks[1].lastCreation.permissionMode, 'danger-full-access');
       await receive(event('om_after_change', '切换 Main Node 后的任务', privateOptions));
       assert.match((await waitForCard('om_after_change')).text, /会话已启动[\s\S]*rt-pc/);
 
@@ -622,6 +630,20 @@ test('Lark starts sessions on Main Node or an explicit target and continues from
       assert.ok(option);
       assert.equal((await explicitMenu.submit(option.value))?.toast?.type, 'info');
       assert.match((await waitForCard(explicitMenu.messageId)).text, /会话已启动[\s\S]*Windows PC/);
+      assert.equal(desks[0].lastCreation.permissionMode, 'danger-full-access');
+    });
+
+    await t.test('a bridge without creation permissions cannot start a Lark session at its local default', async () => {
+      const native = desks[0];
+      const before = native.creates;
+      native.creationPermissions = false;
+      try {
+        await receive(event('om_legacy_bridge', 'w 在旧通道启动任务', privateOptions));
+        assert.match((await waitForCard('om_legacy_bridge')).text, /会话创建失败/);
+        assert.equal(native.creates, before);
+      } finally {
+        native.creationPermissions = true;
+      }
     });
 
     await t.test('an invalid, offline, removed or cleared Main Node never starts on the legacy alias', async () => {

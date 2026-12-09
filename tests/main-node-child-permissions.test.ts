@@ -22,6 +22,7 @@ import {
 } from '../server/main-node-permissions.js';
 import { NativeDesktopControl } from '../server/native-control.js';
 import { NativeRpc } from '../server/native.js';
+import { larkRequestId, replyReceipts } from '../server/notifications/lark-replies.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { readTurnPermissions } from '../server/source/turn-permissions.js';
 import { mainNodeResumeRoute } from '../server/turn-waits/managed-protocol.js';
@@ -250,7 +251,7 @@ test(
       MONITOR_POLL_MS: '500',
     });
     let receiveLark: ((event: unknown) => Promise<void>) | undefined;
-    const larkReplies: string[] = [];
+    const larkReplies = new Map<string, string>();
     const larkCards: { header: { template: string }; body: { elements: { content?: string }[] } }[] = [];
     const startService = () => createMonitorServer(config, {
       larkReplyListener: (_config, receive) => {
@@ -265,9 +266,11 @@ test(
         if (pathname.includes('/auth/'))
           return Response.json({ code: 0, tenant_access_token: 'fixture', expire: 7200 });
         if (pathname.endsWith('/reply')) {
-          larkReplies.push(String(init?.body));
-          return Response.json({ code: 0, data: { message_id: 'om_fixture_reply' } });
+          const messageId = 'om_reply_' + pathname.split('/').at(-2);
+          larkReplies.set(messageId, String(init?.body));
+          return Response.json({ code: 0, data: { message_id: messageId } });
         }
+        if (pathname.endsWith('/reactions')) return Response.json({ code: 0, data: { reaction_id: 'fixture' } });
         if (pathname.endsWith('/im/v1/messages')) {
           larkCards.push(JSON.parse(JSON.parse(String(init?.body)).content));
           return Response.json({ code: 0, data: { message_id: 'om_fixture_card_' + larkCards.length, chat_id: 'oc_fixture' } });
@@ -391,7 +394,7 @@ test(
               .on('line', (line) => {
                 const reply = JSON.parse(line);
                 if (reply.result?.sandbox && reply.result?.thread)
-                  reply.result.approvalPolicy = 'never';
+                  reply.result.approvalPolicy = reply.result.approvalPolicy === 'never' ? 'on-request' : 'never';
                 stdout.write(JSON.stringify(reply) + '\n');
               })
               .on('close', () => stdout.end());
@@ -516,38 +519,112 @@ test(
       });
       assert.equal(configured.status, 200, await configured.clone().text());
       const receive = await waitFor(() => receiveLark, 'fixture Lark listener');
-      await receive({
+      const sendLark = (messageId: string, text: string, parentId?: string) => receive({
         app_id: 'cli_fixture',
         sender: { sender_type: 'user', sender_id: { open_id: 'ou_fixture' } },
         message: {
-          message_id: 'om_fixture_start',
+          message_id: messageId,
           chat_id: 'oc_fixture',
           chat_type: 'p2p',
           message_type: 'text',
-          content: JSON.stringify({ text: larkText }),
+          parent_id: parentId,
+          content: JSON.stringify({ text }),
         },
       });
-      await waitFor(async () => {
-        await service.notifications.poll();
-        return larkReplies.length ? true : undefined;
-      }, 'fixture Lark acknowledgement');
-      assert.match(larkReplies[0]!, /Codex 会话已启动/);
-      const [webOrigin, larkOrigin] = await Promise.all([approve(webText), approve(larkText)]);
+      const store = service.notifications.store;
+      const { larkDestination } = store.config();
+      const startLark = async (id: string, text: string) => {
+        await sendLark(id, text);
+        const cardId = 'om_reply_' + id;
+        const session = await waitFor(async () => {
+          await service.notifications.poll();
+          const receipt = larkReplies.get(cardId);
+          if (receipt) assert.match(receipt, /Codex 会话已启动/);
+          return store.larkTarget(larkDestination, cardId);
+        }, 'fixture Lark acknowledgement');
+        return { ...session, cardId };
+      };
+      const larkMain = await startLark('om_fixture_start', larkText);
+      const [webOrigin, larkOrigin] = await Promise.all([
+        approve(webText),
+        waitFor(() => turns.get(larkText), 'fixture Lark Main Node turn'),
+      ]);
       assert.equal(webOrigin.threadId, webId);
+      assert.equal(larkMain.workspaceId, main.workspaceId);
+      assert.equal(larkOrigin.threadId, larkMain.sessionId);
       assert.notEqual(webOrigin.threadId, larkOrigin.threadId);
       const [firstChild, secondChild] = await Promise.all([completed(first), completed(second)]);
+      assert.deepEqual(main.control.approvals.list(larkOrigin.threadId), []);
       assert.notEqual(firstChild.sessionId, secondChild.sessionId);
-      for (const id of [firstChild.sessionId, secondChild.sessionId]) {
-        const effective = await snapshot(id);
-        assert.equal(effective.cwd, child.project);
-        assert.deepEqual(effective.sandbox, { type: 'danger-full-access' });
-        assert.deepEqual(effective.profile, { type: 'disabled' });
-        assert.equal(effective.approval, 'on-request');
-        assert.equal(effective.reviewer, 'user');
+      const assertFullAccess = (effective: Awaited<ReturnType<typeof snapshot>>, cwd: string, approval: string) => {
+        assert.deepEqual(effective, {
+          turnId: effective.turnId, cwd, sandbox: { type: 'danger-full-access' },
+          profile: { type: 'disabled' }, approval, reviewer: 'user',
+        });
+      };
+      assertFullAccess(await snapshot(webOrigin.threadId, main), main.project, 'on-request');
+      assertFullAccess(await snapshot(larkOrigin.threadId, main), main.project, 'never');
+      assertFullAccess(await snapshot(firstChild.sessionId), child.project, 'on-request');
+      assertFullAccess(await snapshot(secondChild.sessionId), child.project, 'never');
+
+      const quoteAfterRelease = async (destination: typeof child, sessionId: string, cardId: string,
+        messageId: string, text: string) => {
+        await waitFor(async () => {
+          const state = await destination.control.state('', sessionId);
+          if (state.status !== 'notLoaded') return;
+          await destination.client.source.refresh(true);
+          return destination.client.source.get(sessionId);
+        }, 'the released session to appear in the Client index');
+        const firstTurn = await snapshot(sessionId, destination);
+        await sendLark(messageId, text, cardId);
+        const requestId = larkRequestId(larkDestination, messageId);
+        await waitFor(async () => {
+          const receipt = store.larkReceipt(larkDestination, messageId);
+          if (!receipt || receipt === replyReceipts.queued.text) return;
+          if (receipt !== replyReceipts.sent.text) {
+            const controlReceipt = await api('GET', '/api/workspaces/' + destination.workspaceId + '/control/requests/' + requestId);
+            assert.fail(`${receipt} ${await controlReceipt.text()}`);
+          }
+          return true;
+        }, 'successful Lark reply receipt');
+        return waitFor(async () => (await savedTurns(destination.home, sessionId))
+          .find(({ turnId }) => turnId !== firstTurn.turnId), 'effective Lark reply turn');
+      };
+      const ordinary = await startLark('om_fixture_project', 'fixture-target/fixture-target run project task');
+      assert.equal(ordinary.workspaceId, child.workspaceId);
+      assertFullAccess(await snapshot(ordinary.sessionId), child.project, 'never');
+      const resumedOrdinary = await quoteAfterRelease(child, ordinary.sessionId, ordinary.cardId,
+        'om_fixture_project_followup', 'continue project task');
+      assertFullAccess(resumedOrdinary, child.project, 'never');
+      const resumedMain = await quoteAfterRelease(main, larkMain.sessionId, larkMain.cardId,
+        'om_fixture_main_followup', 'continue Main Node task');
+      assertFullAccess(resumedMain, main.project, 'never');
+
+      const ordinaryWeb = await api('POST', '/api/workspaces/' + child.workspaceId + '/sessions', {
+        projectId: child.projectId, requestId: randomUUID(), prompt: 'ordinary Web task',
+      });
+      assert.equal(ordinaryWeb.status, 200, await ordinaryWeb.clone().text());
+      const { threadId: restrictedId } = await ordinaryWeb.json();
+      const restrictedStart = await snapshot(restrictedId);
+      assert.deepEqual(restrictedStart.sandbox, { type: 'read-only' });
+      const restrictedCard = await waitFor(async () => {
+        await service.notifications.poll();
+        const index = larkCards.findIndex((_, i) =>
+          store.larkTarget(larkDestination, 'om_fixture_card_' + (i + 1))?.sessionId === restrictedId);
+        return index >= 0 ? 'om_fixture_card_' + (index + 1) : undefined;
+      }, 'the restricted Web session completion card');
+      const restrictedResume = await quoteAfterRelease(child, restrictedId, restrictedCard,
+        'om_fixture_restricted_followup', 'continue read-only Web task');
+      assert.deepEqual(restrictedResume, { ...restrictedStart, turnId: restrictedResume.turnId });
+      for (const prompt of ['ordinary MCP task', '/goal literal MCP task']) {
+        const result = await mcp('create_session', {
+          workspaceId: child.workspaceId, projectId: child.projectId, requestId: randomUUID(), prompt,
+        });
+        assert.equal(result.state, 'succeeded', JSON.stringify(result));
+        const effective = await snapshot(result.sessionId);
+        assert.deepEqual(effective, { ...restrictedStart, turnId: effective.turnId });
       }
-      t.diagnostic(
-        'Web and Lark child turn_context: danger-full-access + disabled + on-request + user',
-      );
+      t.diagnostic('Lark Main Node, its child, and resumed Lark turns use danger-full-access / never / user');
 
       // A mismatched effective target policy is refused before supplying the first message.
       const blockedText = 'fixture locked target';
@@ -573,6 +650,14 @@ test(
       }, 'policy rejection');
       assert.equal(rejected.state, 'failed', JSON.stringify(rejected));
       assert.match(rejected.error, /权限|sandbox|approval/i);
+      await sendLark('om_fixture_policy_mismatch', 'fixture-locked/fixture-locked refused Lark start');
+      const rejectedLarkCard = 'om_reply_om_fixture_policy_mismatch';
+      const rejectedLark = await waitFor(async () => {
+        await service.notifications.poll();
+        return larkReplies.get(rejectedLarkCard);
+      }, 'Lark start policy rejection');
+      assert.match(rejectedLark, /会话创建失败/);
+      assert.equal(store.larkTarget(larkDestination, rejectedLarkCard), undefined);
       assert.ok(
         !(
           await readdir(path.join(locked.home, 'sessions'), { recursive: true }).catch(() => [])

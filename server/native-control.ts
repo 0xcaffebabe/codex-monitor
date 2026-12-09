@@ -118,6 +118,11 @@ export class NativeDesktopControl implements DesktopControl {
     return mode;
   }
 
+  private savePermission(threadId: string, mode: ExplicitPermissionMode) {
+    this.options.permissionDb?.prepare(`INSERT INTO monitor_session_permissions (thread_id, mode)
+      VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET mode=excluded.mode, effective_json=NULL`).run(threadId, mode);
+  }
+
   private async resume(runtime: NativeControl, threadId: string) {
     const row = this.options.permissionDb
       ?.prepare('SELECT effective_json FROM monitor_session_permissions WHERE thread_id=?')
@@ -602,8 +607,7 @@ export class NativeDesktopControl implements DesktopControl {
       });
     if (permissionMode) {
       try {
-        this.options.permissionDb?.prepare(`INSERT INTO monitor_session_permissions (thread_id, mode)
-          VALUES (?, ?) ON CONFLICT(thread_id) DO UPDATE SET mode=excluded.mode, effective_json=NULL`).run(threadId, permissionMode);
+        this.savePermission(threadId, permissionMode);
       } catch {
         throw new ControlError('Codex 已接收消息，但保存会话权限失败，请检查会话，勿重复发送。', true, 502);
       }
@@ -690,10 +694,15 @@ export class NativeDesktopControl implements DesktopControl {
     const project = (await this.projects(context)).find((project) => project.id === projectId);
     if (!project) throw new ControlError('项目不可用，请刷新项目列表。', false, 400);
     const inherited = settings.inheritedPermissions;
+    if (settings.persistPermission && !this.options.permissionDb)
+      throw new ControlError('会话权限存储不可用，首轮消息未发送。', false, 503);
     const permissionMode = settings.permissionMode ?? 'inherit';
     const permissions = inherited
       ? inheritedThreadSettings(inherited, project.path)
       : permissionMode !== 'inherit' ? threadPermissionSettings(permissionMode) : undefined;
+    const expectedPermissions = inherited ?? (settings.persistPermission ? {
+      sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user',
+    } as const : undefined);
     const prepared = await this.origins.prepare(this.native, project.path);
     const created = this.createRuntime();
     let thread: any;
@@ -707,8 +716,9 @@ export class NativeDesktopControl implements DesktopControl {
         ...(settings.model ? { model: settings.model } : {}),
       });
       thread = result?.thread;
-      if (inherited) verifyInheritedThread(
-        result, project.path, inherited, permissions && 'permissions' in permissions ? permissions.permissions : undefined,
+      if (expectedPermissions) verifyInheritedThread(
+        result, project.path, expectedPermissions,
+        permissions && 'permissions' in permissions ? permissions.permissions : undefined,
       );
       if (typeof thread?.id === 'string') this.origins.attach(created.runtime, thread.id, result, prepared);
     } catch (error) {
@@ -727,6 +737,13 @@ export class NativeDesktopControl implements DesktopControl {
       } catch {
         await created.discard();
         throw new ControlError('无法保存子会话的权限，首轮消息未发送。', false, 500);
+      }
+    } else if (settings.persistPermission) {
+      try {
+        this.savePermission(thread.id, settings.permissionMode);
+      } catch {
+        await created.discard();
+        throw new ControlError('无法保存会话权限，首轮消息未发送。', false, 500);
       }
     }
     created.register(thread.id);

@@ -27,9 +27,10 @@ export function hasUnconfirmedWriter(state: DesktopThreadState, historyStatus: S
   return state.status === 'notLoaded' && !state.canAttemptResume && historyStatus === 'running';
 }
 
-export type NativeCreationSettings = SessionCreationSettings & {
-  inheritedPermissions?: import('../src/approval-types.js').InheritedPermissions;
-};
+export type NativeCreationSettings = SessionCreationSettings & (
+  | { persistPermission?: never; inheritedPermissions?: import('../src/approval-types.js').InheritedPermissions }
+  | { persistPermission: true; permissionMode: 'danger-full-access'; inheritedPermissions?: never }
+);
 
 export interface DesktopControl {
   contextRequired?: boolean;

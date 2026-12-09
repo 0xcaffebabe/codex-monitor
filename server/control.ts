@@ -266,6 +266,12 @@ export function installControl(
     }
     db.prepare('INSERT INTO control_requests VALUES(?,?,?,?,?,?)')
       .run(requestId, userId, fingerprint, 'pending', null, Date.now());
+    // The reserved MCP account also uses this route to submit literal /goal prompts.
+    const fromLark = user.username !== MCP_OPERATOR_NAME;
+    if (fromLark && !bridge.creationPermissions) {
+      finishRequest.run('failed', JSON.stringify({ error: '此 Client 不支持以完全访问权限启动 Lark 会话。' }), requestId);
+      return { result: 'failed' };
+    }
     const attachments: string[] = [];
     let dispatched = false;
     try {
@@ -291,7 +297,11 @@ export function installControl(
         if (closed || !adminUser.get(userId)) throw new ControlError('操作权限已失效。', false, 403);
         const objective = uploads?.compose(userId, requestId, prompt, attachments) ?? prompt;
         dispatched = true;
-        const receipt = await createSession(caller, project.id, objective, {}, requestId, undefined, project.name.slice(0, 500));
+        const settings: NativeCreationSettings = fromLark
+          ? { permissionMode: 'danger-full-access', persistPermission: true }
+          : {};
+        const receipt = await createSession(caller, project.id, objective, settings,
+          requestId, undefined, project.name.slice(0, 500));
         if (!closed) {
           finishRequest.run('succeeded', JSON.stringify(receipt), requestId);
           appendAudit(db, 'session_created', user.username, 'Lark');
