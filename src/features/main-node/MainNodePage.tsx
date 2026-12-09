@@ -1,4 +1,4 @@
-import { Plus } from 'lucide-react';
+import { PanelsLeftBottom, Plus } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import type { AttentionSession } from '../../attention-types';
 import {
@@ -17,6 +17,7 @@ import {
   closeMainNodeOverview,
   navigateMainNode,
   openMainNodeOverview,
+  openWorkspaceSession,
   workspaceHomeUrl,
 } from '../../workspace-scope';
 import { useTaskWatches } from '../attention/useTaskWatches';
@@ -24,6 +25,7 @@ import { Detail, NewSessionDetail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
 import { SessionListToggle, SessionPanes } from '../workspace/SessionPanes';
+import type { RunningTask } from '../workspace/running-overview-model';
 import { TaskDock } from '../workspace/TaskDock';
 import type { WorkspaceAction } from '../workspace/WorkspaceActions';
 import { useDesktopLayout } from '../workspace/useDesktopLayout';
@@ -97,63 +99,64 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
       />
     );
   }
+  const targetControls = target && (
+    <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
+      <strong
+        className="main-node-target-name"
+        title={`${targetLabel}\n${target.projectPath}`}
+      >
+        {targetLabel}
+      </strong>
+      <span className="main-node-connection" data-online={!!workspace?.online}>
+        {workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}
+      </span>
+      {admin && (
+        <Popover
+          label="新建会话"
+          className="main-node-create"
+          placement="below"
+          icon={<Plus size={16} aria-hidden="true" />}
+        >
+          {(close) => (
+            <div className="session-action-options">
+              <a
+                href={createLink}
+                onClick={(event) => {
+                  close();
+                  follow(event, createLink, (url) => navigateMainNode(url, selection.overview));
+                }}
+              >
+                新建主会话
+              </a>
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                onClick={() => {
+                  close();
+                  setShortcut({ action: 'new', workspaceId: target.workspaceId });
+                }}
+              >
+                选择项目新建
+              </button>
+            </div>
+          )}
+        </Popover>
+      )}
+    </div>
+  );
   const header = (
     <>
       {mobile && selection.selected ? shortcuts(target?.workspaceId, targetLabel ?? undefined) : (
         <header className="main-node-header">
-        {showPane && (
-          <SessionListToggle visible={layout.sessionsVisible} onToggle={layout.toggleSessions} />
-        )}
-        <a className="main-node-brand" href={workspaceHomeUrl} aria-label="返回工作空间">
-          <Brand />
-          <h1>Main Node 任务台</h1>
-        </a>
-        {target && (
-          <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
-            <strong
-              className="main-node-target-name"
-              title={`${targetLabel}\n${target.projectPath}`}
-            >
-              {targetLabel}
-            </strong>
-            <span className="main-node-connection" data-online={!!workspace?.online}>
-              {workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}
-            </span>
-            {admin && (
-              <Popover
-                label="新建会话"
-                className="main-node-create"
-                placement="below"
-                icon={<Plus size={16} aria-hidden="true" />}
-              >
-                {(close) => (
-                  <div className="session-action-options">
-                    <a
-                      href={createLink}
-                      onClick={(event) => {
-                        close();
-                        follow(event, createLink);
-                      }}
-                    >
-                      新建主会话
-                    </a>
-                    <button
-                      type="button"
-                      aria-haspopup="dialog"
-                      onClick={() => {
-                        close();
-                        setShortcut({ action: 'new', workspaceId: target.workspaceId });
-                      }}
-                    >
-                      选择项目新建
-                    </button>
-                  </div>
-                )}
-              </Popover>
-            )}
-          </div>
-        )}
-        {shortcuts()}
+          {showPane && (
+            <SessionListToggle visible={layout.sessionsVisible} onToggle={layout.toggleSessions} />
+          )}
+          <a className="main-node-brand" href={workspaceHomeUrl} aria-label="返回工作空间">
+            <Brand />
+            <h1>Main Node 任务台</h1>
+          </a>
+          {targetControls}
+          {shortcuts()}
         </header>
       )}
       {error && (
@@ -179,6 +182,22 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
       )}
     </>
   );
+  const shortcutDialogs = (showTask?: (task: RunningTask) => void) => (
+    <MainNodeShortcutDialogs
+      user={user}
+      workspaceId={shortcut?.workspaceId ?? target?.workspaceId ?? ''}
+      model={workspaceModel}
+      action={shortcut?.action}
+      onClose={() => setShortcut(undefined)}
+      onContinue={(source, session) => {
+        if (showTask && target?.workspaceId === source.id && isMainNodeSession(session, target.projectPath)) {
+          showTask({ workspace: source, session });
+        } else {
+          openWorkspaceSession(source.id, session.id);
+        }
+      }}
+    />
+  );
   return (
     <>
       {target ? (
@@ -196,6 +215,9 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
           settingsAvailable={!error}
           notify={setNotice}
           header={header}
+          overviewContext={targetControls}
+          overviewActions={shortcuts()}
+          renderOverviewDialogs={shortcutDialogs}
           executionTopbar={mobile ? shortcuts : undefined}
         />
       ) : (
@@ -203,13 +225,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
           {header}
         </MainNodeShell>
       )}
-      <MainNodeShortcutDialogs
-        user={user}
-        workspaceId={shortcut?.workspaceId ?? target?.workspaceId ?? ''}
-        model={workspaceModel}
-        action={shortcut?.action}
-        onClose={() => setShortcut(undefined)}
-      />
+      {!selection.overview && shortcutDialogs()}
       {settingsOpen ? (
         <Settings
           user={user}
@@ -258,6 +274,9 @@ function MainNodeWorkspace({
   settingsAvailable,
   notify,
   header,
+  overviewContext,
+  overviewActions,
+  renderOverviewDialogs,
   executionTopbar,
 }: {
   target: MainNodeTarget;
@@ -272,6 +291,9 @@ function MainNodeWorkspace({
   settingsAvailable: boolean;
   notify: (message: string) => void;
   header: ReactNode;
+  overviewContext: ReactNode;
+  overviewActions: ReactNode;
+  renderOverviewDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
   executionTopbar?: (workspaceId: string, label: string) => ReactNode;
 }) {
   const { selected, creating, invalid, overview, link } = selection;
@@ -281,6 +303,7 @@ function MainNodeWorkspace({
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
   const list = useMainNodeSessionList(target, workspace, creating && admin);
+  const overviewSearchRef = useRef<HTMLInputElement>(null);
   const runningList = useMainNodeRunningSessions(target, workspace, mobile || overview);
   const detail = useSessionDetail(selected, target.workspaceId, { poll: true, enabled: online && !overview });
   const page = detail.page && isMainNodeSession(detail.page.session, target.projectPath)
@@ -439,6 +462,35 @@ function MainNodeWorkspace({
           canSend={canSend}
           composeUrl={composeUrl}
           taskWatches={taskWatches}
+          headerContext={overviewContext}
+          headerActions={overviewActions}
+          renderDialogs={renderOverviewDialogs}
+          sessionList={
+            <Popover
+              label="主会话列表"
+              displayLabel=""
+              className="main-node-overview-list-trigger"
+              panelClassName="main-node-overview-list"
+              placement="auto"
+              icon={<PanelsLeftBottom size={18} aria-hidden="true" />}
+            >
+              {(close, open) => open && (
+                <MainNodeSessionList
+                  id="overview-main-node-sessions"
+                  searchRef={overviewSearchRef}
+                  list={list}
+                  online={online}
+                  selected={selected}
+                  link={link}
+                  onFollow={(event, href) => follow(event, href, (url) => {
+                    close();
+                    layout.closeSessionDrawer();
+                    navigateMainNode(url, true);
+                  })}
+                />
+              )}
+            </Popover>
+          }
           onOpenSession={openOverviewSession}
           onClose={closeMainNodeOverview}
         />
@@ -477,6 +529,7 @@ function MainNodeDraft({
     <NewSessionDetail
       user={user}
       title="新建主会话"
+      centerComposer
       activeSessions={activeSessions}
       onBack={returnToMainNodeList}
       options={{

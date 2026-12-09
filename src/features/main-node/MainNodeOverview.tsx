@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import type { MainNodeSession, MainNodeTarget } from '../../control-types';
+import { mainNodeSessionPresentation, type MainNodeSession, type MainNodeTarget } from '../../control-types';
 import { Popover } from '../../shared/ui/Popover';
-import type { User } from '../../types';
+import type { Session, User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { useAttention } from '../attention/useAttention';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { RunningOverviewDialog } from '../workspace/RunningOverview';
-import { overviewTasks, taskKey } from '../workspace/running-overview-model';
-import { ExecutionCount, executionCountDescription, sessionExecutionCount } from './ExecutionCount';
+import { overviewTasks, taskKey, type RunningTask } from '../workspace/running-overview-model';
+import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import {
   MainNodeExecutionDetail,
   MainNodeExecutionRecords,
 } from './MainNodeExecutionRecords';
 import { isMainNodeSession } from './useMainNode';
+import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import type { ExecutionSelection } from './useMainNodeExecutions';
 import { useLinkedRunningMainNodeSession, type useMainNodeRunningSessions } from './useMainNodeSessionList';
 
@@ -27,6 +28,10 @@ export function MainNodeOverview({
   canSend,
   composeUrl,
   taskWatches,
+  headerContext,
+  headerActions,
+  sessionList,
+  renderDialogs,
   onOpenSession,
   onClose,
 }: {
@@ -40,6 +45,10 @@ export function MainNodeOverview({
   canSend: boolean;
   composeUrl: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
+  headerContext: ReactNode;
+  headerActions: ReactNode;
+  sessionList: ReactNode;
+  renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
   onOpenSession: (sessionId: string) => void;
   onClose: () => void;
 }) {
@@ -102,9 +111,7 @@ export function MainNodeOverview({
         attention.refresh();
         void list.loadList(false, true);
       }}
-      onOpenSession={(_, sessionId) => {
-        if (parents.has(sessionId)) onOpenSession(sessionId);
-      }}
+      onOpenSession={(_, sessionId) => onOpenSession(sessionId)}
       onClose={onClose}
       catalog={{
         id: `main-node.${target.revision}`,
@@ -114,34 +121,74 @@ export function MainNodeOverview({
         empty,
         loadMore: loadMore ? () => void list.loadList(true) : undefined,
         loadingMore: list.listBusy,
-        paneOptions: (sessionId) => {
-          const item = parents.get(sessionId);
-          return {
-            acceptsSession: (session) => !!item && isMainNodeSession(session, target.projectPath),
-            displayActivity: item,
-            canSend,
-            messageUrl: `${composeUrl}/${sessionId}/messages`,
-            draftKey: `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}`,
-            headerActions: item && (
-              <OverviewExecutionPopover
-                session={item}
-                revision={target.revision}
-                online={online}
-                workspaces={workspaces}
-                user={user}
-                taskWatches={taskWatches}
-                executionTopbar={executionTopbar}
-              />
-            ),
-          };
-        },
+        headerContext,
+        headerActions,
+        sessionList,
+        renderDialogs,
+        renderPane: (task, render) => (
+          <MainNodeOverviewPane
+            task={task}
+            active={parents.get(task.session.id)}
+            complete={loaded && list.sessions.length >= list.total}
+            target={target}
+            workspace={workspace}
+          >
+            {({ displayActivity, count, dismissible }) => render({
+              acceptsSession: (session) => isMainNodeSession(session, target.projectPath),
+              displayActivity,
+              canSend,
+              dismissible,
+              messageUrl: `${composeUrl}/${task.session.id}/messages`,
+              draftKey: `codex-monitor.main-node-overview-draft.${user.id}.${task.session.id}`,
+              headerActions: (
+                <OverviewExecutionPopover
+                  session={task.session}
+                  count={count}
+                  revision={target.revision}
+                  online={online}
+                  workspaces={workspaces}
+                  user={user}
+                  taskWatches={taskWatches}
+                  executionTopbar={executionTopbar}
+                />
+              ),
+            })}
+          </MainNodeOverviewPane>
+        ),
       }}
     />
   );
 }
 
+function MainNodeOverviewPane({ task, active, complete, target, workspace, children }: {
+  task: RunningTask;
+  active?: MainNodeSession;
+  complete: boolean;
+  target: MainNodeTarget;
+  workspace: ManagedWorkspace | null;
+  children: (options: {
+    displayActivity: (session?: Session) => MainNodeSession | Session | undefined;
+    count: ExecutionCountProps;
+    dismissible: boolean;
+  }) => ReactNode;
+}) {
+  const { id } = task.session;
+  const online = !!workspace?.online;
+  // A running parent can leave the loaded prefix when a more recent parent enters it.
+  const linked = useLinkedRunningMainNodeSession(target, workspace, online && !active && !complete ? id : undefined);
+  const item = active ?? linked.session;
+  const counts = useMainNodeExecutionCounts(target.revision, online, item ? [] : [id]);
+  const activity = counts.activities[id];
+  return children({
+    displayActivity: (session) => item ?? (session && mainNodeSessionPresentation(session, activity)),
+    count: item ? sessionExecutionCount(item, online, false) : { count: counts.counts[id], state: counts.state },
+    dismissible: online && !item && !activity?.running && (complete || linked.loaded),
+  });
+}
+
 type OverviewExecutionProps = {
-  session: MainNodeSession;
+  session: RunningTask['session'];
+  count: ExecutionCountProps;
   revision: string;
   online: boolean;
   workspaces: ManagedWorkspace[];
@@ -151,7 +198,7 @@ type OverviewExecutionProps = {
 };
 
 function OverviewExecutionPopover(props: OverviewExecutionProps) {
-  const count = sessionExecutionCount(props.session, props.online, false);
+  const { count } = props;
   return (
     <Popover
       label="子会话"
@@ -167,7 +214,7 @@ function OverviewExecutionPopover(props: OverviewExecutionProps) {
   );
 }
 
-function OverviewExecutionList({ session, revision, online, workspaces, user, taskWatches, executionTopbar }: OverviewExecutionProps) {
+function OverviewExecutionList({ session, count, revision, online, workspaces, user, taskWatches, executionTopbar }: OverviewExecutionProps) {
   const [execution, setExecution] = useState<ExecutionSelection>();
   const workspace = execution && workspaces.find(({ id }) => id === execution.workspaceId);
   const title = session.title || '未命名会话';
@@ -178,7 +225,7 @@ function OverviewExecutionList({ session, revision, online, workspaces, user, ta
         revision={revision}
         sessionId={session.id}
         online={online}
-        executionCount={sessionExecutionCount(session, online, false)}
+        executionCount={count}
         onOpen={setExecution}
       />
       {execution && (

@@ -68,6 +68,10 @@
   white-space: nowrap;
 }
 
+.running-overview-scope {
+  white-space: nowrap;
+}
+
 .running-overview-actions > button,
 .running-overview-header > .running-overview-sync {
   display: inline-flex;
@@ -527,7 +531,8 @@
 
   .running-overview-pane .detail-actions > .composer-tool,
   .running-overview-reorder,
-  .overview-compose-expand {
+  .overview-compose-expand,
+  .running-overview-pane .overview-pane-close {
     min-width: 44px;
     min-height: 44px;
   }

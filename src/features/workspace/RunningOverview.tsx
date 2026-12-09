@@ -9,6 +9,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  Fragment,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -32,11 +33,12 @@ import { useRunningOverview } from './useRunningOverview';
 
 type OverviewPaneOptions = {
   acceptsSession: (session: Session) => boolean;
-  displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
+  displayActivity: (session?: Session) => Pick<Session, 'status' | 'updatedAt'> | undefined;
   canSend: boolean;
   messageUrl: string;
   draftKey: string;
   headerActions: ReactNode;
+  dismissible: boolean;
 };
 
 type RunningOverviewProps = {
@@ -56,7 +58,11 @@ type RunningOverviewProps = {
     empty: ReactNode;
     loadMore?: () => void;
     loadingMore: boolean;
-    paneOptions: (sessionId: string) => OverviewPaneOptions;
+    headerContext: ReactNode;
+    headerActions: ReactNode;
+    sessionList: ReactNode;
+    renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
+    renderPane: (task: RunningTask, render: (options: OverviewPaneOptions) => ReactNode) => ReactNode;
   };
 };
 
@@ -285,6 +291,7 @@ function RunningOverview({
       }}
     >
       <header className="running-overview-header">
+        {catalog?.sessionList}
         <h2 id="running-overview-heading">
           <LayoutGrid size={19} aria-hidden="true" />
           任务全览
@@ -303,7 +310,9 @@ function RunningOverview({
             ))}</ul>}
           </Popover>
         )}
+        {catalog?.headerContext}
         <div className="running-overview-actions">
+          {catalog?.headerActions}
           {!projectMobile && (
             <button
               type="button"
@@ -406,15 +415,14 @@ function RunningOverview({
               const task = liveTask ?? saved;
               const observation = observations.get(task.workspace.id);
               const session = task.session;
-              return (
+              const renderPane = (options?: OverviewPaneOptions) => (
                 <OverviewPane
-                  key={key}
                   user={user}
                   task={task}
                   approval={!!liveTask?.approval}
                   questions={liveTask?.questions}
                   workspaceName={observation?.workspace.name || task.workspace.name}
-                  online={catalog ? task.workspace.online : !!observation?.workspace.online}
+                  online={!!observation?.workspace.online}
                   dismissible={!catalog && !!observation?.fresh && !current.has(key)}
                   hidden={!shown.has(key)}
                   focusMode={focusMode}
@@ -427,7 +435,7 @@ function RunningOverview({
                         : undefined
                   }
                   reorder={
-                    catalog || focusMode || expandedTask || visible.length < 2 || !shown.has(key)
+                    focusMode || expandedTask || visible.length < 2 || !shown.has(key)
                       ? undefined
                       : {
                           onPointerDown: (event) => {
@@ -462,12 +470,22 @@ function RunningOverview({
                   onRefresh={onRefresh}
                   onExpand={() => setExpanded(expanded === key ? undefined : key)}
                   onOpen={() => onOpenSession(task.workspace.id, session.id)}
-                  options={catalog?.paneOptions(session.id)}
+                  options={options}
                   onDismiss={() => {
                     dismissTask(key);
                     if (expanded === key) setExpanded(undefined);
+                    if (selectedTask && taskKey(selectedTask) === key) {
+                      const index = tasks.indexOf(saved);
+                      const next = tasks[index + 1] ?? tasks[index - 1];
+                      setSelected(next && taskKey(next));
+                    }
                   }}
                 />
+              );
+              return (
+                <Fragment key={key}>
+                  {catalog ? catalog.renderPane(task, renderPane) : renderPane()}
+                </Fragment>
               );
             })}
           </div>
@@ -488,7 +506,7 @@ function RunningOverview({
                   <ChevronLeft size={17} />
                 </button>
                 <span aria-live="polite">
-                  {start + 1}–{start + visible.length} / {catalog?.total ?? tasks.length} 个会话
+                  {start + 1}–{start + visible.length} / {Math.max(catalog?.total ?? 0, tasks.length)} 个会话
                 </span>
                 <button
                   type="button"
@@ -517,7 +535,7 @@ function RunningOverview({
           {notice}
         </div>
       )}
-      {!catalog && (
+      {catalog ? catalog.renderDialogs(showTask) : (
         <WorkspaceActionDialogs
           action={overlay}
           user={user}
@@ -582,6 +600,9 @@ function OverviewPane({
     useSessionDetail(sessionId, workspace.id, { poll: true, enabled: online && !hidden });
   const outsideScope = loaded && options && !options.acceptsSession(loaded.session);
   const page = outsideScope ? undefined : loaded;
+  const removable = options
+    ? options.dismissible && (!!outsideScope || (!!page && page.session.status !== 'running'))
+    : dismissible && (session.status || (page && page.session.status !== 'running'));
   const title =
     page?.session.title || session.title || (page || session.status ? '未命名会话' : '新会话');
   const updatedAt = Math.max(session.updatedAt, page?.session.updatedAt ?? 0);
@@ -603,7 +624,7 @@ function OverviewPane({
       <Detail
         user={user}
         page={page}
-        displayActivity={options?.displayActivity}
+        displayActivity={options?.displayActivity(page?.session)}
         workspaceId={workspace.id}
         workspaceName={workspaceName}
         activeSessions={activeSessions}
@@ -636,9 +657,7 @@ function OverviewPane({
           anchor: pane,
           resize: focusMode ? undefined : { expanded, toggle: onExpand },
           onOpen,
-          onDismiss: dismissible && (session.status || (page && page.session.status !== 'running'))
-            ? onDismiss
-            : undefined,
+          onDismiss: removable ? onDismiss : undefined,
           leading: reorder && (
             <button
               type="button"

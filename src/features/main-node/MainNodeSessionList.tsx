@@ -67,6 +67,7 @@ export function MainNodeSessionFilters({
 }
 
 export function MainNodeSessionList({
+  id = 'workspace-sessions',
   searchRef,
   list,
   online,
@@ -75,13 +76,14 @@ export function MainNodeSessionList({
   onFollow,
   onOpenOverview,
 }: {
+  id?: string;
   searchRef: RefObject<HTMLInputElement | null>;
   list: ReturnType<typeof useMainNodeSessionList>;
   online: boolean;
   selected?: string;
   link: (id: string) => string;
   onFollow: (event: MouseEvent<HTMLAnchorElement>, url: string) => void;
-  onOpenOverview: () => void;
+  onOpenOverview?: () => void;
 }) {
   const { rows, total, query, filter, busy, error, cached, loadList } = list;
   const listId = useId();
@@ -162,7 +164,7 @@ export function MainNodeSessionList({
   });
   return (
     <section
-      id="workspace-sessions"
+      id={id}
       className="session-panel main-node-sessions"
       aria-label="主会话列表"
     >
@@ -172,7 +174,7 @@ export function MainNodeSessionList({
           <span className="count" aria-live="polite" aria-atomic="true">
             {totalLabel}
           </span>
-          <button
+          {onOpenOverview && <button
             type="button"
             className="running-overview-trigger"
             title="任务全览"
@@ -181,7 +183,7 @@ export function MainNodeSessionList({
           >
             <LayoutGrid size={15} aria-hidden="true" />
             全览
-          </button>
+          </button>}
         </div>
         <MainNodeSessionFilters list={list} searchRef={searchRef} />
       </header>

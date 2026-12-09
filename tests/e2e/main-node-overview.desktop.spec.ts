@@ -260,7 +260,7 @@ test('Main Node mounts only the visible detail page and can load older running p
   expect(reads).toEqual([]);
 });
 
-test('Main Node overview removes finished parents and shows the zero state', async ({
+test('Main Node overview retains the parent after its last execution ends', async ({
   page, signedIn: _signedIn, local, monitor,
 }) => {
   const child = await monitor.addWorkspace('执行节点', '仍在运行的子会话');
@@ -274,8 +274,10 @@ test('Main Node overview removes finished parents and shows the zero state', asy
   await expect(overview.getByRole('heading', { name: otherParent })).toBeVisible();
   await expect(overview.getByRole('heading', { name: localTitle })).toHaveCount(0);
   child.data.hist.prepare('UPDATE thread_turns SET status=? WHERE thread_id=?').run('completed', ids.modern);
-  await expect(overview.getByText('暂无运行中的主会话。')).toBeVisible();
   await expect(overview.getByText('0 个运行中', { exact: true })).toBeVisible();
+  await expect(overview.getByRole('heading', { name: otherParent })).toBeVisible();
+  await overview.getByRole('button', { name: '移出全览', exact: true }).click();
+  await expect(overview.getByText('暂无运行中的主会话。')).toBeVisible();
   await expect(overview.locator('.running-overview-pane')).toHaveCount(0);
 });
 

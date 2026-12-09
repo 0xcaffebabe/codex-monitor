@@ -123,12 +123,13 @@ export function useLinkedRunningMainNodeSession(
   workspace: Workspace,
   sessionId: string | undefined,
 ) {
-  const { sessions, listBusy } = useProjectSessions(
+  const { sessions, listBusy, workspaceTotals } = useProjectSessions(
     target, workspace, sessionId ?? '', 'running', !!sessionId,
   );
   const session = sessions.find(({ id }) => id === sessionId);
   return {
     session: session && mainNodeSessionPresentation(session, session.executionActivity),
     busy: listBusy,
+    loaded: !!workspace && workspaceTotals.has(workspace.id),
   };
 }

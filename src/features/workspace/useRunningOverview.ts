@@ -23,35 +23,28 @@ function readTaskOrder(storageKey: string): string[] {
 
 /** Track panes for this visit while preserving only explicit user reordering across visits. */
 export function useRunningOverview(userId: string, active: OverviewTask[], catalogId?: string) {
-  const storageKey = `codex-monitor.overview-order.v1.${userId}`;
-  const layoutKey = `codex-monitor.overview-layout.${userId}${catalogId ? '.' + catalogId : ''}`;
+  const scope = catalogId ? `${userId}.${catalogId}` : userId;
+  const storageKey = `codex-monitor.overview-order.v1.${scope}`;
+  const layoutKey = `codex-monitor.overview-layout.${scope}`;
   const [layout, setLayout] = useState(() => readLayout(layoutKey, catalogId ? 'grid' : 'focus'));
   const [trackedTasks, setTrackedTasks] = useState(active);
-  const [preferredOrder, setPreferredOrder] = useState(() =>
-    catalogId ? [] : readTaskOrder(storageKey),
-  );
+  const [preferredOrder, setPreferredOrder] = useState(() => readTaskOrder(storageKey));
   const [sortStatus, setSortStatus] = useState('');
 
   useEffect(() => {
     setTrackedTasks((previous) => {
-      const currentKeys = new Set(active.map(taskKey));
-      const retained = catalogId
-        ? previous.filter((task) => currentKeys.has(taskKey(task)))
-        : previous;
-      const known = new Set(retained.map(taskKey));
+      const known = new Set(previous.map(taskKey));
       const added = active.filter((task) => !known.has(taskKey(task)));
-      if (added.length) return [...retained, ...added];
-      return retained.length === previous.length ? previous : retained;
+      return added.length ? [...previous, ...added] : previous;
     });
-  }, [active, catalogId]);
+  }, [active]);
 
   const current = new Map(active.map((item) => [taskKey(item), item]));
-  const ordered = useMemo(() => {
+  const tasks = useMemo(() => {
     const rank = new Map(preferredOrder.map((key, index) => [key, index]));
     const position = (task: OverviewTask) => rank.get(taskKey(task)) ?? preferredOrder.length;
     return [...trackedTasks].sort((left, right) => position(left) - position(right));
   }, [trackedTasks, preferredOrder]);
-  const tasks = catalogId ? ordered.filter((task) => current.has(taskKey(task))) : ordered;
 
   function changeLayout(next: OverviewLayout) {
     setLayout(next);

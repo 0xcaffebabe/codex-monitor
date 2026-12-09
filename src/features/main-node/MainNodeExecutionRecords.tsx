@@ -127,7 +127,7 @@ export function MainNodeExecutionRecords({
                         onOpen({ workspaceId, sessionId, workspaceName });
                       }}
                     >
-                      {title}
+                      <span title={title}>{title}</span>
                       <ChevronRight size={16} aria-hidden="true" />
                     </button>
                   ) : (

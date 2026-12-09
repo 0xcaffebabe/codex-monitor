@@ -172,6 +172,20 @@
   scrollbar-width: thin;
 }
 
+.new-session-detail[data-center-composer] .timeline-column {
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  scroll-padding-block: 16px;
+}
+
+.new-session-detail[data-center-composer] .new-session-composer {
+  margin-block: auto;
+  max-height: none;
+  overflow: visible;
+  padding-block: 16px;
+  border-top: 0;
+}
+
 .new-session-permission,
 .new-session-branch {
   display: grid;

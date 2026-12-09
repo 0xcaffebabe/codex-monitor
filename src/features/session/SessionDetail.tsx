@@ -1,5 +1,5 @@
 import { TriangleAlert } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useState, type ReactNode, type RefObject } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
 import { cx } from '../../shared/format';
 import { markdownExcerpt } from '../../shared/ui/markdown-excerpt';
@@ -31,19 +31,40 @@ export function NewSessionDetail({
   onBack,
   activeSessions,
   title = '新建会话',
+  centerComposer = false,
 }: {
   user: User;
   options: NewSessionOptions;
   onBack: () => void;
   activeSessions?: AttentionSession[];
   title?: string;
+  centerComposer?: boolean;
 }) {
   const mobile = useMediaQuery('(max-width: 760px)');
+  const body = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const viewport = window.visualViewport;
+    const element = body.current;
+    if (!mobile || !centerComposer || !viewport || !element) return;
+    const fit = () => {
+      const available = viewport.offsetTop + viewport.height - element.getBoundingClientRect().top;
+      element.style.maxHeight = `${Math.max(0, available)}px`;
+    };
+    fit();
+    viewport.addEventListener('resize', fit);
+    viewport.addEventListener('scroll', fit);
+    return () => {
+      viewport.removeEventListener('resize', fit);
+      viewport.removeEventListener('scroll', fit);
+      element.style.removeProperty('max-height');
+    };
+  }, [centerComposer, mobile]);
+
   return (
-    <section className="detail-panel new-session-detail" aria-label={title}>
+    <section className="detail-panel new-session-detail" data-center-composer={centerComposer || undefined} aria-label={title}>
       <DetailHeader creationTitle={title} onBack={onBack} mobile={mobile} />
       <div className="detail-layout">
-        <div className={cx('timeline-column', user.role === 'admin' && 'with-composer')}>
+        <div ref={body} className={cx('timeline-column', user.role === 'admin' && 'with-composer')}>
           {user.role === 'admin' ? (
             <NewSessionComposer user={user} {...options} activeSessions={activeSessions} />
           ) : (

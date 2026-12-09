@@ -2,6 +2,7 @@ import { Ellipsis, History, Menu, Settings2 } from 'lucide-react';
 import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
+import type { ManagedWorkspace } from '../../workspaces';
 import { openWorkspaceSession } from '../../workspace-scope';
 import { useAttention } from '../attention/useAttention';
 import {
@@ -10,6 +11,7 @@ import {
   type WorkspaceAction,
 } from '../workspace/WorkspaceActions';
 import { useWorkspaceRunningSessions } from '../workspace/useSessionList';
+import type { WorkspaceSession } from '../workspace/session-list-model';
 import { ClientManager } from '../workspaces/ClientManager';
 import type { WorkspacesModel } from '../workspaces/useWorkspaces';
 
@@ -116,12 +118,14 @@ export function MainNodeShortcutDialogs({
   model,
   action,
   onClose,
+  onContinue,
 }: {
   user: User;
   workspaceId: string;
   model: WorkspacesModel;
   action?: WorkspaceAction;
   onClose: () => void;
+  onContinue: (workspace: ManagedWorkspace, session: WorkspaceSession) => void;
 }) {
   const { groups } = useAttention(model.workspaces, user.id, action === 'new');
   const running = useWorkspaceRunningSessions(model.workspaces, { enabled: model.managing, pageSize: 1 });
@@ -138,7 +142,7 @@ export function MainNodeShortcutDialogs({
         onCreated={(workspace, sessionId, foreground) => {
           if (foreground) openWorkspaceSession(workspace.id, sessionId);
         }}
-        onContinue={(workspace, session) => openWorkspaceSession(workspace.id, session.id)}
+        onContinue={onContinue}
       />
     </>
   );

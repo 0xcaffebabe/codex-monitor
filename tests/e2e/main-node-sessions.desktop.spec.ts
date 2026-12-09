@@ -374,6 +374,9 @@ test('Main Node rolls up every execution page before filtering and sorting paren
   await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
   await expect(metadata(pane).getByText('进行中', { exact: true })).toBeVisible();
   complete(later, ids.modern, now - 3 * minute);
+  await expect(metadata(pane).getByText('已完成', { exact: true })).toBeVisible();
+  await expect(metadata(pane).locator('time')).toHaveAttribute('datetime', timestamp(progressTime));
+  await pane.getByRole('button', { name: '移出全览', exact: true }).click();
   await expect(pane).toHaveCount(0);
   await expect(overview.getByText('暂无运行中的主会话。')).toBeVisible();
   expect(reads).toEqual([]);
