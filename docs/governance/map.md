@@ -68,7 +68,7 @@ flowchart TD
 | Main Node 托管等待与续跑 | ManagedTurnWaits / Server monitor.sqlite，现有 Client 消息队列 | 登记和去重绑定发起会话。续跑复用同一请求 ID，并在发送前核对配置与凭据 |
 | Main Node 完成汇总 | MainNodeTasks / Server monitor.sqlite | 已核验的来源轮次绑定目标工作空间和请求 ID。用精确回执、终态和续跑链决定发布时间，暂缓结果持久化至原队列和网页去重收据 |
 | Main Node 配置 | MainNodeStore / Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。网页任务台和 Lark 默认创建读取同一配置，提交前复核配置版本 |
-| Main Node 父会话活动 | Server 批量查询的展示数据 | 来源项目与关联目标遵循既有可见范围。列表筛选、排序与详情采用目标状态和时间。控制、审批与托管等待继续读原始轮次 |
+| Main Node 父会话活动 | Server 批量查询与共用展示规则 | 来源项目与关联目标遵循既有可见范围。列表筛选采用汇总状态。展示与排序使用活跃父会话的自身时间，其余状态使用最新有效子会话时间并回退到父会话时间。控制、审批与托管等待继续读原始轮次 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |

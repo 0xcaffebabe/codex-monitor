@@ -84,11 +84,12 @@ export function mainNodeSessionPresentation<T extends { status?: import('./types
   session: T,
   activity?: MainNodeExecutionActivity,
 ) {
+  const parentActive = session.status === 'running' || session.status === 'waiting';
   return activity
     ? {
         ...session,
         status: activity.running ? 'running' as const : session.status,
-        updatedAt: activity.updatedAt ?? session.updatedAt,
+        updatedAt: parentActive ? session.updatedAt : (activity.updatedAt ?? session.updatedAt),
       }
     : session;
 }
