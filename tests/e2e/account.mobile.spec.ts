@@ -17,17 +17,20 @@ test('settings tabs can be swiped and tapped at 320 pixels', async ({
   await expect(accounts).not.toBeInViewport();
 
   const { x, y, width, height } = (await tabs.boundingBox())!;
+  const start = { x: x + width - 20, y: y + height / 2 };
+  const swipeDistance = width - 40;
   const touch = await page.context().newCDPSession(page);
   try {
-    await touch.send('Input.synthesizeScrollGesture', {
-      x: Math.round(x + width - 20),
-      y: Math.round(y + height / 2),
-      xDistance: -220,
-      speed: 800,
-      gestureSourceType: 'touch',
-      repeatCount: 2,
-      repeatDelayMs: 100,
-    });
+    for (let swipe = 0; swipe < 3; swipe += 1) {
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+      for (const fraction of [1 / 3, 2 / 3, 1]) {
+        await touch.send('Input.dispatchTouchEvent', {
+          type: 'touchMove',
+          touchPoints: [{ x: start.x - swipeDistance * fraction, y: start.y }],
+        });
+      }
+      await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    }
   } finally {
     await touch.detach();
   }
