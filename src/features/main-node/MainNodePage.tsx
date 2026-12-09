@@ -1,4 +1,4 @@
-import { PanelsLeftBottom, Plus } from 'lucide-react';
+import { GitMerge, PanelsLeftBottom, Plus } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
 import type { AttentionSession } from '../../attention-types';
 import {
@@ -33,6 +33,7 @@ import { useWorkspaces } from '../workspaces/useWorkspaces';
 import { sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { MainNodeExecutionDetail, MainNodeExecutionRecords, MainNodeExecutionTrigger } from './MainNodeExecutionRecords';
 import { MainNodeLinkedOverview } from './MainNodeLinkedOverview';
+import { MainNodeMergeDialog } from './MainNodeMergeDialog';
 import { MainNodeOverview } from './MainNodeOverview';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcutDialogs, MainNodeShortcuts } from './MainNodeShortcuts';
@@ -324,6 +325,7 @@ function MainNodeWorkspace({
     ? sessionExecutionCount(listed, online, list.cached)
     : { count: selected ? counts.counts[selected] : undefined, state: counts.state };
   const executionActivity = listed ? listed.executionActivity : selected ? counts.activities[selected] : undefined;
+  const managingSessionId = listed?.managingSessionId ?? (selected ? counts.counts[selected]?.managingSessionId : undefined);
   const [selectedExecution, setSelectedExecution] = useState<{ mainId: string; execution: ExecutionSelection }>();
   const execution = selectedExecution && selectedExecution.mainId === selected ? selectedExecution.execution : undefined;
   const recordsInSheet = useMediaQuery('(max-width: 1100px)');
@@ -429,6 +431,8 @@ function MainNodeWorkspace({
               activeSessions={list.activeSessions}
               executionCount={executionCount}
               executionActivity={executionActivity}
+              managingSessionId={managingSessionId}
+              sessionLink={link}
               canSend={canSend}
               composeUrl={composeUrl}
               notify={notify}
@@ -590,6 +594,8 @@ function MainNodeDetail({
   activeSessions,
   executionCount,
   executionActivity,
+  managingSessionId,
+  sessionLink,
   canSend,
   composeUrl,
   notify,
@@ -610,6 +616,8 @@ function MainNodeDetail({
   activeSessions: AttentionSession[];
   executionCount: ExecutionCountProps;
   executionActivity?: MainNodeExecutionActivity;
+  managingSessionId?: string;
+  sessionLink: (id: string) => string;
   canSend: boolean;
   composeUrl: string;
   notify: (message: string) => void;
@@ -621,6 +629,8 @@ function MainNodeDetail({
   onMessageSent: () => void;
 }) {
   const online = !!workspace?.online;
+  const [mergeOpen, setMergeOpen] = useState(false);
+  const [recordsRefresh, setRecordsRefresh] = useState(0);
   const scopeError = detail.page && !page ? '此会话不属于当前 Main Node 项目。' : '';
   const refresh = () => {
     if (online) void detail.loadDetail(sessionId);
@@ -659,7 +669,27 @@ function MainNodeDetail({
           onMessageSent();
         }}
         notify={notify}
-        headerActions={headerActions}
+        headerActions={(headerActions || managingSessionId) && (
+          <>
+            {headerActions}
+            {managingSessionId && (
+              <a className="main-node-merged-link" href={sessionLink(managingSessionId)}
+                onClick={(event) => follow(event, sessionLink(managingSessionId))}>
+                已交接 · 打开负责会话
+              </a>
+            )}
+          </>
+        )}
+        menuActions={page && readExecutionRecords && canSend && !page.session.archived && !managingSessionId
+          ? (close) => (
+            <button type="button" aria-haspopup="dialog" onClick={() => {
+              close();
+              setMergeOpen(true);
+            }}>
+              <GitMerge size={16} aria-hidden="true" />
+              接手主会话
+            </button>
+          ) : undefined}
       />
       {page && (
         <MainNodeExecutionRecords
@@ -667,9 +697,25 @@ function MainNodeDetail({
           sessionId={sessionId}
           online={online}
           enabled={readExecutionRecords}
+          refreshVersion={recordsRefresh}
           executionCount={executionCount}
           sheet={recordsSheet}
           onOpen={onOpenExecution}
+        />
+      )}
+      {page && readExecutionRecords && mergeOpen && (
+        <MainNodeMergeDialog
+          revision={target.revision}
+          recipient={page.session}
+          workspaceName={workspace?.name ?? target.workspaceId}
+          onClose={() => setMergeOpen(false)}
+          onCommitted={() => {
+            setRecordsRefresh((value) => value + 1);
+            refresh();
+            onMessageSent();
+          }}
+          sourceLink={sessionLink}
+          onOpenSource={(id) => navigateMainNode(sessionLink(id))}
         />
       )}
     </>

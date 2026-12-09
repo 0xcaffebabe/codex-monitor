@@ -61,6 +61,7 @@ export function MainNodeExecutionRecords({
   sessionTitle,
   online,
   enabled = true,
+  refreshVersion,
   sheet,
   executionCount,
   onOpen,
@@ -70,6 +71,7 @@ export function MainNodeExecutionRecords({
   sessionTitle?: string;
   online: boolean;
   enabled?: boolean;
+  refreshVersion?: number;
   sheet?: { open: boolean; onClose: () => void };
   executionCount: ExecutionCountProps;
   onOpen: (execution: ExecutionSelection) => void;
@@ -80,6 +82,7 @@ export function MainNodeExecutionRecords({
     sessionId,
     online,
     enabled && (!sheet || sheet.open),
+    refreshVersion,
   );
   const records = snapshot?.records ?? [];
   const issues = snapshot?.deliveryIssues ?? [];
@@ -101,11 +104,12 @@ export function MainNodeExecutionRecords({
       {messages[state] && <p role="status">{messages[state]}</p>}
       {!!issues.length && (
         <ul aria-label="投递状态">
-          {issues.map(({ requestId, workspaceName, originTurnId, state }) => (
-            <li key={requestId} className="main-node-record main-node-record-issue">
+          {issues.map(({ requestId, workspaceName, originTurnId, originSessionId, state }) => (
+            <li key={workspaceName + ':' + requestId} className="main-node-record main-node-record-issue">
               <strong>{deliveryStatus[state]} · {workspaceName}</strong>
               <span>请求 {requestId}</span>
-              <span>主轮次 {originTurnId}</span>
+              {originSessionId && <span>来源主会话 {originSessionId}</span>}
+              <span>{originSessionId ? '来源轮次' : '主轮次'} {originTurnId}</span>
             </li>
           ))}
         </ul>
@@ -200,10 +204,11 @@ export function MainNodeExecutionRecords({
                     <details className="main-node-record-dispatches">
                       <summary>投递和轮次</summary>
                       <ol>
-                        {dispatches.map(({ requestId, originTurnId, turnId }) => (
+                        {dispatches.map(({ requestId, originTurnId, originSessionId, turnId }) => (
                           <li key={requestId}>
                             <span>请求 {requestId}</span>
-                            <span>主轮次 {originTurnId}</span>
+                            {originSessionId && <span>来源主会话 {originSessionId}</span>}
+                            <span>{originSessionId ? '来源轮次' : '主轮次'} {originTurnId}</span>
                             <span>{turnId ? `执行轮次 ${turnId}` : '执行轮次待确认'}</span>
                           </li>
                         ))}

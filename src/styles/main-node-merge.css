@@ -1,0 +1,64 @@
+.main-node-merge-dialog .session-reference-state {
+  gap: 4px;
+}
+
+.main-node-merged-link {
+  color: var(--accent);
+  font-size: var(--font-meta);
+  padding: 6px;
+}
+
+.main-node-merge-dialog .session-reference-filters > .session-reference-meta {
+  align-content: center;
+}
+
+.main-node-merge-summary {
+  overflow-wrap: anywhere;
+}
+
+.main-node-merge-summary h3 {
+  margin: 0 0 12px;
+  font-size: 16px;
+}
+
+.main-node-merge-summary dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+}
+
+.main-node-merge-summary dl > div {
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 12px;
+}
+
+.main-node-merge-summary dt,
+.main-node-merge-summary small {
+  color: var(--muted);
+  font-size: var(--font-meta);
+}
+
+.main-node-merge-summary dd {
+  margin: 4px 0 0;
+}
+
+.main-node-merge-summary p > svg {
+  margin-right: 6px;
+  vertical-align: middle;
+}
+
+.main-node-merge-summary > a {
+  display: block;
+  width: fit-content;
+  margin-top: 12px;
+  color: var(--accent);
+}
+
+@media (max-width: 760px) {
+  .main-node-merge-dialog .session-reference-takeover,
+  .main-node-merge-dialog > footer button {
+    min-height: 44px;
+  }
+}

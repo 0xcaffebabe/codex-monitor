@@ -236,9 +236,12 @@ export interface CompletionNotification {
   completedAt: number;
   status?: 'completed' | 'failed';
   mainNode?: MainNodeCompletion;
+  managingSession?: MainNodeManagingSession;
 }
+export type MainNodeManagingSession = { workspaceId: string; projectId: string; sessionId: string };
 export interface MainNodeCompletion {
   turnId: string;
+  origin?: { sessionId: string; turnId: string };
   issueCount: number;
   issues: {
     workspaceId: string;

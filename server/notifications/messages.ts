@@ -1,4 +1,4 @@
-import type { MainNodeCompletion } from '../../src/types.js';
+import type { MainNodeCompletion, MainNodeManagingSession } from '../../src/types.js';
 import { isTurnEndEvent, type NotificationEvent, type TurnEndEvent } from './events.js';
 
 const titleSegments = new Intl.Segmenter();
@@ -26,6 +26,13 @@ export function completionCardTitle({ project, title, sessionId, kind }: TurnEnd
 function metadata(label: string, value: string) {
   const text = value.replace(/\s+/g, ' ').trim().replace(/[\\`*_[\]<>~!&]/g, '\\$&');
   return `**${label}** ${text}`;
+}
+
+export function mainNodeManagementLink(publicUrl: string, { workspaceId, projectId, sessionId }: MainNodeManagingSession) {
+  if (!publicUrl) return '';
+  const url = new URL('/main-node', publicUrl);
+  url.search = new URLSearchParams({ workspace: workspaceId, project: projectId, session: sessionId }).toString();
+  return '[打开当前负责会话](<' + url.href + '>)';
 }
 
 export function notificationMessage(
@@ -69,6 +76,12 @@ export function notificationMessage(
     else url.searchParams.set('request', event.requestId);
     const label = aggregate ? '查看主会话收尾结果' : failed ? '查看失败轮次' : ended ? '查看本轮结果' : '查看会话';
     lines.push('', `[${label}](<${url.href}>)`);
+    if (aggregate?.result.origin) {
+      const { sessionId, turnId } = aggregate.result.origin;
+      url.searchParams.set('session', sessionId);
+      url.searchParams.set('result', turnId);
+      lines.push('', `[查看来源轮次](<${url.href}>)`);
+    }
   }
   if (aggregate?.result.resumeFailed) lines.push('', '主会话续跑投递失败。');
   if (aggregate?.result.issueCount) {

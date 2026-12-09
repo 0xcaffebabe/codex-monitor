@@ -32,6 +32,7 @@ export function useMainNodeExecutions(
   sessionId: string,
   online: boolean,
   enabled: boolean,
+  refreshVersion = 0,
 ) {
   const [offset, setOffset] = useState(0);
   const [snapshot, setSnapshot] = useState<Snapshot>();
@@ -85,7 +86,7 @@ export function useMainNodeExecutions(
       clearInterval(timer);
       controller.abort();
     };
-  }, [enabled, offset, online, revision, sessionId]);
+  }, [enabled, offset, online, refreshVersion, revision, sessionId]);
 
   const current = snapshot?.offset === offset ? snapshot : undefined;
   return {

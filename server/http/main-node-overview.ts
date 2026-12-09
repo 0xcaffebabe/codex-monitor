@@ -13,6 +13,7 @@ import {
 } from '../../src/control-types.js';
 import type { Session } from '../../src/types.js';
 import type { TurnWaitResult } from '../turn-waits/protocol.js';
+import type { MainNodeOwnership } from '../main-node-merge.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
 
 export type ExecutionGateway = Pick<WorkspaceGateway, 'list' | 'requestJson'>;
@@ -28,9 +29,11 @@ export type ExecutionBindings = {
 export type MainNodeOverviewServices = {
   dispatches: (workspaceId: string, sessionIds: string[]) => OverviewDispatch[];
   waiting: (target: MainNodeTarget, sessionIds: string[]) => Map<string, Set<string>>;
+  ownership?: (target: MainNodeTarget) => MainNodeOwnership;
 };
 export type OverviewDispatch = {
   parentId: string;
+  originSessionId?: string;
   originTurnId: string;
   result: TurnWaitResult;
 };
@@ -79,7 +82,7 @@ type ReadSummaries = (addresses: ExecutionAddress[], signal: AbortSignal) => Pro
 }>;
 
 export async function readMainNodeOverview({
-  gateway, authorize, target, parents, bindings, dispatches, waiting, query, signal, summaries, progress,
+  gateway, authorize, target, parents, bindings, dispatches, waiting, query, signal, summaries, progress, ownership,
 }: {
   gateway: ExecutionGateway;
   authorize: Grant;
@@ -88,6 +91,7 @@ export async function readMainNodeOverview({
   bindings: ExecutionBindings;
   dispatches: OverviewDispatch[];
   waiting: Map<string, Set<string>>;
+  ownership?: MainNodeOwnership;
   query: { q: string; filter: MainNodeOverviewFilter; limit: number };
   signal: AbortSignal;
   summaries: ReadSummaries;
@@ -212,6 +216,7 @@ export async function readMainNodeOverview({
           ? { count: children.length, limited: !associationsComplete }
           : undefined,
         executionActivity: activity,
+        managingSessionId: ownership?.origins(parent.id).length === 0 ? ownership.managerOf(parent.id) : undefined,
       },
       children, active, blocker, pendingCount, matchedChild, associationsComplete, deliveryFailure, unconfirmedDelivery,
       managedWaiting,

@@ -35,6 +35,7 @@
 @import './styles/git-diff.css';
 @import './styles/git-branches.css';
 @import './styles/session-reference.css';
+@import './styles/main-node-merge.css';
 @import './styles/composer-tools.css';
 @import './styles/project-files.css';
 @import './styles/attention.css';

@@ -5,7 +5,10 @@ import type { Config } from './config.js';
 import { installAccountApi } from './http/account-api.js';
 import { installFrontend } from './http/frontend.js';
 import { installMainNodeRoutes } from './http/main-node-routes.js';
+import { installMainNodeMergeRoutes } from './http/main-node-merge-routes.js';
 import { MainNodeStore, selectMainNodeProject } from './main-node.js';
+import { MainNodeMerges } from './main-node-merge.js';
+import { MainNodeHandoffs } from './main-node-merge-delivery.js';
 import { WorkspaceGateway } from './workspaces/gateway.js';
 import { NotificationService } from './notifications/service.js';
 import { MainNodeTasks } from './notifications/main-node-tasks.js';
@@ -33,17 +36,35 @@ export function createMonitorServer(
   notifications.turnWaits = turnWaits;
   gateway.onWorkspaceDisconnected = (workspaceId) => turnWaits.disconnected(workspaceId);
   const mainNode = new MainNodeStore(auth.db, () => gateway.list(false));
+  const merges = new MainNodeMerges(auth.db);
   const mcpCredentials = new McpCredentials(auth.db);
   const managedWaits = new ManagedTurnWaits(auth.db, turnWaits, {
     target: () => mainNode.target(),
+    manager: (target, sessionId) => merges.ownership(target).managerOf(sessionId),
     identity: (credentialId) => mcpCredentials.identity(credentialId),
     reserve: (workspaceId, requestId) => mcpCredentials.reserveRequest(workspaceId, requestId, 'main-node-resume-v1'),
     deliver: createResumeDelivery(gateway),
   }, config.pollMs);
-  const mainNodeTasks = new MainNodeTasks(auth.db, turnWaits, managedWaits);
+  const mainNodeTasks = new MainNodeTasks(auth.db, turnWaits, managedWaits, (workspaceId, originId) => {
+    const target = mainNode.target();
+    if (target?.workspaceId !== workspaceId) return;
+    const sessionId = merges.ownership(target).managerOf(originId);
+    if (sessionId !== originId) return { workspaceId, projectId: target.projectId, sessionId };
+  });
+  const handoffs = new MainNodeHandoffs(merges, () => mainNode.target(), gateway, config.pollMs);
+  notifications.completions.findManagingSession = mainNodeTasks.managementAddress.bind(mainNodeTasks);
+  installMainNodeMergeRoutes(app, {
+    auth, target: () => mainNode.target(), gateway, merges,
+    checkResumes: (target, origins) => managedWaits.assertMergeReady(target, origins),
+    wake: () => {
+      handoffs.wake();
+      notifications.completions.refreshManagement();
+    },
+  });
   installMainNodeRoutes(app, auth, gateway, mainNode, {
     dispatches: (workspaceId, ids) => mainNodeTasks.overviewDispatches(workspaceId, ids),
     waiting: (target, ids) => managedWaits.overviewWaiting(target, ids),
+    ownership: (target) => merges.ownership(target),
   });
   notifications.mainNodeTasks = mainNodeTasks;
   gateway.authorizeManagedResume = (workspaceId, sessionId, requestId, userId) =>
@@ -92,9 +113,10 @@ export function createMonitorServer(
     close: () => {
       if (!closing) {
         const closeWaits = managedWaits.close();
+        const closeHandoffs = handoffs.close();
         turnWaits.close();
         gateway.close();
-        closing = Promise.all([closeMcp(), notifications.close(), closeWaits]).then(() => auth.close());
+        closing = Promise.all([closeMcp(), notifications.close(), closeWaits, closeHandoffs]).then(() => auth.close());
       }
       return closing;
     },

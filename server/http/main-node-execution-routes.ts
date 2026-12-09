@@ -20,6 +20,8 @@ import {
 import type { Session, SessionStatus } from '../../src/types.js';
 import type { WorkspaceAuth } from '../authorization.js';
 import { ControlError } from '../control-error.js';
+import { managedBindings, managedDispatches, managedExecutionLinks } from '../main-node-merge-executions.js';
+import type { MainNodeOwnership } from '../main-node-merge.js';
 import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import type { installAttentionRoute } from './attention-route.js';
@@ -562,14 +564,38 @@ export function installMainNodeExecutionRoute(
     return result('available');
   }
 
+  async function readManagementBindings(
+    source: ReturnType<typeof sourceForRevision>, ids: string[], signal: AbortSignal,
+    ownership: MainNodeOwnership | undefined, includeTargets: boolean, includeUnresolved = false,
+  ) {
+    const transferred = ownership?.hasTransfers;
+    const origins = transferred ? [...new Set(ids.flatMap((id) => ownership.origins(id)))] : ids;
+    const bindings = await readBindings(source, origins, signal, includeTargets || !!transferred, includeUnresolved);
+    const originalDispatches = (transferred || includeUnresolved)
+      ? overview.dispatches(source.saved.workspaceId, origins)
+      : [];
+    const dispatches = transferred ? managedDispatches(ownership, originalDispatches) : originalDispatches;
+    return {
+      bindings: transferred ? managedBindings(ownership, ids, bindings, dispatches) : bindings,
+      dispatches,
+      origins,
+    };
+  }
+
   async function readCounts(
     source: ReturnType<typeof sourceForRevision>,
     ids: string[],
     signal: AbortSignal,
     includeActivity: boolean,
     includeProjects = false,
+    ownership = overview.ownership?.(source.saved),
   ): Promise<MainNodeExecutionCounts> {
-    const { counts, state, targets } = await readBindings(source, ids, signal, includeActivity);
+    const { bindings: { counts, state, targets } } =
+      await readManagementBindings(source, ids, signal, ownership, includeActivity);
+    if (ownership?.hasTransfers) for (const id of ids) {
+      const manager = ownership.managerOf(id);
+      if (manager !== id) counts[id] = { count: 0, limited: false, managingSessionId: manager };
+    }
     if (state !== 'available') return { state };
     if (!includeActivity) return { state, counts };
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
@@ -646,6 +672,7 @@ export function installMainNodeExecutionRoute(
           executionCount: executions.state === 'available' ? executions.counts[session.id] : undefined,
           executionActivity: activity,
           executionProjects: executions.state === 'available' ? executions.projects?.[session.id] : undefined,
+          managingSessionId: executions.state === 'available' ? executions.counts[session.id]?.managingSessionId : undefined,
         };
         return { row, active: display.status === 'running' || !!session.hasPendingApproval, updatedAt: display.updatedAt };
       });
@@ -670,12 +697,20 @@ export function installMainNodeExecutionRoute(
         if (result.status !== 200 || !z.object({ source: z.object({ available: z.literal(true) }) }).safeParse(result.body).success)
           throw new OperationError('主会话索引暂不可读。', 503);
       }
-      const bindings = await readBindings(source, ids, signal, true, true);
+      const ownership = overview.ownership?.(source.saved);
+      const { bindings, dispatches, origins } = await readManagementBindings(source, ids, signal, ownership, true, true);
+      const originalWaiting = overview.waiting(source.saved, origins);
+      const waiting = new Map<string, Set<string>>();
+      for (const [origin, children] of originalWaiting) {
+        const manager = ownership?.managerOf(origin) ?? origin;
+        const combined = waiting.get(manager) ?? new Set<string>();
+        for (const child of children) combined.add(child);
+        waiting.set(manager, combined);
+      }
       const role = source.authorize()?.user.role;
       const page = await readMainNodeOverview({
-        gateway, authorize: source.authorize, target: source.saved, parents, bindings,
-        dispatches: overview.dispatches(source.saved.workspaceId, ids),
-        waiting: overview.waiting(source.saved, ids),
+        gateway, authorize: source.authorize, target: source.saved, parents, bindings, dispatches, waiting,
+        ownership,
         query: parsed.data, signal,
         summaries: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'summary'),
         progress: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'progress'),
@@ -698,45 +733,58 @@ export function installMainNodeExecutionRoute(
       if (!workspace) return { state: 'source-unavailable' };
       if (!workspace.online) return { state: 'source-offline' };
       let includeDispatches = !!query.data.includeDispatches;
-      const dispatches = includeDispatches
-        ? overview.dispatches(saved.workspaceId, [id])
-        : [];
-      const request = (offset: number) => gateway.requestJson(
-        saved.workspaceId, authorize, 'GET', sourcePagePath(id, saved.projectPath, offset, includeDispatches),
+      const ownership = overview.ownership?.(saved);
+      const transferred = ownership?.hasTransfers;
+      const origins = transferred ? ownership.origins(id) : [id];
+      const originalDispatches = (includeDispatches || transferred) ? overview.dispatches(saved.workspaceId, origins) : [];
+      const dispatches = transferred ? managedDispatches(ownership, originalDispatches) : originalDispatches;
+      if (transferred && !origins.length)
+        return { state: 'available', records: [], hasMore: false, limited: false };
+      if (transferred) includeDispatches = true;
+      const request = (origin: string, offset: number) => gateway.requestJson(
+        saved.workspaceId, authorize, 'GET', sourcePagePath(origin, saved.projectPath, offset, includeDispatches),
         undefined, signal,
       );
-      const readPage = async (offset: number) => {
-        let response = await request(offset);
+      const readPage = async (origin: string, offset: number) => {
+        let response = await request(origin, offset);
         if (response.status === 400 && includeDispatches) {
           includeDispatches = false;
-          response = await request(offset);
+          response = await request(origin, offset);
         }
         return response;
       };
-      const start = dispatches.length ? 0 : query.data.offset;
-      const response = await readPage(start);
+      const gather = transferred || dispatches.length > 0;
+      const start = gather ? 0 : query.data.offset;
+      const response = await readPage(id, start);
       confirm();
       if (response.status === 403)
         throw new OperationError('此会话不属于当前 Main Node 项目。', 403);
       if (!sourceWorkspace()?.online) return { state: 'source-offline' };
       if (response.status === 404) return { state: 'source-upgrade' };
       const parsed = sourcePage.safeParse(response.body);
-      if (response.status !== 200 || !parsed.success || (!parsed.data.page && !dispatches.length))
+      if (response.status !== 200 || !parsed.success || (!parsed.data.page && !transferred && !dispatches.length))
         return { state: 'source-unavailable' };
       let { links, hasMore, limited } = parsed.data.page ?? { links: [], hasMore: false, limited: true };
-      if (dispatches.length) {
-        for (let offset = MAIN_NODE_EXECUTION_PAGE_SIZE; hasMore && offset <= 4096; offset += MAIN_NODE_EXECUTION_PAGE_SIZE) {
-          const next = await readPage(offset);
-          const page = sourcePage.safeParse(next.body);
-          if (next.status !== 200 || !page.success || !page.data.page) {
-            limited = true;
-            break;
+      if (gather) {
+        const byOrigin = new Map([[id, links]]);
+        for (const origin of origins) {
+          const original = origin === id ? links : [];
+          byOrigin.set(origin, original);
+          let more = origin === id ? hasMore : true;
+          for (let offset = origin === id ? MAIN_NODE_EXECUTION_PAGE_SIZE : 0;
+            more && offset <= 4096; offset += MAIN_NODE_EXECUTION_PAGE_SIZE) {
+            const next = await readPage(origin, offset);
+            const page = sourcePage.safeParse(next.body);
+            if (next.status !== 200 || !page.success || !page.data.page) break;
+            original.push(...page.data.page.links);
+            more = page.data.page.hasMore;
+            limited ||= page.data.page.limited;
           }
-          links.push(...page.data.page.links);
-          hasMore = page.data.page.hasMore;
-          limited ||= page.data.page.limited;
+          limited ||= more;
         }
-        const records = mergeDispatches(links, dispatches);
+        const records = transferred
+          ? managedExecutionLinks(ownership, id, byOrigin, dispatches)
+          : mergeDispatches(links, dispatches);
         hasMore = query.data.offset + MAIN_NODE_EXECUTION_PAGE_SIZE < records.length;
         links = records.slice(query.data.offset, query.data.offset + MAIN_NODE_EXECUTION_PAGE_SIZE);
         limited ||= dispatches.some(({ result }) => result.deliveryState !== 'succeeded' &&
@@ -744,13 +792,13 @@ export function installMainNodeExecutionRoute(
       }
       const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
       const deliveryIssues = query.data.offset === 0
-        ? dispatches.flatMap(({ originTurnId, result }) => {
+        ? dispatches.flatMap(({ originTurnId, originSessionId, result }) => {
             if (result.deliveryState === 'succeeded' && result.sessionId) return [];
             const state = result.status === 'delivery_failed' ? 'failed' as const
               : result.status === 'cancelled' ? 'cancelled' as const
               : result.status === 'offline' ? 'offline' as const : 'unconfirmed' as const;
             return [{
-              state, requestId: result.requestId, originTurnId,
+              state, requestId: result.requestId, originTurnId, originSessionId,
               workspaceName: workspaces.get(result.workspaceId)?.name ?? result.workspaceId,
             }];
           })

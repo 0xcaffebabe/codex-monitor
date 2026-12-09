@@ -66,9 +66,10 @@ flowchart TD
 | 用户、密码、登录设备、审计 | Server AuthStore / monitor.sqlite | 设备到期、撤销和角色变更必须在执行时复核 |
 | MCP token 和请求指纹 | McpCredentials / Server monitor.sqlite | 管理员换发或撤销，Server 按当前凭据签发工作空间授权。Client 保存执行回执 |
 | MCP 投递与轮次等待 | TurnWaits / Server monitor.sqlite，Client control_requests | 原生回执和精确轮次记录确认归属。上报提交后唤醒订阅，断线时保留已入库事实 |
-| Main Node 托管等待与续跑 | ManagedTurnWaits / Server monitor.sqlite，现有 Client 消息队列 | 登记和去重绑定发起会话。续跑复用同一请求 ID，并在发送前核对配置与凭据 |
-| Main Node 完成汇总 | MainNodeTasks / Server monitor.sqlite | 已核验的来源轮次绑定目标工作空间和请求 ID。用精确回执、终态和续跑链决定发布时间，暂缓结果持久化至原队列和网页去重收据 |
+| Main Node 托管等待与续跑 | ManagedTurnWaits / Server monitor.sqlite，现有 Client 消息队列 | 登记和去重绑定原始发起会话。续跑首次投递前解析负责会话，随后按持久的目标和请求 ID 查回执 |
+| Main Node 完成汇总 | MainNodeTasks / Server monitor.sqlite | 用原始来源与实际续跑的精确地址计算终态，发布后按当前负责会话提供跟进入口 |
 | Main Node 配置 | MainNodeStore / Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。网页任务台和 Lark 默认创建读取同一配置，提交前复核配置版本 |
+| Main Node 管理归属与交接 | MainNodeMerges / Server monitor.sqlite，MainNodeHandoffs 与原 Client 消息队列 | 在已核验的工作空间、项目 ID 和路径内持久化交接方向。写入归属、交接请求和审计使用一个事务。交接消息查询原回执后进入队列 |
 | Main Node 父会话活动 | Server 批量查询与共用展示规则 | 来源项目与关联目标遵循既有可见范围。列表筛选采用汇总状态。展示与排序使用活跃父会话的自身时间，其余状态使用最新有效子会话时间并回退到父会话时间。控制、审批与托管等待继续读原始轮次 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |

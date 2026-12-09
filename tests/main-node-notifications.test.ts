@@ -17,6 +17,83 @@ import type { ManagedTurnWaits } from '../server/turn-waits/managed.js';
 import type { TurnDelivery, TurnWaitTarget, WorkspaceTurn } from '../server/turn-waits/protocol.js';
 import { TurnWaits } from '../server/turn-waits/service.js';
 
+test('a migrated final continuation publishes one completion with separate managed and original addresses', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY); INSERT INTO monitor_workspaces VALUES ('main'), ('child')");
+  const root = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
+  const resume = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
+  const manager = { workspaceId: 'main', projectId: randomUUID(), sessionId: randomUUID() };
+  const requestId = randomUUID();
+  const work = { workspaceId: 'child', sessionId: randomUUID(), requestId: randomUUID(), turnId: randomUUID() };
+  const workspace = { id: 'main', name: 'isolated Main Node' };
+  const waits = new TurnWaits(db, () => 'online');
+  const tasks = new MainNodeTasks(db, waits, {
+    notificationBatches: ({ turnId }) => turnId === root.turnId ? [{
+      state: 'ready', targets: [work],
+      resumes: [{ seq: 1, requestId, reason: 'all_terminal', state: 'unknown', sessionId: resume.sessionId }],
+    }] : [],
+    notificationOrigin: (turn, id) => turn.sessionId === resume.sessionId && id === requestId ? root : undefined,
+  }, (_workspaceId, originId) => originId === root.sessionId ? manager : undefined);
+  const cards: string[] = [];
+  const service = new NotificationService(db, 60_000, async (url, init) => {
+    if (new URL(String(url)).pathname.includes('/auth/'))
+      return Response.json({ code: 0, tenant_access_token: 'isolated', expire: 7200 });
+    cards.push(JSON.parse(String(init?.body)).content);
+    return Response.json({ code: 0, data: { message_id: 'om_test', chat_id: 'oc_test' } });
+  });
+  service.turnWaits = waits;
+  service.mainNodeTasks = tasks;
+  service.completions.findManagingSession = tasks.managementAddress.bind(tasks);
+  t.after(async () => { waits.close(); await service.close(); db.close(); });
+
+  await service.configure({
+    enabled: true, completionMode: 'watched', appId: 'cli_fixture', appSecret: 'fixture',
+    replyOpenIds: ['ou_fixture'], publicUrl: 'https://monitor.example.invalid/',
+  });
+  service.store.watch(manager.workspaceId, manager.sessionId, true);
+  const occurredAt = Date.now();
+  const event = (turn: WorkspaceTurn): TurnEndEvent => ({
+    kind: 'session.completed', sessionId: turn.sessionId, turnId: turn.turnId,
+    title: 'isolated turn', project: 'fixture', occurredAt, summary: 'fixture only',
+  });
+  const notify = (events: TurnEndEvent[], receipts: TurnDelivery[] = []) => {
+    assert.ok(service.receive(workspace, {
+      revision: service.policy().revision, events, monitorError: '', turnWait: { receipts },
+    }));
+  };
+  waits.begin(work, work.sessionId);
+  waits.recordDelivery(work.workspaceId, { ...work, state: 'succeeded' });
+  waits.begin({ workspaceId: 'main', requestId }, resume.sessionId);
+  tasks.begin(root, work);
+  notify([event(root)]);
+  await service.poll();
+  assert.equal(service.completions.snapshot().notifications.length, 0);
+  waits.recordOutcome(work.workspaceId, { ...work, status: 'completed', finishedAt: occurredAt });
+  notify([], [{ requestId, sessionId: resume.sessionId, state: 'unknown' }]);
+  await service.poll();
+  assert.equal(service.completions.snapshot().notifications.length, 0);
+  assert.equal(cards.length, 0);
+  notify([event(resume)], [{ ...resume, requestId, state: 'succeeded' }]);
+  await service.poll();
+  const notices = service.completions.snapshot().notifications;
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0]!.sessionId, resume.sessionId);
+  assert.deepEqual(notices[0]!.managingSession, manager);
+  assert.equal(notices[0]!.mainNode?.turnId, resume.turnId);
+  assert.deepEqual(notices[0]!.mainNode?.origin, { sessionId: root.sessionId, turnId: root.turnId });
+  assert.equal(cards.length, 1);
+  assert.ok(cards[0]!.includes('/main-node?workspace=main'));
+  assert.ok(cards[0]!.includes('session=' + manager.sessionId));
+  assert.ok(cards[0]!.includes('session=' + resume.sessionId));
+  assert.ok(cards[0]!.includes('result=' + resume.turnId));
+  assert.ok(cards[0]!.includes('session=' + root.sessionId));
+  assert.ok(cards[0]!.includes('result=' + root.turnId));
+  notify([event(resume), event(root)]);
+  await service.poll();
+  assert.equal(service.completions.snapshot().notifications.length, 1);
+  assert.equal(cards.length, 1);
+});
+
 test('a staged Main Node result survives restart and out-of-order exact outcomes, interruptions and cancellation', async (t) => {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY);
@@ -288,7 +365,7 @@ test('managed summaries retain failures selected across batches and exact execut
   const root = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
   const resume = { ...root, turnId: randomUUID() };
   const final = { ...root, turnId: randomUUID() };
-  const origins = new Map<string, string>();
+  const origins = new Map<string, WorkspaceTurn>();
   const batches = new Map<string, ReturnType<ManagedTurnWaits['notificationBatches']>>();
   const tasks = new MainNodeTasks(db, waits, {
     notificationBatches: ({ turnId }) => batches.get(turnId) ?? [],
@@ -338,8 +415,8 @@ test('managed summaries retain failures selected across batches and exact execut
       turnId: next?.turnId,
       state: next ? 'succeeded' : 'failed',
     });
-    origins.set(requestId, origin.turnId);
-    return { seq, requestId, reason: 'all_terminal', state: next ? 'sent' : 'failed' } as const;
+    origins.set(requestId, origin);
+    return { seq, requestId, sessionId: origin.sessionId, reason: 'all_terminal', state: next ? 'sent' : 'failed' } as const;
   };
   batches.set(root.turnId, [
     { state: 'ready', targets: [created], resumes: [continuation(root, 1, resume)] },

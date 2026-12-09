@@ -1,6 +1,8 @@
 import type { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
-import type { CompletionNotification, CompletionNotificationSnapshot, MainNodeCompletion } from '../../src/types.js';
+import type {
+  CompletionNotification, CompletionNotificationSnapshot, MainNodeCompletion, MainNodeManagingSession,
+} from '../../src/types.js';
 import { notificationKey, type BrowserTurnEnd, type TurnEndEvent } from './events.js';
 
 /** Ordinary notices are process-local. A deferred Main Node result survives publication and restart. */
@@ -10,6 +12,7 @@ export class CompletionNotifications {
   private revision = 0;
   private pending = new Map<number, CompletionNotification>();
   private listeners = new Set<(snapshot?: CompletionNotificationSnapshot) => void>();
+  findManagingSession?: (workspaceId: string, sessionId: string, turnId?: string) => MainNodeManagingSession | undefined;
   constructor(private db: DatabaseSync) {
     db.exec(`CREATE TABLE IF NOT EXISTS browser_notification_state (
       id INTEGER PRIMARY KEY CHECK(id=1), since INTEGER NOT NULL
@@ -86,7 +89,10 @@ export class CompletionNotifications {
     return {
       generation: this.generation,
       revision: this.revision,
-      notifications: [...this.pending.values()],
+      notifications: [...this.pending.values()].map((notice) => {
+        const managingSession = this.findManagingSession?.(notice.workspaceId, notice.sessionId, notice.mainNode?.turnId);
+        return managingSession ? { ...notice, managingSession } : notice;
+      }),
     };
   }
   subscribe(listener: (snapshot?: CompletionNotificationSnapshot) => void) {
@@ -97,6 +103,9 @@ export class CompletionNotifications {
   close() {
     for (const listener of this.listeners) listener();
     this.listeners.clear();
+  }
+  refreshManagement() {
+    if (this.pending.size) this.changed();
   }
   private changed() {
     this.revision++;

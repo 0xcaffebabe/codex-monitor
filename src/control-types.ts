@@ -14,6 +14,22 @@ export type MainNodeSettings = {
   workspace: import('./workspaces').ManagedWorkspace | null;
 };
 
+export type MainNodeMergeCandidate = Pick<
+  import('./types').Session,
+  'id' | 'title' | 'cwd' | 'project' | 'preview' | 'status' | 'updatedAt' | 'archived' | 'parentId' | 'hasPendingApproval'
+>;
+export type MainNodeMergeCandidates = { candidates: MainNodeMergeCandidate[]; nextOffset: number | null };
+export type MainNodeMergeRequest = { requestId: string; sourceId: string };
+export type MainNodeMergeReceipt = MainNodeMergeRequest & {
+  recipientId: string;
+  managerId: string;
+  delivery: {
+    requestId: string;
+    state: 'pending' | 'queued' | 'succeeded' | 'failed' | 'unknown';
+    error?: string;
+  };
+};
+
 export const MAIN_NODE_EXECUTION_PAGE_SIZE = 10;
 export const MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE = 60;
 export const MAIN_NODE_EXECUTION_PREVIEW_LENGTH = 240;
@@ -30,6 +46,7 @@ export type MainNodeExecutionLink = {
   workspaceId: string;
   sessionId: string;
   originTurnId: string;
+  originSessionId?: string;
   dispatchedAt: number;
   dispatchCount: number;
   dispatches?: MainNodeDispatchReference[];
@@ -38,6 +55,7 @@ export type MainNodeExecutionLink = {
 export type MainNodeDispatchReference = {
   requestId: string;
   originTurnId: string;
+  originSessionId?: string;
   dispatchedAt: number;
   turnId?: string;
 };
@@ -76,12 +94,13 @@ export type MainNodeExecutions =
         workspaceName: string;
         requestId: string;
         originTurnId: string;
+        originSessionId?: string;
         state: 'failed' | 'cancelled' | 'offline' | 'unconfirmed';
       }[];
     }
   | MainNodeExecutionSourceUnavailable;
 
-export type MainNodeExecutionCount = { count: number; limited: boolean };
+export type MainNodeExecutionCount = { count: number; limited: boolean; managingSessionId?: string };
 export type MainNodeExecutionActivity = { running: boolean; updatedAt?: number };
 export type MainNodeExecutionProjects = { locations: string[]; total: number };
 export type MainNodeExecutionCounts =
@@ -98,6 +117,7 @@ export type MainNodeSession = import('./types').Session & {
   executionCount?: MainNodeExecutionCount;
   executionActivity?: MainNodeExecutionActivity;
   executionProjects?: MainNodeExecutionProjects;
+  managingSessionId?: string;
 };
 
 export type MainNodeOverviewFilter = 'all' | 'pending' | 'running' | 'archived';

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { DatabaseSync } from 'node:sqlite';
 import type { MainNodeTarget } from '../../src/control-types.js';
 import type { Identity } from '../authorization.js';
+import { OperationError } from '../http/operation.js';
 import { logger } from '../logger.js';
 import {
   managedWaitFingerprint,
@@ -31,6 +32,7 @@ type Attempt = {
 };
 type Services = {
   target: () => MainNodeTarget | null;
+  manager?: (target: MainNodeTarget, sessionId: string) => string;
   identity: (credentialId: string) => Identity | null;
   reserve: (workspaceId: string, requestId: string) => boolean;
   deliver: (
@@ -105,7 +107,7 @@ export class ManagedTurnWaits {
       seq INTEGER PRIMARY KEY AUTOINCREMENT, request_id TEXT UNIQUE NOT NULL,
       batch_id TEXT NOT NULL REFERENCES managed_turn_batches(batch_id) ON DELETE CASCADE,
       reason TEXT NOT NULL, state TEXT NOT NULL, prompt TEXT NOT NULL,
-      retry_at INTEGER NOT NULL DEFAULT 0, error TEXT
+      retry_at INTEGER NOT NULL DEFAULT 0, error TEXT, delivery_session_id TEXT
     );
     CREATE INDEX IF NOT EXISTS managed_turn_resume_batches ON managed_turn_resumes(batch_id, seq);
     CREATE INDEX IF NOT EXISTS managed_turn_resume_due ON managed_turn_resumes(retry_at, seq)
@@ -116,6 +118,8 @@ export class ManagedTurnWaits {
     CREATE TABLE IF NOT EXISTS managed_turn_notification_batches (
       batch_id TEXT PRIMARY KEY REFERENCES managed_turn_batches(batch_id) ON DELETE CASCADE
     );`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('managed_turn_resumes') WHERE name='delivery_session_id'").get())
+      db.exec('ALTER TABLE managed_turn_resumes ADD COLUMN delivery_session_id TEXT');
     this.unsubscribe = this.waits.subscribe((workspaceId) => this.changed(workspaceId));
     for (const batch of this.waitingBatches()) this.evaluate(batch);
     this.timer = setInterval(() => this.kick(), Math.max(500, Math.min(pollMs, 2000)));
@@ -200,21 +204,43 @@ export class ManagedTurnWaits {
       JOIN managed_turn_notification_batches n USING (batch_id)
       WHERE b.workspace_id=? AND b.session_id=? AND b.turn_id=?`)
       .all(workspaceId, sessionId, turnId) as Pick<Batch, 'batchId' | 'state'>[];
-    const resumes = this.db.prepare(`SELECT seq,request_id AS requestId,reason,state
+    const resumes = this.db.prepare(`SELECT seq,request_id AS requestId,reason,state,
+      coalesce(delivery_session_id, ?) AS sessionId
       FROM managed_turn_resumes WHERE batch_id=? AND state<>'superseded' ORDER BY seq`);
     return batches.map(({ batchId, state }) => ({
       state,
       targets: this.targets(batchId),
-      resumes: resumes.all(batchId) as (Pick<Resume, 'requestId' | 'reason' | 'state'> & { seq: number })[],
+      resumes: resumes.all(sessionId, batchId) as (Pick<Resume, 'requestId' | 'reason' | 'state'> & {
+        seq: number; sessionId: string;
+      })[],
     }));
   }
 
   notificationOrigin(turn: WorkspaceTurn, requestId: string) {
-    return this.db.prepare(`SELECT b.turn_id AS turnId FROM managed_turn_resumes r
+    return this.db.prepare(`SELECT b.workspace_id AS workspaceId,b.session_id AS sessionId,b.turn_id AS turnId
+      FROM managed_turn_resumes r
       JOIN managed_turn_batches b USING (batch_id)
       JOIN managed_turn_notification_batches n USING (batch_id)
-      WHERE r.request_id=? AND b.workspace_id=? AND b.session_id=?`)
-      .get(requestId, turn.workspaceId, turn.sessionId)?.turnId as string | undefined;
+      WHERE r.request_id=? AND b.workspace_id=? AND coalesce(r.delivery_session_id,b.session_id)=?`)
+      .get(requestId, turn.workspaceId, turn.sessionId) as WorkspaceTurn | undefined;
+  }
+
+  assertMergeReady(target: MainNodeTarget, origins: string[]) {
+    const unsettled = this.db.prepare(`
+      SELECT r.request_id AS requestId,r.state
+      FROM managed_turn_resumes r JOIN managed_turn_batches b USING (batch_id)
+      LEFT JOIN turn_wait_requests w ON w.workspace_id=b.workspace_id AND w.request_id=r.request_id
+      WHERE b.workspace_id=? AND b.project_path=? AND b.revision=? AND b.state<>'cancelled'
+        AND b.session_id IN (SELECT value FROM json_each(?)) AND r.state IN ('checking','queued')
+        AND coalesce(w.delivery_state,'') NOT IN ('succeeded','failed','cancelled','unknown')
+      ORDER BY r.seq LIMIT 1
+    `).get(target.workspaceId, target.projectPath, target.revision, JSON.stringify(origins));
+    if (!unsettled) return;
+    const status = unsettled.state === 'queued' ? '已排队' : '正在核对投递';
+    throw new OperationError(
+      '来源的托管续跑 ' + String(unsettled.requestId) + ' ' + status + '。请等原请求回执确认发送、失败或取消后重试。',
+      409, 5,
+    );
   }
 
   overviewWaiting(target: MainNodeTarget, ids: string[]) {
@@ -266,7 +292,7 @@ export class ManagedTurnWaits {
         `SELECT ${batchColumns} FROM managed_turn_batches b
       JOIN managed_turn_resumes r USING (batch_id)
       WHERE r.request_id=? AND r.state IN ('checking','queued')
-        AND b.workspace_id=? AND b.session_id=? AND b.state<>'cancelled'`,
+        AND b.workspace_id=? AND coalesce(r.delivery_session_id,b.session_id)=? AND b.state<>'cancelled'`,
       )
       .get(requestId, workspaceId, sessionId) as Batch | undefined;
     return !!batch && this.authorize(batch)?.user.id === userId;
@@ -402,7 +428,7 @@ export class ManagedTurnWaits {
     const due = this.db
       .prepare(
         `SELECT r.request_id AS requestId, r.batch_id AS batchId,
-        r.reason, r.state, r.prompt, b.session_id AS sessionId, b.project_path AS projectPath
+        r.reason, r.state, r.prompt, coalesce(r.delivery_session_id,b.session_id) AS sessionId, b.project_path AS projectPath
       FROM managed_turn_resumes r JOIN managed_turn_batches b USING (batch_id)
       WHERE b.state<>'cancelled' AND r.state IN ${activeResumes} AND r.retry_at<=?
         AND NOT EXISTS (SELECT 1 FROM managed_turn_resumes earlier
@@ -422,7 +448,7 @@ export class ManagedTurnWaits {
   }
 
   private async attempt(delivery: Delivery) {
-    const { requestId, sessionId, projectPath, prompt, nextTurn, batchId } = delivery;
+    const { requestId, projectPath, prompt, nextTurn, batchId } = delivery;
     const batch = this.batch(batchId)!;
     const authorize = () => (this.shutdown.signal.aborted ? null : this.authorize(batch));
     if (!authorize()) return this.cancel(batch);
@@ -456,9 +482,16 @@ export class ManagedTurnWaits {
       update.run('failed', 0, 'request_id_conflict', requestId);
       return;
     }
-    this.waits.begin(target, sessionId);
+    const current = this.services.target();
+    const sessionId = delivery.state === 'pending' && current
+      ? this.services.manager?.(current, batch.sessionId) ?? batch.sessionId
+      : delivery.sessionId;
     // Authorize the Client queue against the persisted request, including after restart.
-    update.run('checking', Date.now() + 1000, null, requestId);
+    this.transaction(() => {
+      this.waits.begin(target, sessionId);
+      this.db.prepare(`UPDATE managed_turn_resumes SET state='checking',retry_at=?,error=NULL,
+        delivery_session_id=? WHERE request_id=?`).run(Date.now() + 1000, sessionId, requestId);
+    });
     const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(8000)]);
     const result = await this.services.deliver(
       batch.workspaceId,

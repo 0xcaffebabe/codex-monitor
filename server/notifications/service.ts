@@ -11,7 +11,7 @@ import {
   type StoredLarkCard,
 } from './store.js';
 import { isTurnEndEvent, notificationKey, type NotificationEvent, type NotificationPolicy, type NotificationReport } from './events.js';
-import { completionCardTitle, notificationMessage } from './messages.js';
+import { completionCardTitle, mainNodeManagementLink, notificationMessage } from './messages.js';
 import { CompletionNotifications } from './completions.js';
 import type { MainNodeTasks } from './main-node-tasks.js';
 import { turnOutcomeSchema } from '../turn-waits/protocol.js';
@@ -941,8 +941,10 @@ export class NotificationService {
         }
         if (!config.enabled || !lark || lark.generation !== config.inputSince ||
             lark.event.occurredAt < config.enabledAt) return;
+        const manager = this.mainNodeTasks?.managementAddress(workspace.id, event.sessionId, event.turnId);
         if (!failed && config.completionMode === 'watched' &&
-            !this.store.watched(workspace.id, event.sessionId, lark.event.occurredAt))
+            !this.store.watched(workspace.id, event.sessionId, lark.event.occurredAt) &&
+            (!manager || !this.store.watched(manager.workspaceId, manager.sessionId, lark.event.occurredAt)))
           return this.startingWorkspaces.has(workspace.id) ? 'await_watch' : undefined;
         this.queueNotification(config, workspace, `${workspace.id}:${notificationKey(event)}`, lark.event, aggregate);
       });
@@ -987,7 +989,12 @@ export class NotificationService {
     const sender = await this.app.sender(config, signal);
     const sentTo = JSON.parse(delivery.larkSentTo) as Record<string, string>;
     const prepared = await this.prepareLarkDelivery(delivery, sender, Object.keys(sentTo).length > 0, signal);
-    const { kind, workspaceId, sessionId } = delivery;
+    const { kind, workspaceId, sessionId, turnId } = delivery;
+    if ((kind === 'session.completed' || kind === 'session.failed') && workspaceId && sessionId) {
+      const manager = this.mainNodeTasks?.managementAddress(workspaceId, sessionId, turnId ?? undefined);
+      const link = manager && mainNodeManagementLink(config.publicUrl, manager);
+      if (link) prepared.markdown = link + '\n\n' + prepared.markdown;
+    }
     if (kind === 'session.completed' && workspaceId && sessionId && larkRepliesEnabled(config) &&
         config.replyOpenIds.some((openId) => !Object.hasOwn(sentTo, openId)))
       prepared.desktopChannelChecked = await this.readReplyDesktopChannel?.(workspaceId, sessionId, signal);

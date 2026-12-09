@@ -93,6 +93,7 @@ export function Detail(
     showWorkspaceInHeader?: boolean;
     displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
     headerActions?: ReactNode;
+    menuActions?: (close: () => void) => ReactNode;
     onOpenOverview?: () => void;
     activeSessions?: AttentionSession[];
     taskWatch?: { watched: boolean; toggle: () => Promise<void> };
@@ -173,6 +174,7 @@ export function Detail(
         backLabel={props.backLabel}
         mobile={mobile}
         actions={props.headerActions}
+        menuActions={props.menuActions}
         workspaceName={props.workspaceName}
         showWorkspace={props.showWorkspaceInHeader}
         onOpenOverview={props.onOpenOverview}

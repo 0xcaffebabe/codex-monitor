@@ -1,6 +1,6 @@
 import { ArrowUpRight, CheckCircle2, X, XCircle } from 'lucide-react';
 import { time } from '../../shared/format';
-import { isOverviewRoute, navigateWorkspace } from '../../workspace-scope';
+import { isMainNodeRoute, isOverviewRoute, mainNodePath, navigateMainNode, navigateWorkspace } from '../../workspace-scope';
 import { useCompletionNotifications } from './useCompletionNotifications';
 
 export function CompletionNotifications() {
@@ -41,21 +41,30 @@ export function CompletionNotifications() {
             params.set('view', 'attention');
             params.set('result', item.mainNode.turnId);
           }
+          const managing = item.managingSession;
+          const ownerUrl = managing && mainNodePath + '?' + new URLSearchParams({
+            workspace: managing.workspaceId, project: managing.projectId, session: managing.sessionId,
+          });
+          const original = (item.mainNode || isOverviewRoute() || isMainNodeRoute() ? '/' : location.pathname) + '?' + params;
+          const origin = item.mainNode?.origin;
+          const sourceUrl = origin && '/?' + new URLSearchParams({
+            workspace: item.workspaceId, session: origin.sessionId, view: 'attention', result: origin.turnId,
+          });
           return (
             <article className="completion-notification" data-status={item.status} key={item.id}>
               <StatusIcon className="completion-notification-icon" size={21} aria-hidden="true" />
               <div className="completion-notification-body">
                 <a
-                  href={`${item.mainNode || isOverviewRoute() ? '/' : location.pathname}?${params}`}
+                  href={ownerUrl || original}
                   aria-disabled={pending}
                   onClick={async (event) => {
+                    if (event.button || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
                     event.preventDefault();
-                    if (await dismiss(item.id))
-                      navigateWorkspace(
-                        item.workspaceId,
-                        item.sessionId,
-                        item.mainNode ? params : undefined,
-                      );
+                    if (!await dismiss(item.id)) return;
+                    if (ownerUrl) {
+                      if (isMainNodeRoute()) navigateMainNode(ownerUrl);
+                      else location.assign(ownerUrl);
+                    } else navigateWorkspace(item.workspaceId, item.sessionId, item.mainNode ? params : undefined);
                   }}
                   aria-label={`查看${failed ? '失败' : '已完成'}会话：${title}`}
                 >
@@ -67,9 +76,11 @@ export function CompletionNotifications() {
                     {item.workspaceName} · {time(item.completedAt)}
                   </small>
                   <span className="completion-notification-open">
-                    查看会话 <ArrowUpRight size={14} aria-hidden="true" />
+                    {ownerUrl ? '打开负责会话' : '查看会话'} <ArrowUpRight size={14} aria-hidden="true" />
                   </span>
                 </a>
+                {ownerUrl && <a href={original}>{sourceUrl ? '查看收尾轮次' : '查看原始轮次'}</a>}
+                {sourceUrl && <a href={sourceUrl}>查看来源轮次</a>}
                 {item.mainNode?.resumeFailed && <small>主会话续跑投递失败</small>}
                 {!!item.mainNode?.issueCount && (
                   <div className="completion-notification-issues">

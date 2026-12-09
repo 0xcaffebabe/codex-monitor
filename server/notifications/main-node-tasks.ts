@@ -1,5 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
-import type { MainNodeCompletion } from '../../src/types.js';
+import type { MainNodeCompletion, MainNodeManagingSession } from '../../src/types.js';
 import type { ManagedTurnWaits } from '../turn-waits/managed.js';
 import {
   isTerminalTurnWait,
@@ -44,6 +44,7 @@ export class MainNodeTasks {
     private readonly db: DatabaseSync,
     private readonly waits: Pick<TurnWaits, 'snapshot' | 'outcome' | 'requestsForTurn'>,
     private readonly managed: Pick<ManagedTurnWaits, 'notificationBatches' | 'notificationOrigin'>,
+    private readonly resolveManager?: (workspaceId: string, originId: string) => MainNodeManagingSession | undefined,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS main_node_task_dispatches (
       target_workspace_id TEXT NOT NULL, request_id TEXT NOT NULL,
@@ -73,6 +74,12 @@ export class MainNodeTasks {
       session_id TEXT NOT NULL, turn_id TEXT NOT NULL, result TEXT NOT NULL,
       PRIMARY KEY (workspace_id, session_id, turn_id)
     );`);
+  }
+
+  managementAddress(workspaceId: string, sessionId: string, turnId?: string) {
+    if (!this.resolveManager) return;
+    const origin = turnId ? this.root({ workspaceId, sessionId, turnId }) : { workspaceId, sessionId };
+    return this.resolveManager(origin.workspaceId, origin.sessionId);
   }
 
   hasPendingReports() {
@@ -169,8 +176,10 @@ export class MainNodeTasks {
     const root = this.root(turn);
     if (
       root.turnId === turn.turnId &&
+      root.sessionId === turn.sessionId &&
       !this.dispatches(root).length &&
-      !this.managed.notificationBatches(root).length
+      !this.managed.notificationBatches(root).length &&
+      !this.resolveManager?.(root.workspaceId, root.sessionId)
     )
       return false;
     if (!this.waits.outcome(turn)) return false;
@@ -263,14 +272,14 @@ export class MainNodeTasks {
   private root(turn: WorkspaceTurn) {
     let current = turn;
     const visited = new Set<string>();
-    while (!visited.has(current.turnId)) {
-      visited.add(current.turnId);
+    while (!visited.has(address(current).join(':'))) {
+      visited.add(address(current).join(':'));
       const origin = this.waits
         .requestsForTurn(current)
         .map(({ requestId }) => this.managed.notificationOrigin(current, requestId))
-        .find((turnId) => turnId !== undefined);
+        .find((origin) => origin !== undefined);
       if (!origin) return current;
-      current = { ...current, turnId: origin };
+      current = origin;
     }
     return turn;
   }
@@ -291,7 +300,7 @@ export class MainNodeTasks {
     const recoveredRejections = new Set<string>();
     const managedTargets = new Set<string>();
     const visited = new Set<string>();
-    let final = { turnId: root.turnId, finishedAt: initial.finishedAt, seq: 0 };
+    let final = { sessionId: root.sessionId, turnId: root.turnId, finishedAt: initial.finishedAt, seq: 0 };
     let finishedAt = initial.finishedAt;
     let finalFailed = false;
     let resumeFailed = false;
@@ -315,8 +324,9 @@ export class MainNodeTasks {
       return result;
     };
     const checkTurn = (turn: WorkspaceTurn): boolean => {
-      if (visited.has(turn.turnId)) return true;
-      visited.add(turn.turnId);
+      const turnKey = address(turn).join(':');
+      if (visited.has(turnKey)) return true;
+      visited.add(turnKey);
       const dispatches = this.dispatches(turn);
       const batches = this.managed.notificationBatches(turn);
       const selected = new Set(batches.flatMap(({ targets }) => targets.map(requestKey)));
@@ -372,7 +382,7 @@ export class MainNodeTasks {
           });
           const finalResume = resume.reason === 'all_terminal';
           if (
-            next.sessionId === turn.sessionId &&
+            next.sessionId === resume.sessionId &&
             next.turnId &&
             (next.status === 'completed' ||
               next.status === 'failed' ||
@@ -387,9 +397,9 @@ export class MainNodeTasks {
                 ended > final.finishedAt ||
                 (ended === final.finishedAt && resume.seq > final.seq)
               )
-                final = { turnId: next.turnId, finishedAt: ended, seq: resume.seq };
+                final = { sessionId: resume.sessionId, turnId: next.turnId, finishedAt: ended, seq: resume.seq };
             }
-            if (!checkTurn({ ...turn, turnId: next.turnId })) return false;
+            if (!checkTurn({ workspaceId: next.workspaceId, sessionId: resume.sessionId, turnId: next.turnId })) return false;
           } else if (
             next.status === 'delivery_failed' ||
             next.status === 'cancelled' ||
@@ -411,6 +421,7 @@ export class MainNodeTasks {
     }
     return {
       turnId: final.turnId,
+      ...(final.sessionId !== root.sessionId && { origin: { sessionId: root.sessionId, turnId: root.turnId } }),
       finishedAt,
       failed:
         (final.seq ? finalFailed : initial.status !== 'completed') ||

@@ -45,6 +45,7 @@ export function DetailHeader({
   workspaceId,
   overview,
   actions,
+  menuActions,
   onOpenOverview,
   offline,
   desktopOwned,
@@ -66,6 +67,7 @@ export function DetailHeader({
   showWorkspace?: boolean;
   workspaceId?: string;
   actions?: ReactNode;
+  menuActions?: (close: () => void) => ReactNode;
   onOpenOverview?: () => void;
   overview?: {
     title: string;
@@ -178,6 +180,7 @@ export function DetailHeader({
                         打开任务全览
                       </button>
                     )}
+                    {menuActions?.(close)}
                     {overview && mobileOutline?.(close)}
                     {taskWatch && (
                       <button

@@ -82,6 +82,7 @@
 | A77 | 中 / 本地验证 | G77 Main Node 主子会话全览 | ADR-040。隔离 Chromium 覆盖 1440、390、320 CSS 像素，生产 Server 和 Client 待验证 |
 | A78 | 高 / 待部署验证 | G78 Lark 私聊新建会话默认完全访问 | ADR-041。隔离 App Server 验证创建、空闲恢复、Main Node 子会话继承及权限不匹配时拒绝启动，生产目标 Client 待验证 |
 | A79 | 低 / 本地验证 | G79 会话长文本粘贴 | 隔离 Chromium 验收 500／501 边界、UTF-8 原文回读、原会话发送及上传失败时的恢复。见 [验证记录](progress.md#g79-会话长文本粘贴) |
+| A80 | 中 / 待部署验证 | G80 Main Node 主会话接手 | ADR-042。升级中心 Server 与 Web，在部署时核对 Main Node Client 的历史导出、附件和队列能力，按目标 Client 核对审批与精确轮次上报 |
 
 ## 待确认
 
