@@ -12,8 +12,7 @@ import {
 import React from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
 import { cx, time } from '../../shared/format';
-import { browserCompletionTitle, type TimelineEvent } from '../../types';
-import { isToolRunning } from './session-model';
+import { browserCompletionTitle, isToolRunning, type TimelineEvent } from '../../types';
 import { SessionImage } from './SessionImage';
 import { SessionMessageMarkdown } from './SessionMessageMarkdown';
 

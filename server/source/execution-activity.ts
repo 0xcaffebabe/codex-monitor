@@ -1,6 +1,6 @@
 import { stat } from 'node:fs/promises';
 import { mainNodeExecutionPreview, type MainNodeLatestActivity } from '../../src/control-types.js';
-import { browserCompletionTitle } from '../../src/types.js';
+import { browserCompletionTitle, type TimelineEvent } from '../../src/types.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
 import type { SourceDatabases } from './databases.js';
 import { completeRolloutLines } from './rollout-lines.js';
@@ -46,6 +46,15 @@ function activityOf(phase: unknown, content: unknown, occurredAt: number) {
   if (browserCompletionTitle({ kind: 'assistant', phase, text: raw })) return;
   const text = mainNodeExecutionPreview(raw);
   if (text) return { text, occurredAt };
+}
+
+export function turnExecutionProgress(events: readonly TimelineEvent[]) {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index];
+    if (event.kind !== 'assistant') continue;
+    const progress = activityOf(event.phase, event.text, event.timestamp);
+    if (progress) return progress;
+  }
 }
 
 function rolloutActivity(line: string, id: string) {
@@ -103,7 +112,14 @@ export class ExecutionActivityReader {
     return latest(latest(rollout, saved), realtime);
   }
 
-  private readHistory(table: 'thread_items' | 'thread_realtime_items', id: string) {
+  readTurn(session: InternalSession, turnId: string) {
+    if (session.historyMode === 'legacy') return;
+    const realtime = this.readHistory('thread_realtime_items', session.id, turnId);
+    const saved = this.readHistory('thread_items', session.id, turnId);
+    return latest(saved, realtime);
+  }
+
+  private readHistory(table: 'thread_items' | 'thread_realtime_items', id: string, turnId?: string) {
     try {
       const rows = this.databases.history
         ?.prepare(
@@ -113,9 +129,10 @@ export class ExecutionActivityReader {
              lower(replace(json_extract(item_json,'$.type'),'_',''))='agentmessage'
              AND json_extract(item_json,'$.phase') IN ('commentary','final_answer','final')
            ELSE 0 END
+         ${turnId ? 'AND turn_id=?' : ''}
          ORDER BY created_at_ms DESC, rollout_ordinal DESC, item_id DESC`,
         )
-        .iterate(id);
+        .iterate(id, ...(turnId ? [turnId] : []));
       if (!rows) return;
       for (const row of rows) {
         const item = JSON.parse(String(row.item_json));

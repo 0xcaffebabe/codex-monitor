@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { appendContextUsage, appendExecutions, executionEvent, firstDispatch } from '../execution-fixture.js';
+import { appendContextUsage, appendExecutions, executionEvent, firstDispatch, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import {
   captureMainNodeList,
@@ -58,6 +58,11 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
     },
   });
 
+  for (const [parentId, node] of [[ids.modern, remote.id], [ids.legacy, later.id]]) {
+    recordFixtureDispatch(monitor.service,
+      { workspaceId: local.id, sessionId: parentId, turnId: 'turn-1' },
+      { workspaceId: node, sessionId: ids.modern, turnId: 'turn-1' });
+  }
   const reads = observeMainNodeExecutionReads(page);
   const list = await openMainNodeList(page, local.id);
   const listUrl = page.url();
@@ -270,6 +275,9 @@ test('Main Node overview retains the parent after its last execution ends', asyn
   const finishParent = local.data.hist.prepare('UPDATE thread_turns SET status=? WHERE thread_id=?');
   finishParent.run('completed', ids.modern);
   appendExecutions(local.data.home, ids.legacy, executionEvent(child.id, { source: ids.legacy }));
+  recordFixtureDispatch(monitor.service,
+    { workspaceId: local.id, sessionId: ids.legacy, turnId: 'parent-turn' },
+    { workspaceId: child.id, sessionId: ids.modern, turnId: 'turn-1' });
   const list = await openMainNodeList(page, local.id);
   await list.getByRole('button', { name: '全览', exact: true }).click();
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });

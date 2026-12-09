@@ -87,6 +87,7 @@ export function Detail(
     workspaceId?: string;
     offline?: boolean;
     canSend?: boolean;
+    showApprovals?: boolean;
     messageUrl?: string;
     draftKey?: string;
     backLabel?: string;
@@ -355,6 +356,7 @@ export function Detail(
               threadId={threadId}
               workspaceId={workspaceId}
               control={control}
+              showApprovals={props.showApprovals}
               messageUrl={props.messageUrl}
               draftKey={props.draftKey}
               context={page?.context}

@@ -1,11 +1,8 @@
 import { existsSync, statSync } from 'node:fs';
-import type { MainNodeExecutionCount } from '../src/control-types.js';
-import type {
-  SessionContext,
-  SessionOutline,
-  SessionPage,
-  SessionTurnTiming,
-  TimelineEvent,
+import type { MainNodeExecutionCount, MainNodeExecutionTurn } from '../src/control-types.js';
+import {
+  latestTimelineActivity, summarizeTimelineActivity,
+  type SessionContext, type SessionOutline, type SessionPage, type SessionTurnActivity, type SessionTurnTiming, type TimelineEvent,
 } from '../src/types.js';
 import { metadataFromRollout } from './context.js';
 import { localImage, normalizeImagePath } from './media.js';
@@ -19,9 +16,9 @@ import { SessionOutlineReader } from './source/outline.js';
 import { RolloutStore } from './source/rollouts.js';
 import { SessionIndex } from './source/session-index.js';
 import { publicSession, validId, type InternalSession } from './source/session.js';
-import { displayItemSql } from './source/sql.js';
+import { activityItemSql, displayItemSql } from './source/sql.js';
 import { CompletionReader, type SessionCompletion } from './source/completions.js';
-import { ExecutionActivityReader } from './source/execution-activity.js';
+import { ExecutionActivityReader, turnExecutionProgress } from './source/execution-activity.js';
 import { InputRequestReader } from './source/input-requests.js';
 import { ComputerUseReader } from './source/computer-use.js';
 import { MainNodeExecutionReader } from './source/main-node-executions.js';
@@ -87,6 +84,45 @@ export class CodexSource {
   }
   mainNodeLatestActivity(session: InternalSession, signal: AbortSignal) {
     return this.executionActivityReader.read(session, signal);
+  }
+  async mainNodeLatestProcess(session: InternalSession, signal: AbortSignal, turnId?: string) {
+    let page = await this.readTimelinePage(session, undefined, 64, true, turnId);
+    if (!page.total) {
+      if (!turnId) return this.rollouts.latestProcess(session, signal);
+      const { events } = await this.rollouts.read(session);
+      signal.throwIfAborted();
+      const block = latestTimelineActivity(events.filter((event) => event.turnId === turnId));
+      return block && summarizeTimelineActivity(block.events);
+    }
+    let events = page.events;
+    for (;;) {
+      signal.throwIfAborted();
+      const block = latestTimelineActivity(events);
+      if (page.next === null || (block && block.first > 0))
+        return block && summarizeTimelineActivity(block.events);
+      page = await this.readTimelinePage(session, page.next, 64, true, turnId);
+      events = [...page.events, ...(block?.events ?? [])].sort((a, b) => a.timestamp - b.timestamp);
+    }
+  }
+  private async executionTurnActivity(session: InternalSession, turnId: string): Promise<SessionTurnActivity | undefined> {
+    const result = await this.completionReader.exact(session, turnId);
+    if (!result) return;
+    const { status } = result;
+    if (status !== 'running' && status !== 'completed' && status !== 'failed' && status !== 'interrupted') return;
+    const finishedAt = 'finishedAt' in result ? result.finishedAt : undefined;
+    const updatedAt = finishedAt ?? (session.latestTurn === turnId ? session.updatedAt : undefined);
+    return { status, updatedAt };
+  }
+  async mainNodeExecutionTurn(session: InternalSession, turnId: string, progress: boolean, signal: AbortSignal): Promise<MainNodeExecutionTurn | undefined> {
+    const activity = await this.executionTurnActivity(session, turnId);
+    if (!activity || !progress) return activity;
+    const latestProcess = await this.mainNodeLatestProcess(session, signal, turnId);
+    let latestActivity = this.executionActivityReader.readTurn(session, turnId);
+    if (!latestActivity && (session.historyMode === 'legacy' || !this.databases.history)) {
+      const { events } = await this.rollouts.read(session);
+      latestActivity = turnExecutionProgress(events.filter((event) => event.turnId === turnId));
+    }
+    return { ...activity, latestActivity, latestProcess };
   }
   async mainNodeExecutionTarget(
     id: string,
@@ -233,9 +269,11 @@ export class CodexSource {
       return context;
     }
   }
-  async detail(id: string, before?: number, limit = 70): Promise<SessionPage | null> {
-    const s = await this.get(id);
-    if (!s) return null;
+  private async readTimelinePage(
+    s: InternalSession, before: number | undefined, limit: number, compact = false, turnId?: string,
+  ) {
+    const { id } = s;
+    const project = compact ? activityItemSql : displayItemSql;
     const warnings: string[] = [];
     let events: TimelineEvent[] = [];
     let total = 0;
@@ -246,20 +284,22 @@ export class CodexSource {
       try {
         const { historyColumns, realtimeColumns } = this.databases;
         const historyUpdated = historyColumns.has('updated_at_ms') ? 'i.updated_at_ms' : 'NULL';
-        total = Number(
+        if (!compact) total = Number(
           this.databases.history
             .prepare('SELECT count(*) AS n FROM thread_items WHERE thread_id=?')
             .get(id)!.n,
         );
         const rows = this.databases.history
           .prepare(
-            `SELECT i.item_id,${displayItemSql('i.item_json')} AS item_json,i.rollout_ordinal,i.created_at_ms,i.turn_id,i.started_at_ms,i.completed_at_ms,
+            `SELECT i.item_id,${project('i.item_json')} AS item_json,i.rollout_ordinal,i.created_at_ms,i.turn_id,i.started_at_ms,i.completed_at_ms,
                ${historyUpdated} AS updated_at_ms
-             FROM (SELECT turn_id,item_id FROM thread_items WHERE thread_id=? AND rollout_ordinal<? ORDER BY rollout_ordinal DESC LIMIT ?) AS page
+             FROM (SELECT turn_id,item_id FROM thread_items WHERE thread_id=?
+               ${turnId ? 'AND turn_id=?' : ''} AND rollout_ordinal<? ORDER BY rollout_ordinal DESC LIMIT ?) AS page
              JOIN thread_items i ON i.thread_id=? AND i.turn_id=page.turn_id AND i.item_id=page.item_id
              ORDER BY i.rollout_ordinal DESC`,
           )
-          .all(id, before ?? Number.MAX_SAFE_INTEGER, limit + 1, id);
+          .all(id, ...(turnId ? [turnId] : []), before ?? Number.MAX_SAFE_INTEGER, limit + 1, id);
+        if (compact) total = rows.length;
         const hasMore = rows.length > limit;
         if (hasMore) rows.pop();
         rows.reverse();
@@ -285,19 +325,20 @@ export class CodexSource {
           }
         }
         if (hasMore && rows[0]) next = Number(rows[0].rollout_ordinal);
-        turnTiming = historyTurnTiming(this.databases, s);
-        if (before === undefined) {
+        if (!compact) turnTiming = historyTurnTiming(this.databases, s);
+        if (before === undefined && (!turnId || realtimeColumns.has('turn_id'))) {
           try {
             const updated = realtimeColumns.has('updated_at_ms') ? 'updated_at_ms' : 'NULL';
             const completed = realtimeColumns.has('completed_at_ms') ? 'completed_at_ms' : 'NULL';
             const turn = realtimeColumns.has('turn_id') ? 'turn_id' : 'NULL';
             const live = this.databases.history
               .prepare(
-                `SELECT item_id,${displayItemSql('item_json')} AS item_json,created_at_ms,
+                `SELECT item_id,${project('item_json')} AS item_json,created_at_ms,
                    ${updated} AS updated_at_ms, ${completed} AS completed_at_ms, ${turn} AS turn_id
-                 FROM thread_realtime_items WHERE thread_id=? ORDER BY rollout_ordinal`,
+                 FROM thread_realtime_items WHERE thread_id=? ${turnId ? 'AND turn_id=?' : ''}
+                 ORDER BY rollout_ordinal`,
               )
-              .all(id);
+              .all(id, ...(turnId ? [turnId] : []));
             for (const row of live) {
               try {
                 const e = normalizeItem(
@@ -322,6 +363,7 @@ export class CodexSource {
                 }
               } catch {}
             }
+            if (compact && events.length && !total) total = events.length;
           } catch {}
         }
       } catch {
@@ -329,7 +371,7 @@ export class CodexSource {
         total = 0;
       }
     }
-    if (!total) {
+    if (!total && !compact) {
       const parsed = await this.rollouts.read(s);
       turnTiming = parsed.turnTiming;
       hasComputerUse = parsed.events.some((event) => event.computerUse);
@@ -343,13 +385,25 @@ export class CodexSource {
       if (!this.rollouts.safeFile(s.file))
         warnings.push('此会话的本地记录文件不存在或不在允许的会话目录内。');
     }
-    if (before === undefined && s.status === 'running' && this.databases.history && total > 0) {
-      const pending = await this.rollouts.pendingTools(s);
-      for (const event of pending) if (!events.some((e) => e.id === event.id)) events.push(event);
+    if (before === undefined && s.status === 'running' && this.databases.history && total > 0 &&
+        (!turnId || s.latestTurn === turnId)) {
+      const pending = await this.rollouts.pendingTools(s, turnId);
+      for (const event of pending) {
+        if (events.some((e) => e.id === event.id)) continue;
+        events.push(event);
+      }
       events.sort((a, b) => a.timestamp - b.timestamp);
     }
+    return { events, total, next, turnTiming, hasComputerUse, warnings };
+  }
+  async detail(id: string, before?: number, limit = 70, turnId?: string): Promise<SessionPage | null> {
+    const s = await this.get(id);
+    if (!s) return null;
+    const { events, total, next, turnTiming, hasComputerUse, warnings } =
+      await this.readTimelinePage(s, before, limit);
     const version = await this.version(id);
     const metadata = await this.rolloutMetadata(s);
+    const activity = turnId ? await this.executionTurnActivity(s, turnId).catch(() => undefined) : undefined;
     return {
       session: publicSession(s),
       reasoningEffort: s.reasoningEffort ?? metadata?.reasoningEffort,
@@ -357,7 +411,8 @@ export class CodexSource {
       total,
       before: next,
       version,
-      turnTiming,
+      turnTiming: !turnId || s.latestTurn === turnId ? turnTiming : undefined,
+      ...(activity && turnId && { selectedTurn: { turnId, ...activity } }),
       hasComputerUse:
         hasComputerUse ||
         events.some((event) => event.computerUse) ||

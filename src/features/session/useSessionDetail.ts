@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../../api';
 import { DetailLoader } from '../../detail-loader';
-import type { OutlineEntry, SessionOutline, SessionPage } from '../../types';
+import { findTimelineAnchor, type OutlineEntry, type SessionOutline, type SessionPage, type TimelineAnchor } from '../../types';
 import { workspaceUrl } from '../../workspace-scope';
 import { mergeSessionPage } from './session-model';
 
 export function useSessionDetail(
   selected: string | undefined,
   workspaceId: string,
-  { poll = false, enabled = true }: { poll?: boolean; enabled?: boolean } = {},
+  { poll = false, enabled = true, turnId }: { poll?: boolean; enabled?: boolean; turnId?: string } = {},
 ) {
   const [page, setPage] = useState<SessionPage>(),
     [outlineData, setOutlineData] = useState<SessionOutline>(),
@@ -20,7 +20,7 @@ export function useSessionDetail(
   selectedRef.current = selected;
   const workspaceRef = useRef(workspaceId);
   workspaceRef.current = workspaceId;
-  const detailKey = JSON.stringify([workspaceId, selected]);
+  const detailKey = JSON.stringify([workspaceId, selected, turnId]);
   const loadedKey = useRef('');
   const detailPageRef = useRef<SessionPage | undefined>(undefined);
   const outlineRequest = useRef<{ id: string; controller: AbortController } | null>(null);
@@ -55,8 +55,8 @@ export function useSessionDetail(
           setDetailBusy(false);
           setDetailSyncing(false);
         },
-      }, poll ? workspaceId : undefined),
-    [poll, workspaceId],
+      }, poll ? workspaceId : undefined, turnId),
+    [poll, turnId, workspaceId],
   );
   const loadDetail = useCallback(
     (id: string, older = false, before?: number) => {
@@ -103,18 +103,19 @@ export function useSessionDetail(
     [poll, workspaceId],
   );
   outlineReloadRef.current = loadOutline;
-  const loadOutlineEntry = useCallback(
-    async (entry: OutlineEntry) => {
+  const loadAnchor = useCallback(
+    async (anchor: TimelineAnchor, signal?: AbortSignal) => {
       const id = selectedRef.current;
       if (!id) return;
       navigatingOutline.current = true;
       try {
-        while (workspaceRef.current === workspaceId && selectedRef.current === id) {
+        while (!signal?.aborted && workspaceRef.current === workspaceId && selectedRef.current === id) {
           const current = detailPageRef.current;
-          if (current?.events.some((event) => event.id === entry.id)) return;
+          const found = current && findTimelineAnchor(current.events, anchor);
+          if (found) return found.id;
           const before = current?.before;
           if (before === null || before === undefined)
-            throw new Error('暂时无法定位这条提问，请重试');
+            throw new Error('暂时无法定位原记录，请重试');
           await detailLoader.load(id, true, before, 200);
           if (workspaceRef.current !== workspaceId || selectedRef.current !== id) return;
           if (detailPageRef.current?.before === before) throw new Error('历史记录加载失败，请重试');
@@ -125,6 +126,9 @@ export function useSessionDetail(
     },
     [detailLoader, workspaceId],
   );
+  const loadOutlineEntry = useCallback(async (entry: OutlineEntry) => {
+    await loadAnchor({ eventId: entry.id });
+  }, [loadAnchor]);
 
   useEffect(() => {
     loadedKey.current = detailKey;
@@ -175,6 +179,7 @@ export function useSessionDetail(
     loadDetail,
     loadOutline,
     loadOutlineEntry,
+    loadAnchor,
     navigatingOutline,
   };
 }

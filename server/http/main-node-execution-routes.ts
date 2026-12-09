@@ -26,12 +26,13 @@ import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import type { installAttentionRoute } from './attention-route.js';
 import {
+  executionBinding, executionKey, executionTurn, groupExecutionDispatches, installWorkspaceExecutionTurns,
+  processSummary, readExecutionTurns, type ExecutionGateway, type Grant, type OverviewDispatch,
+} from './main-node-execution-turns.js';
+import {
   readMainNodeOverview,
   type ExecutionBindings,
-  type ExecutionGateway,
-  type Grant,
   type MainNodeOverviewServices,
-  type OverviewDispatch,
   type TargetSummary,
 } from './main-node-overview.js';
 import { OperationError, sendOperation } from './operation.js';
@@ -59,6 +60,7 @@ const targetBatchQuery = idsQuery.extend({
   includeProject: z.literal('1').optional(),
   includeSummary: z.literal('1').optional(),
   includeLatestActivity: z.literal('1').optional(),
+  includeLatestProcess: z.literal('1').optional(),
 });
 const countRoute = '/api/sessions/main-node/execution-counts';
 const targetBatchRoute = '/api/sessions/main-node/execution-targets';
@@ -136,6 +138,7 @@ const targetSummary = z.strictObject({
   target: targetActivity.extend({
     title: z.string().max(500), project: projectName, latestActivity, context: targetContext,
     interaction: targetInteraction,
+    latestTurn: z.string().optional(),
   }).nullable(),
 });
 const batchTarget = targetActivity.extend({
@@ -143,6 +146,7 @@ const batchTarget = targetActivity.extend({
   title: z.string().max(500).optional(),
   archived: z.boolean().optional(),
   latestActivity,
+  latestProcess: processSummary,
 });
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
 const overviewQuery = z.strictObject({
@@ -184,9 +188,10 @@ const sourceList = z.object({
 export function installWorkspaceExecutionRoutes(
   app: Express,
   source: Pick<CodexSource, 'getMany' | 'overview' | 'mainNodeExecutions' | 'mainNodeExecutionBatch' |
-    'mainNodeExecutionTarget' | 'mainNodeLatestActivity'>,
+    'mainNodeExecutionTarget' | 'mainNodeLatestActivity' | 'mainNodeLatestProcess' | 'mainNodeExecutionTurn'>,
   readSessionInteraction: ReturnType<typeof installAttentionRoute>,
 ) {
+  installWorkspaceExecutionTurns(app, source);
   app.get(
     countRoute,
     sendOperation(async (req, signal) => {
@@ -202,16 +207,23 @@ export function installWorkspaceExecutionRoutes(
     sendOperation(async (req, signal) => {
       const query = targetBatchQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行会话查询参数无效。', 400);
-      const { ids, includeSummary, includeLatestActivity, includeProject } = query.data;
+      const { ids, includeSummary, includeLatestActivity, includeLatestProcess, includeProject } = query.data;
       const sessions = await source.getMany(ids);
       if (includeSummary && !sessions.length && !(await source.overview()).source.available)
         throw new OperationError('目标会话索引暂不可读。', 503);
-      const activity = new Map<string, z.infer<typeof latestActivity>>();
-      if (includeLatestActivity) {
+      const activity = new Map<string, {
+        latestActivity?: z.infer<typeof latestActivity>;
+        latestProcess?: z.infer<typeof processSummary>;
+      }>();
+      if (includeLatestActivity || includeLatestProcess) {
         for (const batch of chunks(sessions, 8)) {
           signal.throwIfAborted();
           await Promise.all(batch.map(async (session) => {
-            activity.set(session.id, await source.mainNodeLatestActivity(session, signal));
+            const [latestActivity, latestProcess] = await Promise.all([
+              includeLatestActivity ? source.mainNodeLatestActivity(session, signal) : undefined,
+              includeLatestProcess ? source.mainNodeLatestProcess(session, signal).catch(() => undefined) : undefined,
+            ]);
+            activity.set(session.id, { latestActivity, latestProcess });
           }));
         }
       }
@@ -222,7 +234,7 @@ export function installWorkspaceExecutionRoutes(
             updatedAt: targetUpdatedAt.parse(updatedAt),
             ...((includeProject || includeSummary) && { project: project.slice(0, 1000) }),
             ...(includeSummary && { title: title.slice(0, 500), archived }),
-            latestActivity: activity.get(id),
+            ...activity.get(id),
           },
         ])),
       };
@@ -269,6 +281,7 @@ export function installWorkspaceExecutionRoutes(
             updatedAt: context.updatedAt,
           }) : undefined,
           interaction,
+          latestTurn: req.query.includeTurn === '1' ? session.latestTurn : undefined,
         },
       };
     }),
@@ -284,11 +297,13 @@ async function executionTarget(
   workspace: Workspace | undefined,
   signal: AbortSignal,
   includeLatestActivity = false,
+  includeTurn = false,
 ): Promise<MainNodeExecution['target']> {
   if (!workspace) return { state: 'missing-workspace' };
   if (!workspace.online) return { state: 'offline' };
   try {
     const query = new URLSearchParams({ includeUpdatedAt: '1' });
+    if (includeTurn) query.set('includeTurn', '1');
     if (includeLatestActivity) {
       query.set('includeLatestActivity', '1');
       query.set('includeContext', '1');
@@ -353,8 +368,15 @@ async function readExecutionTargets(
       );
       if (mode === 'projects') query.set('includeProject', '1');
       if (mode === 'summary') query.set('includeSummary', '1');
-      if (mode === 'progress') query.set('includeLatestActivity', '1');
+      if (mode === 'progress') {
+        query.set('includeLatestActivity', '1');
+        query.set('includeLatestProcess', '1');
+      }
       let response = await read();
+      if (mode === 'progress' && response.status === 400) {
+        query.delete('includeLatestProcess');
+        response = await read();
+      }
       if (mode === 'progress' && response.status !== 200) return;
       if (mode === 'summary' && response.status === 400) {
         // A Client can supply the previous activity projection while titles are unavailable.
@@ -404,6 +426,8 @@ function readExecutionActivities(
   resolved: Map<string, TargetSummary>,
   workspaces: Map<string, Workspace>,
   includeProjects: boolean,
+  dispatches: ReturnType<typeof groupExecutionDispatches>,
+  exact: Awaited<ReturnType<typeof readExecutionTurns>>,
 ) {
   const activities: Record<string, MainNodeExecutionActivity> = {};
   const projects: Record<string, MainNodeExecutionProjects> = {};
@@ -413,13 +437,14 @@ function readExecutionActivities(
     const locations = new Set<string>();
     for (const [workspaceId, sessionId] of addresses) {
       const target = resolved.get(`${workspaceId}:${sessionId}`);
-      if (!target) continue;
       const workspace = workspaces.get(workspaceId);
-      if (includeProjects && workspace && target.project)
+      if (includeProjects && workspace && target?.project)
         locations.add(`${workspace.name} / ${target.project}`);
       if (workspaceId === sourceId && sessionId === parent) continue;
-      running ||= target.status === 'running';
-      if (target.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, target.updatedAt);
+      const binding = executionBinding(dispatches.get(parent)?.get(executionKey([workspaceId, sessionId])), exact);
+      if (binding.state !== 'turn' || !binding.activity) continue;
+      running ||= binding.managing && binding.activity.status === 'running';
+      if (binding.activity.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, binding.activity.updatedAt);
     }
     if (running || updatedAt !== undefined) activities[parent] = { running, updatedAt };
     if (locations.size) projects[parent] = { locations: [...locations].slice(0, 3), total: locations.size };
@@ -571,7 +596,7 @@ export function installMainNodeExecutionRoute(
     const transferred = ownership?.hasTransfers;
     const origins = transferred ? [...new Set(ids.flatMap((id) => ownership.origins(id)))] : ids;
     const bindings = await readBindings(source, origins, signal, includeTargets || !!transferred, includeUnresolved);
-    const originalDispatches = (transferred || includeUnresolved)
+    const originalDispatches = (transferred || includeUnresolved || includeTargets)
       ? overview.dispatches(source.saved.workspaceId, origins)
       : [];
     const dispatches = transferred ? managedDispatches(ownership, originalDispatches) : originalDispatches;
@@ -590,7 +615,7 @@ export function installMainNodeExecutionRoute(
     includeProjects = false,
     ownership = overview.ownership?.(source.saved),
   ): Promise<MainNodeExecutionCounts> {
-    const { bindings: { counts, state, targets } } =
+    const { bindings: { counts, state, targets }, dispatches } =
       await readManagementBindings(source, ids, signal, ownership, includeActivity);
     if (ownership?.hasTransfers) for (const id of ids) {
       const manager = ownership.managerOf(id);
@@ -598,17 +623,32 @@ export function installMainNodeExecutionRoute(
     }
     if (state !== 'available') return { state };
     if (!includeActivity) return { state, counts };
+    const grouped = groupExecutionDispatches(dispatches);
+    for (const [parent, children] of grouped) {
+      const addresses = new Map((targets[parent] ?? []).map((address) => [executionKey(address), address]));
+      for (const [key, { result }] of children) {
+        if (result.deliveryState === 'succeeded' && result.sessionId) addresses.set(key, [result.workspaceId, result.sessionId]);
+      }
+      targets[parent] = [...addresses.values()];
+      if (addresses.size > (counts[parent]?.count ?? 0))
+        counts[parent] = { count: addresses.size, limited: counts[parent]?.limited ?? true };
+    }
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
     const addresses = Object.entries(targets).flatMap(([parent, addresses]) => includeProjects
       ? addresses
       : addresses.filter(([workspaceId, sessionId]) => workspaceId !== source.saved.workspaceId || sessionId !== parent),
     );
-    const { resolved } = await readExecutionTargets(gateway, source.authorize, addresses, deadline,
-      includeProjects ? 'projects' : 'activity',
-    );
+    const exactTurns = dispatches.flatMap((dispatch) => {
+      const turn = executionTurn(dispatch);
+      return turn ? [turn] : [];
+    });
+    const [{ resolved }, turns] = await Promise.all([
+      readExecutionTargets(gateway, source.authorize, addresses, deadline, includeProjects ? 'projects' : 'activity'),
+      readExecutionTurns(gateway, source.authorize, exactTurns, deadline),
+    ]);
     source.confirm();
     const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
-    return { state, counts, ...readExecutionActivities(source.saved.workspaceId, targets, resolved, workspaces, includeProjects) };
+    return { state, counts, ...readExecutionActivities(source.saved.workspaceId, targets, resolved, workspaces, includeProjects, grouped, turns) };
   }
 
   async function readParents(
@@ -735,10 +775,13 @@ export function installMainNodeExecutionRoute(
       let includeDispatches = !!query.data.includeDispatches;
       const ownership = overview.ownership?.(saved);
       const transferred = ownership?.hasTransfers;
-      const origins = transferred ? ownership.origins(id) : [id];
+      const originals = transferred ? ownership.origins(id) : [id];
+      const historical = transferred && !originals.length;
+      const origins = historical ? [id] : originals;
       const originalDispatches = (includeDispatches || transferred) ? overview.dispatches(saved.workspaceId, origins) : [];
-      const dispatches = transferred ? managedDispatches(ownership, originalDispatches) : originalDispatches;
-      if (transferred && !origins.length)
+      const dispatches = historical ? originalDispatches.map((dispatch) => ({ ...dispatch, managing: false })) :
+        transferred ? managedDispatches(ownership, originalDispatches) : originalDispatches;
+      if (historical && !includeDispatches)
         return { state: 'available', records: [], hasMore: false, limited: false };
       if (transferred) includeDispatches = true;
       const request = (origin: string, offset: number) => gateway.requestJson(
@@ -782,7 +825,7 @@ export function installMainNodeExecutionRoute(
           }
           limited ||= more;
         }
-        const records = transferred
+        const records = transferred && !historical
           ? managedExecutionLinks(ownership, id, byOrigin, dispatches)
           : mergeDispatches(links, dispatches);
         hasMore = query.data.offset + MAIN_NODE_EXECUTION_PAGE_SIZE < records.length;
@@ -804,13 +847,30 @@ export function installMainNodeExecutionRoute(
           })
         : [];
       const targetSignal = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+      const grouped = groupExecutionDispatches(dispatches).get(id);
+      const selected = links.map((entry) => grouped?.get(executionKey([entry.workspaceId, entry.sessionId])));
+      const turns = await readExecutionTurns(gateway, authorize, selected.flatMap((dispatch) => {
+        const turn = dispatch && executionTurn(dispatch);
+        return turn ? [turn] : [];
+      }), targetSignal, true);
       const records = await Promise.all(
-        links.map(async (entry) => {
+        links.map(async (entry, index) => {
           const workspace = workspaces.get(entry.workspaceId);
+          const binding = (query.data.includeDispatches || transferred) ? executionBinding(selected[index], turns) : undefined;
+          const target = await executionTarget(gateway, authorize, entry, workspace, targetSignal, true, !!binding);
+          if (binding && target.state === 'available') {
+            const activity = binding.state === 'turn' ? binding.activity : undefined;
+            target.session.latestActivity = activity?.latestActivity;
+            target.session.updatedAt = activity?.updatedAt;
+            target.session.status = activity?.status ?? 'stale';
+            if (binding.state !== 'turn' || !binding.managing || activity?.status !== 'running' ||
+                target.session.latestTurn !== binding.turnId) target.session.interaction = undefined;
+          }
           return {
             ...entry,
             workspaceName: workspace?.name ?? null,
-            target: await executionTarget(gateway, authorize, entry, workspace, targetSignal, true),
+            target,
+            ...(binding && { binding }),
           };
         }),
       );

@@ -1,5 +1,5 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type HTMLAttributes } from 'react';
-import type { OutlineEntry, SessionOutline, SessionPage, SessionReconnect, User } from '../../types';
+import type { OutlineEntry, SessionOutline, SessionPage, SessionReconnect, TimelineAnchor, User } from '../../types';
 import { groupTimelineEvents } from './session-model';
 
 export type DetailProps = {
@@ -9,6 +9,8 @@ export type DetailProps = {
   outlineData?: SessionOutline;
   outlineError: string;
   onOutlineEntry: (entry: OutlineEntry) => Promise<void>;
+  focusAnchor?: TimelineAnchor;
+  onLoadAnchor?: (anchor: TimelineAnchor, signal: AbortSignal) => Promise<string | undefined>;
   loading: boolean;
   syncing?: boolean;
   error: string;
@@ -23,6 +25,8 @@ export function useTimeline({
   page,
   outlineData,
   onOutlineEntry,
+  focusAnchor,
+  onLoadAnchor,
   error,
   onOlder,
   notify,
@@ -55,6 +59,8 @@ export function useTimeline({
     top: number;
   } | null>(null);
   const session = page?.session;
+  const focusError = useRef(notify);
+  focusError.current = notify;
   useEffect(() => {
     setFollow(true);
     setActiveEntry('');
@@ -165,11 +171,36 @@ export function useTimeline({
     }
   }
   useEffect(() => {
+    if (!session?.id || !visible || !focusAnchor || !onLoadAnchor || !historyEnabled) return;
+    const controller = new AbortController();
+    scrollLock.current = true;
+    setFollow(false);
+    void onLoadAnchor(focusAnchor, controller.signal).then((eventId) => {
+      if (controller.signal.aborted) return;
+      if (eventId) setJumpTarget(eventId);
+      else scrollLock.current = false;
+    }, (error: Error) => {
+      if (controller.signal.aborted) return;
+      scrollLock.current = false;
+      focusError.current(error.message);
+    });
+    return () => {
+      controller.abort();
+      scrollLock.current = false;
+    };
+  }, [focusAnchor, onLoadAnchor, session?.id, visible, historyEnabled]);
+  useEffect(() => {
     if (!jumpTarget) return;
     const scroll = scrollRef.current;
     const target = scroll?.querySelector('#' + CSS.escape(eventPrefix + jumpTarget));
     if (!scroll || !target) return;
-    scroll.scrollTop += target.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    const group = target.closest<HTMLDetailsElement>('details.activity-group');
+    if (group) {
+      group.open = true;
+      group.querySelector<HTMLElement>('summary')?.focus({ preventScroll: true });
+    }
+    const anchor = group ?? target;
+    scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
     setJumpTarget('');
     requestAnimationFrame(() => {
       scrollLock.current = false;

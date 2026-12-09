@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFileSync } from 'node:fs';
 import path from 'node:path';
 import { projectId } from '../control-fixture.js';
-import { appendExecutions, executionEvent, executionLog } from '../execution-fixture.js';
+import { appendExecutions, executionEvent, executionLog, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList, observeMainNodeExecutionReads, openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
@@ -296,7 +296,7 @@ test('Main Node rolls up every execution page before filtering and sorting paren
 }) => {
   const first = await monitor.addWorkspace('第一执行节点', '第一项执行');
   const later = await monitor.addWorkspace('第二执行节点', '第二项执行');
-  const now = Date.now();
+  const now = Math.floor(Date.now() / 1000) * 1000;
   const minute = 60_000;
   const completedTime = now - 2 * minute;
   const progressTime = now - minute;
@@ -323,6 +323,13 @@ test('Main Node rolls up every execution page before filtering and sorting paren
     touch(workspace, id, at);
   }
   touch(first, ids.modern, now - 6 * minute);
+  for (const [node, child, turnId] of [
+    [first, ids.modern, 'turn-1'], [later, ids.modern, 'turn-1'], [later, ids.legacy, 'finished-turn'],
+  ] as const) {
+    recordFixtureDispatch(monitor.service,
+      { workspaceId: local.id, sessionId: ids.modern, turnId: 'turn-1' },
+      { workspaceId: node.id, sessionId: child, turnId });
+  }
   touch(later, ids.modern, now - 3 * minute);
   const addParent = local.data.state.prepare(`
     INSERT INTO threads

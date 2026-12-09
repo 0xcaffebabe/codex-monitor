@@ -1,5 +1,5 @@
 import type { MainNodeSession } from '../../src/control-types.js';
-import { appendExecutions, executionEvent } from '../execution-fixture.js';
+import { appendExecutions, executionEvent, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
@@ -25,6 +25,9 @@ test('Main Node switches the displayed and sorted time as the parent stops and r
   newTurn.run(ids.legacy, 'another-turn', 1, Math.floor(otherTime / 1000));
   workerActivity.run(childTime, ids.modern);
   appendExecutions(local.data.home, ids.modern, executionEvent(worker.id, { at: now }));
+  recordFixtureDispatch(monitor.service,
+    { workspaceId: local.id, sessionId: ids.modern, turnId: 'turn-1' },
+    { workspaceId: worker.id, sessionId: ids.modern, turnId: 'turn-1' });
 
   const list = await openMainNodeList(page, local.id);
   const parent = list.getByRole('link', { name: localTitle, exact: true });

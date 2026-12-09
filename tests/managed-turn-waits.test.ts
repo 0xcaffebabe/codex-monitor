@@ -21,7 +21,7 @@ async function until<T>(read: () => T | undefined) {
   assert.fail('managed wait fixture timed out');
 }
 
-function fixture(t: TestContext) {
+function fixture(t: TestContext, ownsTarget?: ConstructorParameters<typeof ManagedTurnWaits>[2]['ownsTarget']) {
   const db = new DatabaseSync(':memory:');
   db.exec(`CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY);
     INSERT INTO monitor_workspaces VALUES ('main'), ('left'), ('right');`);
@@ -68,6 +68,7 @@ function fixture(t: TestContext) {
       waits,
       {
         target: () => main,
+        ownsTarget,
         identity: (id) => (!revoked && id === identity.sessionId ? identity : null),
         reserve: () => true,
         deliver: createResumeDelivery({
@@ -176,6 +177,23 @@ function fixture(t: TestContext) {
     },
   };
 }
+
+test('managed waiting follows the current owner of a confirmed child turn', async (t) => {
+  let owned = false;
+  const state = fixture(t, () => owned);
+  assert.deepEqual(state.register(), {
+    code: 'INVALID_ARGUMENT',
+    message: '该执行轮次由发起派发的主会话负责，当前会话可查看轮次。',
+  });
+  owned = true;
+  assert.equal('state' in state.register(), true);
+  state.block('owned-approval');
+  await until(() => state.submissions[0]);
+  owned = false;
+  state.event(0);
+  assert.equal(state.snapshot().error, 'not_execution_owner');
+  assert.equal(state.submissions.length, 1);
+});
 
 test('managed batches latch an all-terminal result once and retry registration with the same targets in any order', async (t) => {
   const f = fixture(t);

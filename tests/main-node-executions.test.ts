@@ -21,6 +21,7 @@ import {
   firstDispatch,
   fixturePrompt,
   originTurn,
+  recordFixtureDispatch,
 } from './execution-fixture.js';
 import { fixture, ids } from './fixture.js';
 
@@ -353,6 +354,12 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.deepEqual(await (await get(attentionRoute, owner.token)).json(), {});
 
   const forward = monitor.gateway.requestJson.bind(monitor.gateway);
+  assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities: {} });
+  assert.equal((await get(`/api/workspaces/${to.workspace.id}/sessions/main-node/execution-turns?turns=${ids.modern}:turn-1`)).status, 404);
+  recordFixtureDispatch(monitor,
+    { workspaceId: from.workspace.id, sessionId: ids.modern, turnId: originTurn },
+    { workspaceId: to.workspace.id, sessionId: ids.modern, turnId: 'turn-1' },
+    accepted.payload.item.arguments.requestId);
   const active = { running: true, updatedAt: targetUpdatedAt };
   const activityReads: string[] = [];
   const readSummary = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
@@ -362,9 +369,10 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.deepEqual(await (await get(activity)).json(), {
     ...expectedCounts, activities: { [ids.modern]: active },
   });
-  assert.equal(activityReads.length, 2);
+  assert.equal(activityReads.length, 3);
   assert.match(activityReads[0], /execution-counts\?.*includeTargets=1/);
-  assert.match(activityReads[1], /\/execution-targets\?ids=/);
+  assert.ok(activityReads.some((path) => /\/execution-targets\?ids=/.test(path)));
+  assert.ok(activityReads.some((path) => /\/execution-turns\?turns=/.test(path)));
   assert.ok(activityReads.every((path) => !path.includes('includeLatestActivity')));
   readSummary.mock.restore();
 
@@ -399,7 +407,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
     return forward(...args);
   });
   assert.deepEqual(await (await get(activity)).json(), {
-    ...expectedCounts, activities: { [ids.modern]: { running: true } },
+    ...expectedCounts, activities: { [ids.modern]: active },
   });
   oldTarget.mock.restore();
 

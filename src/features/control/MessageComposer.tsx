@@ -15,6 +15,7 @@ import { ContextUsageRing } from './ContextUsageRing';
 
 type ComposerProps = MessageComposerProps & {
   draftKey?: string;
+  showApprovals?: boolean;
   overview?: {
     title: string;
     online: boolean;
@@ -157,7 +158,9 @@ function SessionMessageComposer(props: ComposerProps) {
           <RefreshCw size={13} />
         </button>
       </div>
-      <ApprovalPanel key={threadId} threadId={threadId} userId={user.id} workspaceId={workspaceId ?? currentWorkspace()} />
+      {props.showApprovals !== false && (
+        <ApprovalPanel key={threadId} threadId={threadId} userId={user.id} workspaceId={workspaceId ?? currentWorkspace()} />
+      )}
       {(!state?.available || state.compacting) && (
         <p className="control-hint">{controlHint}</p>
       )}

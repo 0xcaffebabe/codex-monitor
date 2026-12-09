@@ -1,4 +1,4 @@
-import { appendExecutions, executionEvent, firstDispatch } from '../execution-fixture.js';
+import { appendExecutions, executionEvent, firstDispatch, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
@@ -54,10 +54,15 @@ for (const viewport of [
   }, info) => {
     const target = await monitor.addWorkspace('执行节点', '窄屏检查任务');
     target.data.append('这是执行节点的会话内容');
+    const created = executionEvent(target.id);
+    recordFixtureDispatch(monitor.service,
+      { workspaceId: local.id, sessionId: ids.modern, turnId: 'turn-1' },
+      { workspaceId: target.id, sessionId: ids.modern, turnId: 'turn-1' },
+      created.payload.item.arguments.requestId);
     appendExecutions(
       local.data.home,
       ids.modern,
-      executionEvent(target.id),
+      created,
       executionEvent(target.id, { target: ids.archived, at: firstDispatch + 1000 }),
       executionEvent(target.id, { target: ids.legacy, at: firstDispatch + 2000 }),
       executionEvent(local.id, { target: ids.legacy, at: firstDispatch + 3000 }),

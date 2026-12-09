@@ -12,13 +12,11 @@ import {
   type MainNodeTarget,
 } from '../../src/control-types.js';
 import type { Session } from '../../src/types.js';
-import type { TurnWaitResult } from '../turn-waits/protocol.js';
 import type { MainNodeOwnership } from '../main-node-merge.js';
-import type { WorkspaceGateway } from '../workspaces/gateway.js';
-
-export type ExecutionGateway = Pick<WorkspaceGateway, 'list' | 'requestJson'>;
-export type Grant = Parameters<ExecutionGateway['requestJson']>[1];
-export type ExecutionAddress = [workspaceId: string, sessionId: string];
+import {
+  confirmed, executionBinding, executionKey, executionTurn, groupExecutionDispatches, readExecutionTurns,
+  rejected, turnKey, type ExecutionAddress, type ExecutionGateway, type Grant, type OverviewDispatch,
+} from './main-node-execution-turns.js';
 export type TargetSummary = Pick<MainNodeExecutionTarget, 'status'> & Partial<MainNodeExecutionTarget>;
 export type ExecutionBindings = {
   state: MainNodeExecutionCounts['state'];
@@ -31,25 +29,19 @@ export type MainNodeOverviewServices = {
   waiting: (target: MainNodeTarget, sessionIds: string[]) => Map<string, Set<string>>;
   ownership?: (target: MainNodeTarget) => MainNodeOwnership;
 };
-export type OverviewDispatch = {
-  parentId: string;
-  originSessionId?: string;
-  originTurnId: string;
-  result: TurnWaitResult;
-};
-
 const interactionSnapshot = z.object({
   available: z.literal(true),
   approvals: z.object({
-    requests: z.array(z.object({ threadId: z.string(), title: z.string(), reason: z.string().optional() })),
+    requests: z.array(z.object({
+      threadId: z.string(), turnId: z.string().optional(), title: z.string(), reason: z.string().optional(),
+    })),
   }),
-  questions: z.array(z.object({ session: z.object({ id: z.string() }), title: z.string() })).nullable(),
+  questions: z.array(z.object({
+    session: z.object({ id: z.string() }), turnId: z.string().optional(), title: z.string(),
+  })).nullable(),
 });
 
-const addressKey = ([workspaceId, id]: ExecutionAddress) => `${workspaceId}:${id}`;
-const deliveryKey = ({ workspaceId, requestId }: OverviewDispatch['result']) => addressKey([workspaceId, requestId]);
-const confirmed = (result: OverviewDispatch['result']) => result.deliveryState === 'succeeded' && !!result.sessionId;
-const rejected = (result: OverviewDispatch['result']) => result.status === 'delivery_failed' || result.status === 'cancelled';
+const deliveryKey = ({ workspaceId, requestId }: OverviewDispatch['result']) => executionKey([workspaceId, requestId]);
 
 async function readBlockers(gateway: ExecutionGateway, authorize: Grant, nodes: string[], signal: AbortSignal) {
   const blockers = new Map<string, MainNodeOverviewBlocker>();
@@ -63,10 +55,16 @@ async function readBlockers(gateway: ExecutionGateway, authorize: Grant, nodes: 
         if (response.status !== 200 || authorize()?.user.role !== 'admin') return;
         const snapshot = interactionSnapshot.safeParse(response.body);
         if (!snapshot.success) return;
-        for (const { session, title } of snapshot.data.questions ?? [])
-          blockers.set(addressKey([workspaceId, session.id]), { kind: 'input', reason: title.slice(0, 300) });
-        for (const { threadId, title, reason } of snapshot.data.approvals.requests)
-          blockers.set(addressKey([workspaceId, threadId]), { kind: 'approval', reason: (reason || title).slice(0, 300) });
+        for (const { session, title, turnId } of snapshot.data.questions ?? []) {
+          const item = { kind: 'input', reason: title.slice(0, 300) } as const;
+          blockers.set(executionKey([workspaceId, session.id]), item);
+          if (turnId) blockers.set(turnKey({ workspaceId, sessionId: session.id, turnId }), item);
+        }
+        for (const { threadId, title, reason, turnId } of snapshot.data.approvals.requests) {
+          const item = { kind: 'approval', reason: (reason || title).slice(0, 300) } as const;
+          blockers.set(executionKey([workspaceId, threadId]), item);
+          if (turnId) blockers.set(turnKey({ workspaceId, sessionId: threadId, turnId }), item);
+        }
       } catch (error) {
         if (!signal.aborted) throw error;
       }
@@ -98,31 +96,37 @@ export async function readMainNodeOverview({
   progress: ReadSummaries;
 }): Promise<MainNodeOverviewPage> {
   const byParent = new Map<string, OverviewDispatch[]>();
+  const grouped = groupExecutionDispatches(dispatches);
   for (const dispatch of dispatches) {
     if (!byParent.has(dispatch.parentId)) byParent.set(dispatch.parentId, []);
     byParent.get(dispatch.parentId)!.push(dispatch);
   }
   const links = parents.map((parent) => {
     const groupDispatches = byParent.get(parent.id) ?? [];
-    const addresses = new Map((bindings.targets[parent.id] ?? []).map((address) => [addressKey(address), address]));
-    const results = new Map<string, OverviewDispatch['result']>();
+    const addresses = new Map((bindings.targets[parent.id] ?? []).map((address) => [executionKey(address), address]));
+    const results = grouped.get(parent.id) ?? new Map<string, OverviewDispatch>();
     const outcomes = new Map<string, OverviewDispatch['result']>();
     for (const { result } of groupDispatches) {
       outcomes.set(deliveryKey(result), result);
       if (!confirmed(result)) continue;
       const address: ExecutionAddress = [result.workspaceId, result.sessionId!];
-      addresses.set(addressKey(address), address);
-      results.set(addressKey(address), result);
+      addresses.set(executionKey(address), address);
     }
-    addresses.delete(addressKey([target.workspaceId, parent.id]));
+    addresses.delete(executionKey([target.workspaceId, parent.id]));
     return { parent, addresses: [...addresses.values()], results, outcomes };
   });
   const addresses = links.flatMap(({ addresses }) => addresses);
   const nodes = new Set([target.workspaceId, ...addresses.map(([workspaceId]) => workspaceId)]);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
-  const [{ resolved, upgrades, missing }, observedBlockers] = await Promise.all([
+  const exactTurns = links.flatMap(({ addresses, results }) => addresses.flatMap((address) => {
+    const dispatch = results.get(executionKey(address));
+    const exact = dispatch && executionTurn(dispatch);
+    return exact ? [exact] : [];
+  }));
+  const [{ resolved, upgrades, missing }, observedBlockers, observedTurns] = await Promise.all([
     summaries(addresses, deadline),
     readBlockers(gateway, authorize, gateway.list(false).filter(({ id, online }) => online && nodes.has(id)).map(({ id }) => id), deadline),
+    readExecutionTurns(gateway, authorize, exactTurns, deadline),
   ]);
   const admin = authorize()?.user.role === 'admin';
   const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
@@ -134,42 +138,46 @@ export async function readMainNodeOverview({
   const groups: MainNodeOverviewGroup[] = [];
   for (const { parent, addresses, results, outcomes } of links) {
     const children = addresses.map(([workspaceId, sessionId]): MainNodeOverviewChild => {
-      const key = addressKey([workspaceId, sessionId]);
+      const key = executionKey([workspaceId, sessionId]);
       const workspace = workspaces.get(workspaceId);
       const summary = resolved.get(key);
-      const result = results.get(key);
+      const dispatch = results.get(key);
+      const binding = executionBinding(dispatch, observedTurns);
       let childTarget: MainNodeOverviewChild['target'];
       if (!workspace) childTarget = { state: 'missing-workspace' };
       else if (!workspace.online) childTarget = { state: 'offline' };
       else if (upgrades.has(key) || (summary && summary.title === undefined)) childTarget = { state: 'upgrade' };
       else if (summary?.title !== undefined) {
-        childTarget = { state: 'available', session: { ...summary, title: summary.title, project: summary.project ?? '' } };
+        const activity = binding.state === 'turn' ? binding.activity : undefined;
+        childTarget = { state: 'available', session: {
+          title: summary.title, project: summary.project ?? '', archived: summary.archived,
+          status: activity?.status ?? 'stale', updatedAt: activity?.updatedAt,
+        } };
       } else if (missing.has(key)) childTarget = { state: 'missing-session' };
       else childTarget = { state: 'unavailable' };
-      const blocker = admin && workspace?.online && (observedBlockers.get(key) ||
-        (result?.blocker && { kind: result.blocker.kind }));
-      return { workspaceId, sessionId, workspaceName: workspace?.name ?? null, target: childTarget, blocker: blocker || undefined };
+      const blocker = admin && workspace?.online && binding.state === 'turn' && binding.managing &&
+        binding.activity?.status === 'running' && (
+          observedBlockers.get(turnKey({ workspaceId, sessionId, turnId: binding.turnId })) ??
+          (dispatch?.result.blocker && { kind: dispatch.result.blocker.kind })
+        );
+      return { workspaceId, sessionId, workspaceName: workspace?.name ?? null, target: childTarget, binding, blocker: blocker || undefined };
     });
     const blocker = admin
-      ? observedBlockers.get(addressKey([target.workspaceId, parent.id])) ??
+      ? observedBlockers.get(executionKey([target.workspaceId, parent.id])) ??
         (parent.hasPendingApproval ? { kind: 'approval' as const } : undefined)
       : undefined;
     const pendingCount = children.filter((child) => !!child.blocker).length + Number(!!blocker);
-    const runningChildren = children.filter(({ target, workspaceId, sessionId }) => {
-      if (target.state === 'offline' || target.state === 'missing-workspace') return false;
-      const key = addressKey([workspaceId, sessionId]);
-      const observed = resolved.get(key);
-      return observed ? observed.status === 'running' : results.get(key)?.status === 'running';
-    });
+    const runningChildren = children.filter(({ binding }) =>
+      binding?.state === 'turn' && binding.managing && binding.activity?.status === 'running',
+    );
     const running = runningChildren.length > 0;
     const managedChildren = waiting.get(parent.id);
     const managedWaiting = parent.status !== 'running' && parent.status !== 'waiting' &&
-      !!managedChildren && runningChildren.some(({ workspaceId, sessionId }) => managedChildren.has(addressKey([workspaceId, sessionId])));
-    const newest = children.reduce((time, { workspaceId, sessionId, target }) => {
-      const key = addressKey([workspaceId, sessionId]);
-      const observed = target.state !== 'offline' ? resolved.get(key)?.updatedAt : undefined;
-      return Math.max(time, observed ?? results.get(key)?.finishedAt ?? 0);
-    }, 0);
+      !!managedChildren && runningChildren.some(({ workspaceId, sessionId, binding }) =>
+        binding?.state === 'turn' && managedChildren.has(turnKey({ workspaceId, sessionId, turnId: binding.turnId })),
+      );
+    const newest = children.reduce((time, { binding }) =>
+      Math.max(time, binding?.state === 'turn' ? binding.activity?.updatedAt ?? 0 : 0), 0);
     const activity = { running, updatedAt: newest || undefined };
     const display = mainNodeSessionPresentation(parent, activity);
     const active = !parent.archived && display.status === 'running';
@@ -178,7 +186,7 @@ export async function readMainNodeOverview({
     const unresolved = bindings.unresolved[parent.id];
     const unconfirmedDelivery = [...outcomes.values()].some((result) => !confirmed(result) && !rejected(result)) ||
       !!unresolved?.some((address) => {
-        const result = outcomes.get(addressKey(address));
+        const result = outcomes.get(executionKey(address));
         return !result || (!confirmed(result) && !rejected(result));
       });
     const associationsComplete = bindings.state === 'available' && !!count && !count.limited &&
@@ -205,8 +213,8 @@ export async function readMainNodeOverview({
         (query.filter === 'archived' && !parent.archived)) continue;
     children.sort((a, b) =>
       Number(!!b.blocker) - Number(!!a.blocker) ||
-      (b.target.state === 'available' ? b.target.session.updatedAt ?? 0 : 0) -
-      (a.target.state === 'available' ? a.target.session.updatedAt ?? 0 : 0),
+      (b.binding?.state === 'turn' ? b.binding.activity?.updatedAt ?? 0 : 0) -
+      (a.binding?.state === 'turn' ? a.binding.activity?.updatedAt ?? 0 : 0),
     );
     groups.push({
       parent: {
@@ -219,7 +227,7 @@ export async function readMainNodeOverview({
         managingSessionId: ownership?.origins(parent.id).length === 0 ? ownership.managerOf(parent.id) : undefined,
       },
       children, active, blocker, pendingCount, matchedChild, associationsComplete, deliveryFailure, unconfirmedDelivery,
-      managedWaiting,
+      managedWaiting, runningCount: runningChildren.length,
     });
   }
   groups.sort((a, b) => Number(!!b.pendingCount) - Number(!!a.pendingCount) || Number(b.active) - Number(a.active) ||
@@ -227,18 +235,24 @@ export async function readMainNodeOverview({
     mainNodeSessionPresentation(a.parent, a.parent.executionActivity).updatedAt);
 
   const page = groups.slice(0, query.limit);
-  const visibleAddresses: ExecutionAddress[] = page.flatMap(({ parent, children }) => [
-    [target.workspaceId, parent.id],
-    ...children.filter(({ target }) => target.state === 'available').map(
-      ({ workspaceId, sessionId }): ExecutionAddress => [workspaceId, sessionId],
-    ),
+  const visibleAddresses: ExecutionAddress[] = page.map(({ parent }) => [target.workspaceId, parent.id]);
+  const visibleTurns = page.flatMap(({ children }) => children.flatMap(({ workspaceId, sessionId, binding }) =>
+    binding?.state === 'turn' ? [{ workspaceId, sessionId, turnId: binding.turnId }] : [],
+  ));
+  const progressDeadline = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+  const [activity, turnProgress] = await Promise.all([
+    progress(visibleAddresses, progressDeadline),
+    readExecutionTurns(gateway, authorize, visibleTurns, progressDeadline, true),
   ]);
-  const activity = await progress(visibleAddresses, AbortSignal.any([signal, AbortSignal.timeout(3000)]));
   for (const group of page) {
-    group.progress = activity.resolved.get(addressKey([target.workspaceId, group.parent.id]))?.latestActivity?.text;
-    for (const { workspaceId, sessionId, target } of group.children) {
-      if (target.state === 'available')
-        target.session.latestActivity = activity.resolved.get(addressKey([workspaceId, sessionId]))?.latestActivity;
+    const parent = activity.resolved.get(executionKey([target.workspaceId, group.parent.id]));
+    group.progress = parent?.latestActivity?.text;
+    group.latestProcess = parent?.latestProcess;
+    for (const { workspaceId, sessionId, binding } of group.children) {
+      if (binding?.state !== 'turn') continue;
+      const observed = turnProgress.get(turnKey({ workspaceId, sessionId, turnId: binding.turnId }));
+      if (observed)
+        binding.activity = { ...observed, status: binding.activity?.status ?? observed.status, updatedAt: binding.activity?.updatedAt ?? observed.updatedAt };
     }
   }
   return { groups: page, counts, searchIncomplete };

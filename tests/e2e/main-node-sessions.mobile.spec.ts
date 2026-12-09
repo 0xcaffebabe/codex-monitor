@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { appendExecutions, executionEvent } from '../execution-fixture.js';
+import { appendExecutions, executionEvent, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList, openMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
@@ -69,7 +69,7 @@ test('Main Node mobile running entry refreshes when an execution starts and fini
   page, signedIn: _signedIn, local, monitor,
 }) => {
   const worker = await monitor.addWorkspace('远端执行节点', '远端执行会话');
-  const now = Date.now();
+  const now = Math.floor(Date.now() / 1000) * 1000;
   const parentTime = now - 20 * 60_000;
   const runningTime = now - 3 * 60_000;
   const finishedTime = now - 45_000;
@@ -92,6 +92,9 @@ test('Main Node mobile running entry refreshes when an execution starts and fini
   await expect(parent).toHaveCount(0);
 
   appendExecutions(local.data.home, ids.modern, executionEvent(worker.id));
+  recordFixtureDispatch(monitor.service,
+    { workspaceId: local.id, sessionId: ids.modern, turnId: 'turn-1' },
+    { workspaceId: worker.id, sessionId: ids.modern, turnId: 'turn-1' });
   await expect(parent).toContainText('20 分钟前');
   worker.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(runningTime, ids.modern);
   await expect(parent).toContainText('3 分钟前');

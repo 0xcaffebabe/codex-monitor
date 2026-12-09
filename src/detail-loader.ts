@@ -1,4 +1,4 @@
-import { api } from './api';
+import { api, ApiError } from './api';
 import type { PendingSession, SessionPage } from './types';
 import { workspaceUrl } from './workspace-scope';
 
@@ -17,6 +17,7 @@ type Job = {
 export class DetailLoader {
   private active?: Job;
   private queue: Job[] = [];
+  private supportsSelectedTurn = true;
 
   constructor(
     private callbacks: {
@@ -26,6 +27,7 @@ export class DetailLoader {
       onPending?: (id: string) => void;
     },
     private workspaceId?: string,
+    private turnId?: string,
   ) {}
 
   load(id: string, older = false, before?: number, limit = 70): Promise<void> {
@@ -83,12 +85,18 @@ export class DetailLoader {
       const params = new URLSearchParams();
       if (job.before !== undefined) params.set('before', String(job.before));
       if (job.limit !== 70) params.set('limit', String(job.limit));
-      const route = `/api/sessions/${encodeURIComponent(job.id)}${params.size ? '?' + params : ''}`;
       while (this.active === job && !job.controller.signal.aborted) {
+        if (this.turnId && this.supportsSelectedTurn) params.set('turnId', this.turnId);
+        const route = `/api/sessions/${encodeURIComponent(job.id)}${params.size ? '?' + params : ''}`;
         const page = await api<SessionPage | PendingSession>(
           this.workspaceId ? workspaceUrl(route, this.workspaceId) : route,
           { signal: job.controller.signal },
-        );
+        ).catch((error: unknown) => {
+          if (!(error instanceof ApiError) || error.status !== 400 || !params.has('turnId')) throw error;
+          params.delete('turnId');
+          this.supportsSelectedTurn = false;
+        });
+        if (!page) continue;
         if (this.active !== job || job.controller.signal.aborted) break;
         if ('state' in page) {
           syncing = true;

@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page, TestInfo, TestType } from '@playwright/test';
-import type { MainNodeExecutionCounts, MainNodeOverviewPage, MainNodeSettings } from '../../src/control-types.js';
+import type { MainNodeExecutionCounts, MainNodeExecutions, MainNodeOverviewPage, MainNodeSettings } from '../../src/control-types.js';
 import { appendExecutions, executionEvent, originTurn } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expect, test } from './monitor.js';
@@ -121,9 +121,10 @@ export async function runMainNodeMerge(
     localStorage.getItem('codex-monitor.auth.v1') ?? sessionStorage.getItem('codex-monitor.auth.v1'));
   const headers = { Authorization: 'Bearer ' + adminToken };
   const api = '/api/main-node/' + target!.revision;
-  const [countsResponse, overviewResponse] = await Promise.all([
+  const [countsResponse, overviewResponse, historyResponse] = await Promise.all([
     page.request.get(api + '/execution-counts?includeActivity=1&ids=' + [ids.modern, ids.legacy].join(','), { headers }),
     page.request.get(api + '/overview', { headers }),
+    page.request.get(api + '/sessions/' + ids.modern + '/executions?includeDispatches=1', { headers }),
   ]);
   const counts = await countsResponse.json() as MainNodeExecutionCounts;
   expect(counts.state).toBe('available');
@@ -138,8 +139,15 @@ export async function runMainNodeMerge(
   expect(source.parent.managingSessionId).toBe(ids.legacy);
   expect(source.children).toEqual([]);
   expect(receiver.children).toMatchObject([
-    { workspaceId: runner.id, sessionId: ids.modern, blocker: { kind: 'approval' } },
+    { workspaceId: runner.id, sessionId: ids.modern, binding: { turnId: 'turn-1', managing: true }, blocker: { kind: 'approval' } },
   ]);
+  const history = await historyResponse.json() as MainNodeExecutions;
+  expect(history).toMatchObject({
+    state: 'available', records: [{
+      workspaceId: runner.id, sessionId: ids.modern, binding: { turnId: 'turn-1', managing: false },
+      dispatches: [{ requestId: mergeRequest, turnId: 'turn-1' }],
+    }],
+  });
   await records.getByText('投递和轮次', { exact: true }).click();
   await expect(records.getByText('来源主会话 ' + ids.modern)).toBeVisible();
   await expect(records.getByText('来源轮次 ' + originTurn)).toBeVisible();

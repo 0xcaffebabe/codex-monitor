@@ -234,6 +234,26 @@
   white-space: nowrap;
 }
 
+.linked-overview-process {
+  display: flex;
+  max-width: 100%;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 2px 5px;
+  margin-top: 3px;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--link);
+  text-align: start;
+  font: inherit;
+}
+
+.linked-overview-process :is(span, strong) { white-space: nowrap; }
+.linked-overview-process strong { color: var(--danger); }
+.linked-overview-process:hover { text-decoration: underline; }
+.linked-overview-process svg { flex-shrink: 0; }
+
 .linked-overview-status {
   display: inline-block;
   padding: 2px 5px;

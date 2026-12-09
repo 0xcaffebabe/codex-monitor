@@ -21,9 +21,11 @@ import {
   workspaceHomeUrl,
 } from '../../workspace-scope';
 import { useTaskWatches } from '../attention/useTaskWatches';
+import { NewSessionComposer, type NewSessionOptions } from '../control/NewSessionComposer';
 import { Detail, NewSessionDetail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
+import { OverviewNewSessionDialog } from '../workspace/OverviewNewSession';
 import { SessionListToggle, SessionPanes } from '../workspace/SessionPanes';
 import type { RunningTask } from '../workspace/running-overview-model';
 import { TaskDock } from '../workspace/TaskDock';
@@ -101,7 +103,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
       />
     );
   }
-  const targetControls = target && (
+  const targetControls = (onCreate?: () => void) => target && (
     <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
       <strong
         className="main-node-target-name"
@@ -112,7 +114,19 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
       <span className="main-node-connection" data-online={!!workspace?.online}>
         {workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}
       </span>
-      {admin && (
+      {admin && (onCreate ? (
+        <button
+          type="button"
+          className="composer-tool main-node-create"
+          aria-haspopup="dialog"
+          onClick={(event) => {
+            event.currentTarget.focus({ preventScroll: true });
+            onCreate();
+          }}
+        >
+          <Plus size={16} aria-hidden="true" /> 新建会话
+        </button>
+      ) : (
         <Popover
           label="新建会话"
           className="main-node-create"
@@ -125,7 +139,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
                 href={createLink}
                 onClick={(event) => {
                   close();
-                  follow(event, createLink, (url) => navigateMainNode(url, selection.overview));
+                  follow(event, createLink);
                 }}
               >
                 新建主会话
@@ -143,7 +157,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
             </div>
           )}
         </Popover>
-      )}
+      ))}
     </div>
   );
   const header = (
@@ -157,7 +171,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
             <Brand />
             <h1>Main Node 任务台</h1>
           </a>
-          {targetControls}
+          {targetControls()}
           {shortcuts()}
         </header>
       )}
@@ -293,7 +307,7 @@ function MainNodeWorkspace({
   settingsAvailable: boolean;
   notify: (message: string) => void;
   header: ReactNode;
-  overviewContext: ReactNode;
+  overviewContext: (onCreate: () => void) => ReactNode;
   overviewActions: ReactNode;
   renderOverviewDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
   executionTopbar?: (workspaceId: string, label: string) => ReactNode;
@@ -305,10 +319,15 @@ function MainNodeWorkspace({
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
   const [splitOverview, setSplitOverview] = useState(false);
+  const [creatingInOverview, setCreatingInOverview] = useState(false);
   useEffect(() => {
-    if (!overview) setSplitOverview(false);
+    if (!overview) {
+      setSplitOverview(false);
+      setCreatingInOverview(false);
+    }
   }, [overview]);
-  const list = useMainNodeSessionList(target, workspace, creating && admin, !overview || splitOverview);
+  const draftActive = admin && (creating || creatingInOverview);
+  const list = useMainNodeSessionList(target, workspace, draftActive, !overview || splitOverview || creatingInOverview);
   const overviewSearchRef = useRef<HTMLInputElement>(null);
   const runningList = useMainNodeRunningSessions(target, workspace, overview ? splitOverview : mobile);
   const detail = useSessionDetail(selected, target.workspaceId, { poll: true, enabled: online && !overview });
@@ -351,6 +370,29 @@ function MainNodeWorkspace({
     layout.closeSessionDrawer();
     if (sessionId === selected) closeMainNodeOverview();
     else navigateMainNode(link(sessionId), true);
+  }
+
+  const overviewHeaderContext = overviewContext(() => setCreatingInOverview(true));
+  const draftOptions = {
+    target, workspace, activeSessions: list.activeSessions, user, canSend, composeUrl,
+  };
+  function overviewDialogs(showTask: (task: RunningTask) => void) {
+    return (
+      <>
+        {renderOverviewDialogs(showTask)}
+        {creatingInOverview && admin && (
+          <MainNodeDraft
+            {...draftOptions}
+            onClose={() => setCreatingInOverview(false)}
+            onCreated={(id) => {
+              setCreatingInOverview(false);
+              if (workspace) showTask({ workspace, session: { id, updatedAt: Date.now() } });
+              if (splitOverview) void runningList.loadList(false, true);
+            }}
+          />
+        )}
+      </>
+    );
   }
 
   return (
@@ -408,14 +450,11 @@ function MainNodeWorkspace({
           />
           {creating && admin && (
             <MainNodeDraft
-              target={target}
-              workspace={workspace}
-              activeSessions={list.activeSessions}
-              user={user}
-              canSend={canSend}
-              composeUrl={composeUrl}
-              link={link}
-              onCreated={list.reloadAfterCreation}
+              {...draftOptions}
+              onCreated={(id) => {
+                list.reloadAfterCreation();
+                navigateMainNode(link(id));
+              }}
             />
           )}
           {selected && (
@@ -453,6 +492,7 @@ function MainNodeWorkspace({
           workspace={executionWorkspace}
           user={user}
           taskWatches={taskWatches}
+          transferred={!!managingSessionId}
           suspended={overview}
           onClose={() => setSelectedExecution(undefined)}
           onOpenOverview={openMainNodeOverview}
@@ -471,9 +511,9 @@ function MainNodeWorkspace({
           composeUrl={composeUrl}
           taskWatches={taskWatches}
           linkedSession={selected}
-          headerContext={overviewContext}
+          headerContext={overviewHeaderContext}
           headerActions={overviewActions}
-          renderDialogs={renderOverviewDialogs}
+          renderDialogs={overviewDialogs}
           split={splitOverview}
           onSplit={() => setSplitOverview(true)}
           renderSplit={(current) => (
@@ -488,9 +528,9 @@ function MainNodeWorkspace({
               canSend={canSend}
               composeUrl={composeUrl}
               taskWatches={taskWatches}
-              headerContext={overviewContext}
+              headerContext={overviewHeaderContext}
               headerActions={overviewActions}
-              renderDialogs={renderOverviewDialogs}
+              renderDialogs={overviewDialogs}
               sessionList={
                 <>
                   <Popover
@@ -540,7 +580,7 @@ function MainNodeDraft({
   user,
   canSend,
   composeUrl,
-  link,
+  onClose,
   onCreated,
 }: {
   target: MainNodeTarget;
@@ -549,8 +589,8 @@ function MainNodeDraft({
   user: User;
   canSend: boolean;
   composeUrl: string;
-  link: (id?: string) => string;
-  onCreated: () => void;
+  onClose?: () => void;
+  onCreated: (id: string) => void;
 }) {
   const mounted = useRef(false);
   useEffect(() => {
@@ -559,26 +599,29 @@ function MainNodeDraft({
       mounted.current = false;
     };
   }, []);
-  return (
+  const options: NewSessionOptions = {
+    workspaceId: target.workspaceId,
+    workspace,
+    fixedProject: { id: target.projectId, path: target.projectPath },
+    draftKey: `codex-monitor.main-node-draft.${user.id}.${target.projectId}`,
+    url: composeUrl,
+    enabled: canSend,
+    onCreated: (threadId) => {
+      if (mounted.current) onCreated(threadId);
+    },
+  };
+  return onClose ? (
+    <OverviewNewSessionDialog title="新建主会话" fixed onClose={onClose}>
+      <NewSessionComposer user={user} activeSessions={activeSessions} {...options} />
+    </OverviewNewSessionDialog>
+  ) : (
     <NewSessionDetail
       user={user}
       title="新建主会话"
       centerComposer
       activeSessions={activeSessions}
       onBack={returnToMainNodeList}
-      options={{
-        workspaceId: target.workspaceId,
-        workspace,
-        fixedProject: { id: target.projectId, path: target.projectPath },
-        draftKey: `codex-monitor.main-node-draft.${user.id}.${target.projectId}`,
-        url: composeUrl,
-        enabled: canSend,
-        onCreated: (threadId) => {
-          if (!mounted.current) return;
-          onCreated();
-          navigateMainNode(link(threadId));
-        },
-      }}
+      options={options}
     />
   );
 }

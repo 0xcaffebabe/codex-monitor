@@ -2,7 +2,7 @@ import { execFileSync } from 'node:child_process';
 import path from 'node:path';
 import type { Page, TestInfo } from '@playwright/test';
 import { projectId } from '../control-fixture.js';
-import { appendExecutions, executionEvent, firstDispatch } from '../execution-fixture.js';
+import { appendExecutions, executionEvent, firstDispatch, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
@@ -48,6 +48,10 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   updateActivity.run(Math.floor(targetUpdatedAt / 1000), targetUpdatedAt, ids.modern);
   updateActivity.run(0, 0, ids.legacy);
   const created = executionEvent(target.id);
+  recordFixtureDispatch(monitor.service,
+    { workspaceId: source.id, sessionId: ids.modern, turnId: 'turn-1' },
+    { workspaceId: target.id, sessionId: ids.modern, turnId: 'turn-1' },
+    created.payload.item.arguments.requestId);
   appendExecutions(
     source.data.home,
     ids.modern,
@@ -172,9 +176,9 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await expect(entry).toBeFocused();
   await expect(preview).toHaveText('测试回复：发给 mac-mini 的执行会话');
   const latestActivity = Number(
-    target.data.state.prepare('SELECT updated_at_ms FROM threads WHERE id=?').get(ids.modern)!
-      .updated_at_ms,
-  );
+    target.data.hist.prepare("SELECT completed_at FROM thread_turns WHERE thread_id=? AND turn_id='turn-1'").get(ids.modern)!
+      .completed_at,
+  ) * 1000;
   const latestActivityDateTime = new Date(latestActivity).toISOString();
   await expect(activity).toHaveAttribute('datetime', latestActivityDateTime);
   await expect(activity).toHaveText('刚刚');

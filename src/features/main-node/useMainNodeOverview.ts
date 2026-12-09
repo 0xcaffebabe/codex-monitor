@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { api } from '../../api';
 import type { MainNodeOverviewFilter, MainNodeOverviewPage } from '../../control-types';
+import type { TimelineAnchor } from '../../types';
+import type { ExecutionSelection } from './useMainNodeExecutions';
 
 const pageSize = 20;
 
@@ -75,11 +77,9 @@ export function useMainNodeOverview(revision: string, online: boolean, enabled: 
   };
 }
 
-export type OverviewSelection = {
+export type OverviewSelection = ExecutionSelection & {
   parentId: string;
-  workspaceId: string;
-  sessionId: string;
-  workspaceName: string;
+  focus?: TimelineAnchor;
 };
 
 export function useOverviewSelection(revision: string, mobile: boolean, linked?: OverviewSelection) {

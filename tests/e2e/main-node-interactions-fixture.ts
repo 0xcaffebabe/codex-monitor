@@ -1,6 +1,7 @@
 import type { Page, TestInfo } from '@playwright/test';
 import type { ApprovalFixtureDesktop } from '../approval-fixture.js';
-import { appendExecutions, executionEvent } from '../execution-fixture.js';
+import type { createMonitorServer } from '../../server/server-app.js';
+import { appendExecutions, executionEvent, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids, type fixture } from '../fixture.js';
 import { expect, localTitle } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
@@ -37,7 +38,7 @@ export async function checkMainNodeInteractions(
   { page, local, monitor }: {
     page: Page;
     local: Workspace;
-    monitor: { addWorkspace: (name: string, title: string) => Promise<Workspace> };
+    monitor: { service: ReturnType<typeof createMonitorServer>; addWorkspace: (name: string, title: string) => Promise<Workspace> };
   },
   info: TestInfo,
   mobile: boolean,
@@ -50,6 +51,11 @@ export async function checkMainNodeInteractions(
   try {
     complete(local, '主会话上轮已结束');
     appendExecutions(local.data.home, ids.modern, executionEvent(child.id), executionEvent(sibling.id));
+    for (const target of [child, sibling]) {
+      recordFixtureDispatch(monitor.service,
+        { workspaceId: local.id, sessionId: ids.modern, turnId },
+        { workspaceId: target.id, sessionId: ids.modern, turnId });
+    }
     const decision = child.control.approvals.request('item/commandExecution/requestApproval', {
       threadId: ids.modern, turnId, itemId: 'verify-release', command: 'git status',
     }, abort.signal);

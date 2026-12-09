@@ -5,7 +5,7 @@ import type { ManagedWorkspace } from './workspaces';
 export type AttentionApproval = Pick<
   ApprovalRequest,
   'id' | 'threadId' | 'title' | 'reason' | 'createdAt' | 'expiresAt'
->;
+> & { turnId?: string };
 export type AttentionSession = Pick<
   Session,
   'id' | 'title' | 'project' | 'cwd' | 'updatedAt' | 'status' | 'latestTurn'
@@ -16,6 +16,7 @@ export type AttentionRequest = {
   title: string;
   questions?: { text: string; options: string[] }[];
   createdAt: number;
+  turnId?: string;
 };
 export type PendingSessionInteraction = {
   approval?: true;

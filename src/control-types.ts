@@ -62,19 +62,31 @@ export type MainNodeDispatchReference = {
 
 export type MainNodeLatestActivity = { text: string; occurredAt: number };
 
+export type MainNodeExecutionTurn = import('./types').SessionTurnActivity & {
+  latestActivity?: MainNodeLatestActivity;
+  latestProcess?: import('./types').TimelineActivitySummary;
+};
+
+export type MainNodeExecutionBinding =
+  | { state: 'turn'; turnId: string; managing: boolean; activity?: MainNodeExecutionTurn }
+  | { state: 'historical' | 'syncing' };
+
 export type MainNodeExecutionTarget = Pick<
   import('./types').Session,
   'title' | 'project' | 'status'
 > & {
   updatedAt?: number;
   latestActivity?: MainNodeLatestActivity;
+  latestProcess?: import('./types').TimelineActivitySummary;
   context?: import('./types').SessionContext;
   interaction?: import('./attention-types').PendingSessionInteraction;
+  latestTurn?: string;
   archived?: boolean;
 };
 
 export type MainNodeExecution = MainNodeExecutionLink & {
   workspaceName: string | null;
+  binding?: MainNodeExecutionBinding;
   target:
     | { state: 'available'; session: MainNodeExecutionTarget }
     | { state: 'offline' | 'missing-workspace' | 'missing-session' | 'upgrade' | 'unavailable' };
@@ -122,7 +134,7 @@ export type MainNodeSession = import('./types').Session & {
 
 export type MainNodeOverviewFilter = 'all' | 'pending' | 'running' | 'archived';
 export type MainNodeOverviewBlocker = { kind: 'approval' | 'input'; reason?: string };
-export type MainNodeOverviewChild = Pick<MainNodeExecution, 'workspaceId' | 'sessionId' | 'workspaceName' | 'target'> & {
+export type MainNodeOverviewChild = Pick<MainNodeExecution, 'workspaceId' | 'sessionId' | 'workspaceName' | 'target' | 'binding'> & {
   blocker?: MainNodeOverviewBlocker;
 };
 export type MainNodeOverviewGroup = {
@@ -135,8 +147,10 @@ export type MainNodeOverviewGroup = {
   active: boolean;
   blocker?: MainNodeOverviewBlocker;
   pendingCount: number;
+  runningCount?: number;
   matchedChild: boolean;
   progress?: string;
+  latestProcess?: import('./types').TimelineActivitySummary;
 };
 export type MainNodeOverviewPage = {
   groups: MainNodeOverviewGroup[];

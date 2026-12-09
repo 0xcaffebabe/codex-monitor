@@ -2,6 +2,10 @@ import type { SessionFileLink } from './file-preview-types.js';
 
 export type SessionStatus =
   'running' | 'waiting' | 'completed' | 'interrupted' | 'failed' | 'idle' | 'stale';
+export type SessionTurnActivity = {
+  status: Extract<SessionStatus, 'running' | 'completed' | 'failed' | 'interrupted'>;
+  updatedAt?: number;
+};
 export const reasoningEfforts = [
   'none',
   'minimal',
@@ -88,6 +92,50 @@ export function browserCompletionTitle(
   }
 }
 
+export type TimelineActivitySummary = {
+  eventId: string;
+  tools: number;
+  reasoning: number;
+  failed: number;
+  running: boolean;
+};
+
+export type TimelineAnchor = { eventId?: string; turnId?: string };
+
+export function findTimelineAnchor(events: readonly TimelineEvent[], anchor: TimelineAnchor) {
+  if (anchor.eventId) return events.find((event) => event.id === anchor.eventId);
+  return events.find((event) => event.turnId === anchor.turnId && event.kind === 'user') ??
+    events.find((event) => event.turnId === anchor.turnId);
+}
+
+export const isTimelineActivity = (event: TimelineEvent) =>
+  !event.image && (event.kind === 'tool' || event.kind === 'reasoning');
+export const isToolRunning = (event: TimelineEvent) =>
+  ['inProgress', 'in_progress', 'running'].includes(event.status || '');
+
+export function canGroupTimelineActivity(first: TimelineEvent, next: TimelineEvent) {
+  return isTimelineActivity(next) && first.turnId === next.turnId;
+}
+
+export function summarizeTimelineActivity(events: readonly TimelineEvent[]): TimelineActivitySummary {
+  const tools = events.filter((event) => event.kind === 'tool');
+  return {
+    eventId: events[0].id,
+    tools: tools.length,
+    reasoning: events.filter((event) => event.kind === 'reasoning').length,
+    failed: tools.filter((event) => event.status === 'failed').length,
+    running: tools.some(isToolRunning),
+  };
+}
+
+export function latestTimelineActivity(events: readonly TimelineEvent[]) {
+  const last = events.findLastIndex(isTimelineActivity);
+  if (last === -1) return undefined;
+  let first = last;
+  while (first > 0 && canGroupTimelineActivity(events[last], events[first - 1])) first--;
+  return { first, events: events.slice(first, last + 1) };
+}
+
 export interface ComputerUseStep {
   id: string;
   timestamp: number;
@@ -119,6 +167,7 @@ export interface SessionPage {
   hasComputerUse?: boolean;
   hasProcessCleanup?: boolean;
   turnTiming?: SessionTurnTiming;
+  selectedTurn?: SessionTurnActivity & { turnId: string };
   reconnect?: SessionReconnect;
 }
 

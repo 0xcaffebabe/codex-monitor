@@ -1,4 +1,5 @@
 import type { DatabaseSync } from 'node:sqlite';
+import { dispatchOwner } from '../turn-waits/dispatch-ownership.js';
 import type { MainNodeCompletion, MainNodeManagingSession } from '../../src/types.js';
 import type { ManagedTurnWaits } from '../turn-waits/managed.js';
 import {
@@ -97,9 +98,19 @@ export class MainNodeTasks {
       parentId: string;
       originTurnId: string;
     })[];
-    return rows.map(({ parentId, originTurnId, ...target }) => ({
-      parentId, originTurnId, result: this.dispatchResult(target),
-    }));
+    const owners = new Map<string, WorkspaceTurn | undefined>();
+    return rows.map(({ parentId, originTurnId, ...target }) => {
+      const result = this.dispatchResult(target);
+      const { sessionId, turnId } = result;
+      let owner: WorkspaceTurn | undefined;
+      if (sessionId && turnId) {
+        const key = address({ workspaceId: result.workspaceId, sessionId, turnId }).join(':');
+        if (!owners.has(key)) owners.set(key, dispatchOwner(this.db, { workspaceId: result.workspaceId, sessionId, turnId }));
+        owner = owners.get(key);
+      }
+      const managing = !owner || (owner.workspaceId === workspaceId && owner.sessionId === parentId);
+      return { parentId, originTurnId, result, owner, managing };
+    });
   }
 
   begin(origin: WorkspaceTurn, target: TurnWaitTarget, append?: AppendIdentity) {
@@ -305,8 +316,14 @@ export class MainNodeTasks {
     let finalFailed = false;
     let resumeFailed = false;
 
-    const checkTarget = (target: DispatchTarget) => {
+    const isObserver = (origin: WorkspaceTurn, { sessionId, turnId, workspaceId }: TurnWaitResult) => {
+      if (!sessionId || !turnId) return false;
+      const owner = dispatchOwner(this.db, { workspaceId, sessionId, turnId });
+      return !!owner && (owner.workspaceId !== origin.workspaceId || owner.sessionId !== origin.sessionId);
+    };
+    const checkTarget = (origin: WorkspaceTurn, target: DispatchTarget) => {
       const result = this.dispatchResult(target);
+      if (isObserver(origin, result)) return { ...result, status: 'completed' as const, finishedAt: undefined };
       const { status, sessionId, turnId, finishedAt: ended } = result;
       if (!isTerminalTurnWait(status)) return;
       finishedAt = Math.max(finishedAt, ended ?? target.rejectedAt ?? 0);
@@ -335,7 +352,7 @@ export class MainNodeTasks {
       const deliveredRetries: Dispatch[] = [];
       const latestManagedCreate = new Map<string, number>();
       for (const dispatch of dispatches) {
-        const result = checkTarget(dispatch);
+        const result = checkTarget(turn, dispatch);
         if (!result) return false;
         if (
           result.deliveryState !== 'succeeded' ||
@@ -373,7 +390,9 @@ export class MainNodeTasks {
         }
       }
       for (const batch of batches) {
-        if (batch.state === 'waiting' || !batch.targets.every(checkTarget)) return false;
+        const targets = batch.targets.filter((target) => !isObserver(turn, this.dispatchResult(target)));
+        if (!targets.length) continue;
+        if (batch.state === 'waiting' || !targets.every((target) => checkTarget(turn, target))) return false;
         if (batch.state === 'cancelled') resumeFailed = true;
         for (const resume of batch.resumes) {
           const next = this.waits.snapshot({

@@ -33,6 +33,7 @@ type Attempt = {
 type Services = {
   target: () => MainNodeTarget | null;
   manager?: (target: MainNodeTarget, sessionId: string) => string;
+  ownsTarget?: (target: MainNodeTarget, origin: WorkspaceTurn, result: TurnWaitResult) => boolean;
   identity: (credentialId: string) => Identity | null;
   reserve: (workspaceId: string, requestId: string) => boolean;
   deliver: (
@@ -153,6 +154,9 @@ export class ManagedTurnWaits {
       const item = this.waits.snapshot(target);
       if (target.workspaceId === origin.workspaceId && item.sessionId === origin.sessionId)
         return { code: 'INVALID_ARGUMENT', message: '托管等待的目标需为其他会话。' } as const;
+      const current = this.services.target();
+      if (current && this.services.ownsTarget?.(current, origin, item) === false)
+        return { code: 'INVALID_ARGUMENT', message: '该执行轮次由发起派发的主会话负责，当前会话可查看轮次。' } as const;
     }
     const active = this.db
       .prepare(
@@ -245,20 +249,20 @@ export class ManagedTurnWaits {
 
   overviewWaiting(target: MainNodeTarget, ids: string[]) {
     const rows = this.db.prepare(`
-      SELECT DISTINCT b.session_id AS parentId, t.workspace_id AS workspaceId, r.session_id AS sessionId
+      SELECT DISTINCT b.session_id AS parentId, t.workspace_id AS workspaceId, r.session_id AS sessionId, r.turn_id AS turnId
       FROM managed_turn_batches b
       JOIN managed_turn_targets t USING (batch_id)
       JOIN turn_wait_requests r ON r.workspace_id=t.workspace_id AND r.request_id=t.request_id
       WHERE b.workspace_id=? AND b.revision=? AND b.project_path=? AND b.state='waiting'
         AND b.session_id IN (SELECT value FROM json_each(?))
-        AND r.delivery_state='succeeded' AND r.session_id IS NOT NULL
+        AND r.delivery_state='succeeded' AND r.session_id IS NOT NULL AND r.turn_id IS NOT NULL
     `).all(target.workspaceId, target.revision, target.projectPath, JSON.stringify(ids)) as (
-      { parentId: string; workspaceId: string; sessionId: string }
+      { parentId: string; workspaceId: string; sessionId: string; turnId: string }
     )[];
     const waiting = new Map<string, Set<string>>();
-    for (const { parentId, workspaceId, sessionId } of rows) {
+    for (const { parentId, workspaceId, sessionId, turnId } of rows) {
       if (!waiting.has(parentId)) waiting.set(parentId, new Set());
-      waiting.get(parentId)!.add(`${workspaceId}:${sessionId}`);
+      waiting.get(parentId)!.add(`${workspaceId}:${sessionId}:${turnId}`);
     }
     return waiting;
   }
@@ -347,14 +351,22 @@ export class ManagedTurnWaits {
 
   private evaluate(batch: Batch) {
     if (!this.authorize(batch)) return this.cancel(batch);
-    const targets = this.targets(batch.batchId);
-    const results = targets.map((target) => this.waits.snapshot(target));
+    const results = this.ownedTargets(batch);
+    if (!results.length) return this.cancel(batch, 'not_execution_owner');
     if (
       !results.every(({ status }) => isTerminalTurnWait(status)) &&
       !results.some(({ status }) => status === 'blocked')
     )
       return;
+    const targets = results.map(({ workspaceId, requestId }) => ({ workspaceId, requestId }));
     this.transaction(() => this.schedule(batch, targets, results));
+  }
+
+  private ownedTargets(batch: Batch) {
+    const current = this.services.target();
+    return this.targets(batch.batchId).map((target) => this.waits.snapshot(target)).filter(
+      (result) => !current || this.services.ownsTarget?.(current, batch, result) !== false,
+    );
   }
 
   private schedule(batch: Batch, targets: TurnWaitTarget[], results: TurnWaitResult[]) {
@@ -395,10 +407,10 @@ export class ManagedTurnWaits {
       );
   }
 
-  private cancel(batch: Batch) {
-    const error = this.services.identity(batch.credentialId)
+  private cancel(batch: Batch, reason?: BatchError) {
+    const error = reason ?? (this.services.identity(batch.credentialId)
       ? 'main_node_changed'
-      : 'credential_revoked';
+      : 'credential_revoked');
     this.db
       .prepare("UPDATE managed_turn_batches SET state='cancelled',error=? WHERE batch_id=?")
       .run(error, batch.batchId);
@@ -452,6 +464,7 @@ export class ManagedTurnWaits {
     const batch = this.batch(batchId)!;
     const authorize = () => (this.shutdown.signal.aborted ? null : this.authorize(batch));
     if (!authorize()) return this.cancel(batch);
+    if (!this.ownedTargets(batch).length) return this.cancel(batch, 'not_execution_owner');
     const target = { workspaceId: batch.workspaceId, requestId };
     const snapshot = this.waits.snapshot(target);
     const receipt = snapshot.deliveryState;

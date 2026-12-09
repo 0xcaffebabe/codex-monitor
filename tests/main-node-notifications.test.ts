@@ -8,6 +8,8 @@ import test from 'node:test';
 import type { MainNodeCompletion } from '../src/types.js';
 import { NotificationService } from '../server/notifications/service.js';
 import { MainNodeTasks } from '../server/notifications/main-node-tasks.js';
+import { MainNodeOwnership } from '../server/main-node-merge.js';
+import { managedDispatches } from '../server/main-node-merge-executions.js';
 import type {
   BrowserTurnEnd,
   NotificationReport,
@@ -16,6 +18,42 @@ import type {
 import type { ManagedTurnWaits } from '../server/turn-waits/managed.js';
 import type { TurnDelivery, TurnWaitTarget, WorkspaceTurn } from '../server/turn-waits/protocol.js';
 import { TurnWaits } from '../server/turn-waits/service.js';
+
+test('only the original parent summarizes a shared execution outcome, and takeover moves management', (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY); INSERT INTO monitor_workspaces VALUES ('main'), ('worker')");
+  const waits = new TurnWaits(db, () => 'online');
+  const tasks = new MainNodeTasks(db, waits, { notificationBatches: () => [], notificationOrigin: () => undefined });
+  t.after(() => { waits.close(); db.close(); });
+  const original = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
+  const observer = { ...original, sessionId: randomUUID(), turnId: randomUUID() };
+  const child = { workspaceId: 'worker', sessionId: randomUUID(), turnId: randomUUID() };
+  const now = Date.now();
+  for (const parent of [original, observer]) {
+    const request = { ...child, requestId: randomUUID() };
+    waits.begin(request, child.sessionId);
+    assert.ok(tasks.begin(parent, request));
+    assert.ok(waits.recordDelivery(child.workspaceId, { ...request, state: 'succeeded' }));
+    assert.ok(waits.recordOutcome(parent.workspaceId, { ...parent, status: 'completed', finishedAt: now }));
+    assert.ok(tasks.defer({ id: 'main', name: 'Fixture' }, {
+      ...parent, kind: 'session.completed', title: 'Fixture', project: 'main', occurredAt: now, summary: '',
+    }));
+  }
+  const onePage = tasks.overviewDispatches('main', [observer.sessionId]);
+  assert.equal(onePage[0]?.managing, false);
+  assert.equal(onePage[0]?.owner?.sessionId, original.sessionId);
+  const receiver = randomUUID();
+  const transfers = new MainNodeOwnership('main', [{ sourceId: original.sessionId, recipientId: receiver }]);
+  const managed = managedDispatches(transfers, tasks.overviewDispatches('main', [original.sessionId, observer.sessionId]));
+  assert.deepEqual(managed.map(({ parentId, managing }) => [parentId, managing]), [[receiver, true], [observer.sessionId, false]]);
+  const notices: Array<[string, boolean, number]> = [];
+  const drain = () => tasks.drain(({ event, result }) => { notices.push([event.sessionId, result.failed, result.issueCount]); });
+  drain();
+  assert.deepEqual(notices, [[observer.sessionId, false, 0]]);
+  assert.ok(waits.recordOutcome(child.workspaceId, { ...child, status: 'failed', finishedAt: now + 1000 }));
+  drain();
+  assert.deepEqual(notices, [[observer.sessionId, false, 0], [original.sessionId, true, 1]]);
+});
 
 test('a migrated final continuation publishes one completion with separate managed and original addresses', async (t) => {
   const db = new DatabaseSync(':memory:');

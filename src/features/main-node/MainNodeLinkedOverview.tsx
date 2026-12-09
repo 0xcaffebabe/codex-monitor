@@ -1,4 +1,4 @@
-import { ChevronDown, ChevronRight, Columns2, X } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, Columns2, LoaderCircle, X } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   mainNodeSessionPresentation,
@@ -11,7 +11,7 @@ import {
 import { date, relative } from '../../shared/format';
 import { Popover } from '../../shared/ui/Popover';
 import { Status, type DisplayStatus } from '../../shared/ui/Status';
-import type { User } from '../../types';
+import type { TimelineActivitySummary, User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
@@ -20,7 +20,7 @@ import type { RunningTask } from '../workspace/running-overview-model';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
 import { isMainNodeSession } from './useMainNode';
-import { useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
+import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } from './useMainNodeOverview';
 
 const filters: Record<MainNodeOverviewFilter, string> = {
@@ -108,8 +108,11 @@ export function MainNodeLinkedOverview({
   const selectedWorkspace = selection?.workspaceId === target.workspaceId
     ? workspace
     : workspaces.find(({ id }) => id === selection?.workspaceId);
-  function selectParent(id: string, button?: HTMLButtonElement) {
-    open({ parentId: id, workspaceId: target.workspaceId, sessionId: id, workspaceName: parentName }, button);
+  function selectParent(id: string, button?: HTMLButtonElement, eventId?: string) {
+    open({
+      parentId: id, workspaceId: target.workspaceId, sessionId: id, workspaceName: parentName,
+      focus: eventId ? { eventId } : undefined,
+    }, button);
   }
   function open(item: OverviewSelection, button?: HTMLButtonElement) {
     if (!selection || button) {
@@ -203,14 +206,18 @@ export function MainNodeLinkedOverview({
                           selected={selection?.parentId === id && selection?.sessionId === id &&
                             selection.workspaceId === target.workspaceId}
                           onToggle={() => setExpanded((previous) => ({ ...previous, [id]: !openGroup }))}
-                          onOpen={(button) => selectParent(id, button)} />
+                          onOpen={(button, eventId) => selectParent(id, button, eventId)} />
                         {openGroup && children.map((child) => (
                           <ChildRow key={`${child.workspaceId}:${child.sessionId}`} child={child}
                             selected={selection?.parentId === id && selection?.workspaceId === child.workspaceId &&
                               selection.sessionId === child.sessionId}
-                            onOpen={(button) => open({
+                            onOpen={(button, eventId) => open({
                               parentId: id, workspaceId: child.workspaceId, sessionId: child.sessionId,
                               workspaceName: child.workspaceName ?? child.workspaceId,
+                              binding: child.binding,
+                              focus: eventId || child.binding?.state === 'turn'
+                                ? { eventId, turnId: child.binding?.state === 'turn' ? child.binding.turnId : undefined }
+                                : undefined,
                             }, button)} />
                         ))}
                       </tbody>
@@ -230,7 +237,8 @@ export function MainNodeLinkedOverview({
           </section>
           {selection && (
             <MainNodeOverviewDetail
-              key={JSON.stringify([selection.workspaceId, selection.sessionId])}
+              key={JSON.stringify([selection.parentId, selection.workspaceId, selection.sessionId,
+                selection.binding?.state === 'turn' ? selection.binding.turnId : undefined])}
               selection={selection}
               target={target}
               group={selectedGroup}
@@ -244,14 +252,20 @@ export function MainNodeLinkedOverview({
               taskWatches={taskWatches}
               onClose={clear}
               onRefresh={list.refresh}
-              onOpenChild={(child) => open({ ...child, parentId: selection.parentId })}
+              onOpenChild={(child) => open({
+                ...child, parentId: selection.parentId,
+                focus: child.binding?.state === 'turn' ? { turnId: child.binding.turnId } : undefined,
+              })}
             />
           )}
         </div>
       </div>
       {split
         ? renderSplit(selection?.parentId)
-        : renderDialogs(({ session }) => selectParent(session.id))}
+        : renderDialogs(({ session }) => {
+            selectParent(session.id);
+            list.refresh();
+          })}
     </dialog>
   );
 }
@@ -274,14 +288,29 @@ function RecentActivity({ value }: { value?: number }) {
     : <span aria-label="最近活动未知">—</span>;
 }
 
-function OverviewCells({ status, location, progress, updatedAt }: {
+function OverviewCells({ status, location, progress, process, updatedAt, onOpen }: {
   status: ReactNode; location: string; progress: string; updatedAt?: number;
+  process?: TimelineActivitySummary;
+  onOpen: (anchor: HTMLButtonElement, eventId: string) => void;
 }) {
   return (
     <>
       <td role="cell" className="linked-overview-state">{status}</td>
       <td role="cell" className="linked-overview-location" title={location}><span>{location}</span></td>
-      <td role="cell" className="linked-overview-progress" title={progress}><span>{progress}</span></td>
+      <td role="cell" className="linked-overview-progress">
+        <span title={progress}>{progress}</span>
+        {process && (
+          <button type="button" className="linked-overview-process"
+            onClick={(event) => onOpen(event.currentTarget, process.eventId)}>
+            {process.running ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Activity size={13} aria-hidden="true" />}
+            <span>执行过程</span>
+            {process.tools > 0 && <span>{process.tools} 次工具调用</span>}
+            {process.reasoning > 0 && <span>{process.reasoning} 条思考摘要</span>}
+            {process.failed > 0 && <strong>{process.failed} 项失败</strong>}
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
+        )}
+      </td>
       <td role="cell" className="linked-overview-time"><RecentActivity value={updatedAt} /></td>
     </>
   );
@@ -293,14 +322,13 @@ function ParentRow({ group, node, expanded, selected, onToggle, onOpen }: {
   expanded: boolean;
   selected: boolean;
   onToggle: () => void;
-  onOpen: (anchor: HTMLButtonElement) => void;
+  onOpen: (anchor: HTMLButtonElement, eventId?: string) => void;
 }) {
   const { parent, children, associationsComplete, unconfirmedDelivery, deliveryFailure, pendingCount } = group;
   const title = parent.title || '未命名会话';
   const display = mainNodeSessionPresentation(parent, parent.executionActivity);
   const links = children.length;
-  const running = children.filter(({ blocker, target }) => !blocker &&
-    target.state === 'available' && target.session.status === 'running').length;
+  const running = group.runningCount ?? 0;
   const relation = unconfirmedDelivery ? '投递待确认' : !associationsComplete ? '执行关联同步中' :
     children.some(({ target }) => target.state === 'offline') ? '目标节点离线' :
     children.some(({ target }) => target.state !== 'available') ? '子会话状态待确认' : '';
@@ -337,7 +365,8 @@ function ParentRow({ group, node, expanded, selected, onToggle, onOpen }: {
         </div>
       </td>
       <OverviewCells status={overviewStatus(group.active ? display.status : blockerStatus(group.blocker) ?? display.status, state)}
-        location={[node, parent.project].filter(Boolean).join(' · ')} progress={progress} updatedAt={display.updatedAt} />
+        location={[node, parent.project].filter(Boolean).join(' · ')} progress={progress} updatedAt={display.updatedAt}
+        process={group.latestProcess} onOpen={onOpen} />
     </tr>
   );
 }
@@ -345,12 +374,17 @@ function ParentRow({ group, node, expanded, selected, onToggle, onOpen }: {
 function ChildRow({ child, selected, onOpen }: {
   child: MainNodeOverviewChild;
   selected: boolean;
-  onOpen: (anchor: HTMLButtonElement) => void;
+  onOpen: (anchor: HTMLButtonElement, eventId?: string) => void;
 }) {
-  const { workspaceId, workspaceName, sessionId, target, blocker } = child;
+  const { workspaceId, workspaceName, sessionId, target, blocker, binding } = child;
   const session = target.state === 'available' ? target.session : undefined;
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
+  const activity = binding?.state === 'turn' ? binding.activity : undefined;
+  const state = binding?.state === 'historical' ? '历史关联' :
+    binding?.state === 'syncing' || !activity ? '轮次同步中' : undefined;
+  const progress = blocker ? blockerReason(blocker) : activity?.latestActivity?.text ||
+    unavailable || (activity ? statusProgress[activity.status] : state ?? '等待同步会话状态');
   return (
     <tr className="linked-overview-child" role="row" data-selected={selected}>
       <td className="linked-overview-name" role="cell">
@@ -359,12 +393,12 @@ function ChildRow({ child, selected, onOpen }: {
             onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
         ) : <span title={title}>{title}</span>}
       </td>
-      <OverviewCells status={overviewStatus(blockerStatus(blocker) ?? session?.status,
-        blocker ? undefined : unavailable || (session?.archived ? '已归档' : undefined))}
+      <OverviewCells status={overviewStatus(blockerStatus(blocker) ?? activity?.status,
+        blocker ? undefined : unavailable || state)}
         location={[workspaceName ?? workspaceId, session?.project].filter(Boolean).join(' · ')}
-        progress={blocker ? blockerReason(blocker) : unavailable || session?.latestActivity?.text ||
-          (session ? statusProgress[session.status] : '等待同步会话状态')}
-        updatedAt={session?.updatedAt} />
+        progress={progress}
+        process={activity?.latestProcess}
+        updatedAt={activity?.updatedAt} onOpen={onOpen} />
     </tr>
   );
 }
@@ -390,8 +424,15 @@ function MainNodeOverviewDetail({
 }) {
   const { parentId, workspaceId, sessionId, workspaceName } = selection;
   const parent = workspaceId === target.workspaceId && parentId === sessionId;
-  const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online && enabled });
-  const interaction = useExecutionInteraction(workspaceId, sessionId, online && enabled && user.role === 'admin');
+  const currentBinding = group?.children.find((child) => child.workspaceId === workspaceId && child.sessionId === sessionId)?.binding;
+  const savedBinding = selection.binding;
+  const binding = savedBinding?.state === 'turn' && currentBinding?.state === 'turn' && savedBinding.turnId === currentBinding.turnId
+    ? currentBinding : savedBinding;
+  const detail = useSessionDetail(sessionId, workspaceId, {
+    poll: true, enabled: online && enabled, turnId: binding?.state === 'turn' ? binding.turnId : undefined,
+  });
+  const scope = executionDetailScope(binding, detail.page, !!group?.parent.managingSessionId);
+  const interaction = useExecutionInteraction(workspaceId, sessionId, online && enabled && user.role === 'admin' && scope.canHandle);
   const [notice, setNotice] = useState('');
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -415,11 +456,13 @@ function MainNodeOverviewDetail({
         workspaceName={workspaceName}
         showWorkspaceInHeader={!parent}
         pendingInteraction={interaction}
-        displayActivity={parent && page ? mainNodeSessionPresentation(page.session, group?.parent.executionActivity) : undefined}
+        displayActivity={parent && page ? mainNodeSessionPresentation(page.session, group?.parent.executionActivity) :
+          scope.display}
         connected={online}
         offline={!online}
         reconnect={online ? page?.reconnect : undefined}
-        canSend={parent ? canSend && !!page : undefined}
+        canSend={parent ? canSend && !!page : scope.canSend}
+        showApprovals={parent || scope.canHandle}
         messageUrl={parent ? `${composeUrl}/${sessionId}/messages` : undefined}
         draftKey={parent ? `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}` :
           `codex-monitor.execution-draft.${user.id}.${sessionId}`}
@@ -430,6 +473,8 @@ function MainNodeOverviewDetail({
         outlineData={page ? detail.outlineData : undefined}
         outlineError={page && online ? detail.outlineError : ''}
         onOutlineEntry={detail.loadOutlineEntry}
+        focusAnchor={selection.focus}
+        onLoadAnchor={detail.loadAnchor}
         onBack={mobile ? onClose : undefined}
         backLabel="返回任务全览"
         headerActions={(parent && page || !mobile) && (

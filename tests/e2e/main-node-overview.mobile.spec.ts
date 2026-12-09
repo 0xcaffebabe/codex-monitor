@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Locator } from '@playwright/test';
-import { appendContextUsage, appendExecutions, executionEvent } from '../execution-fixture.js';
+import { appendContextUsage, appendExecutions, executionEvent, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import {
   captureMainNodeList,
@@ -173,6 +173,9 @@ for (const width of [320, 390]) {
     target.data.append('跨空间子会话的最新动态。');
     appendContextUsage(target.data.home, ids.modern, 23_250, 100_000);
     appendExecutions(source.data.home, ids.modern, executionEvent(target.id));
+    recordFixtureDispatch(monitor.service,
+      { workspaceId: source.id, sessionId: ids.modern, turnId: 'turn-1' },
+      { workspaceId: target.id, sessionId: ids.modern, turnId: 'turn-1' });
     source.data.state
       .prepare('UPDATE threads SET cwd=? WHERE id=?')
       .run(path.join(source.data.root, 'other-project'), ids.outside);
@@ -355,6 +358,9 @@ for (const width of [320, 390]) {
     local.data.hist.prepare('INSERT INTO thread_turns VALUES(?, ?, 1, ?, ?, NULL)')
       .run(ids.legacy, 'alternate-parent', 'inProgress', Math.floor(Date.now() / 1000));
     appendExecutions(local.data.home, ids.modern, executionEvent(target.id));
+    recordFixtureDispatch(monitor.service,
+      { workspaceId: local.id, sessionId: ids.modern, turnId: 'turn-1' },
+      { workspaceId: target.id, sessionId: ids.modern, turnId: 'turn-1' });
     const reads = observeMainNodeExecutionReads(page);
 
     const list = await openMainNodeList(page, local.id);

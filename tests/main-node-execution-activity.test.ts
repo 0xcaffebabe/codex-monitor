@@ -5,6 +5,22 @@ import { CodexSource } from '../server/source.js';
 import { executionLog } from './execution-fixture.js';
 import { fixture, ids } from './fixture.js';
 
+test('a tools-only timeline block excludes earlier visible reasoning and raw tool data', async (t) => {
+  const data = fixture();
+  const source = new CodexSource(data.home);
+  t.after(() => { source.close(); data.close(); rmSync(data.root, { recursive: true, force: true }); });
+  const at = Date.now();
+  data.hist.exec('DELETE FROM thread_items');
+  const enter = data.hist.prepare('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)');
+  enter.run(ids.modern, 'turn-1', 'thought', 1, at, JSON.stringify({ type: 'reasoning', summary: ['Earlier summary'] }), null, null);
+  enter.run(ids.modern, 'turn-1', 'comment', 2, at + 10, JSON.stringify({ type: 'agentMessage', text: 'Checkpoint', phase: 'commentary' }), null, null);
+  enter.run(ids.modern, 'turn-1', 'tool', 3, at + 20, JSON.stringify({ type: 'commandExecution', command: 'RAW_FIXTURE_ARGUMENT', exitCode: 2 }), null, null);
+  const session = (await source.get(ids.modern))!;
+  const result = await source.mainNodeExecutionTurn(session, 'turn-1', true, new AbortController().signal);
+  assert.deepEqual(result?.latestProcess, { eventId: 'tool', tools: 1, reasoning: 0, failed: 1, running: false });
+  assert.ok(!JSON.stringify(result).includes('RAW_FIXTURE_ARGUMENT'));
+});
+
 function message(phase: string, text: string, at: number) {
   return JSON.stringify({
     type: 'response_item',

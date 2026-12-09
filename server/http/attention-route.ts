@@ -62,8 +62,8 @@ export function installAttentionRoute(
       pending.map(async (request) => {
         const session = await source.get(request.threadId);
         if (!session || session.archived || session.subagent) return [];
-        const { id, threadId, title, reason, createdAt, expiresAt } = request;
-        return [{ id, threadId, title, reason: reason?.slice(0, 300), createdAt, expiresAt, session: sessionInfo(session) }];
+        const { id, threadId, turnId, title, reason, createdAt, expiresAt } = request;
+        return [{ id, threadId, turnId, title, reason: reason?.slice(0, 300), createdAt, expiresAt, session: sessionInfo(session) }];
       }),
     );
     const snapshot: AttentionSnapshot = {
@@ -77,6 +77,7 @@ export function installAttentionRoute(
           title: request.questions[0].title,
           questions: request.questions.map(({ title, body, options }) => ({ text: body ?? title, options })),
           createdAt: request.createdAt,
+          turnId: request.turnId,
         })) ?? null,
       receipts: administrator ? receipts(req.identity!.user.id, now - 86400000) : [],
       running: sessions.running.map(sessionInfo),

@@ -1,8 +1,7 @@
 import { Activity, ChevronRight, LoaderCircle } from 'lucide-react';
 import type { SessionFileLink } from '../../file-preview-types';
-import type { TimelineEvent } from '../../types';
+import { summarizeTimelineActivity, type TimelineEvent } from '../../types';
 import { EventCard } from './EventCard';
-import { isToolRunning } from './session-model';
 
 const toolTime = new Intl.DateTimeFormat('zh-CN', {
   hour: '2-digit',
@@ -26,13 +25,10 @@ export function ActivityGroup({
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
   eventPrefix: string;
 }) {
-  const tools = events.filter((event) => event.kind === 'tool'),
-    failed = tools.filter((event) => event.status === 'failed').length,
-    running = tools.some(isToolRunning),
-    latestTitle = tools.at(-1)?.title;
-  const reasoning = events.filter((event) => event.kind === 'reasoning').length;
-  const counts = tools.length
-    ? [`${tools.length} 次工具调用`, reasoning ? `${reasoning} 条思考摘要` : ''].filter(Boolean).join(' · ')
+  const { tools, reasoning, failed, running } = summarizeTimelineActivity(events);
+  const latestTitle = events.findLast((event) => event.kind === 'tool')?.title;
+  const counts = tools
+    ? [`${tools} 次工具调用`, reasoning ? `${reasoning} 条思考摘要` : ''].filter(Boolean).join(' · ')
     : `${reasoning} 条摘要`;
   let firstAt = Infinity;
   let lastAt = 0;
@@ -50,11 +46,11 @@ export function ActivityGroup({
       <summary className="activity-summary">
         {running ? <LoaderCircle size={14} className="spin" /> : <Activity size={14} />}
         <span className="activity-label" title={latestTitle}>
-          {latestTitle ?? (tools.length ? (running ? '正在执行' : '执行过程') : '思考摘要')}
+          {latestTitle ?? (tools ? (running ? '正在执行' : '执行过程') : '思考摘要')}
         </span>
         <small>{counts}</small>
         {failed > 0 && <span className="activity-failed">{failed} 项失败</span>}
-        {lastAt > 0 && tools.length > 0 && (
+        {lastAt > 0 && tools > 0 && (
           <span className="activity-time">
             <time
               dateTime={new Date(firstAt).toISOString()}

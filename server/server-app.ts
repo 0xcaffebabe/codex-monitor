@@ -21,6 +21,7 @@ import { installMcp } from './mcp/http.js';
 import { TurnWaits } from './turn-waits/service.js';
 import { ManagedTurnWaits } from './turn-waits/managed.js';
 import { createResumeDelivery } from './turn-waits/resume-delivery.js';
+import { dispatchOwner } from './turn-waits/dispatch-ownership.js';
 
 /** Server owns authentication, registration and notification delivery; Codex readers live in clients. */
 export function createMonitorServer(
@@ -41,6 +42,14 @@ export function createMonitorServer(
   const managedWaits = new ManagedTurnWaits(auth.db, turnWaits, {
     target: () => mainNode.target(),
     manager: (target, sessionId) => merges.ownership(target).managerOf(sessionId),
+    ownsTarget: (target, origin, result) => {
+      if (!result.sessionId || !result.turnId) return true;
+      const owner = dispatchOwner(auth.db, { workspaceId: result.workspaceId, sessionId: result.sessionId, turnId: result.turnId });
+      if (!owner) return true;
+      const ownership = merges.ownership(target);
+      return owner.workspaceId === origin.workspaceId &&
+        ownership.managerOf(owner.sessionId) === ownership.managerOf(origin.sessionId);
+    },
     identity: (credentialId) => mcpCredentials.identity(credentialId),
     reserve: (workspaceId, requestId) => mcpCredentials.reserveRequest(workspaceId, requestId, 'main-node-resume-v1'),
     deliver: createResumeDelivery(gateway),

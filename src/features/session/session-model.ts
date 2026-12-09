@@ -1,4 +1,4 @@
-import type { SessionPage, TimelineEvent } from '../../types';
+import { canGroupTimelineActivity, isTimelineActivity, type SessionPage, type TimelineEvent } from '../../types';
 
 export function mergeSessionPage(
   old: SessionPage | undefined,
@@ -25,11 +25,6 @@ export function mergeSessionPage(
     before: older ? data.before : old.before,
   };
 }
-export const isActivity = (event: TimelineEvent) =>
-  !event.image && (event.kind === 'tool' || event.kind === 'reasoning');
-export const isToolRunning = (event: TimelineEvent) =>
-  ['inProgress', 'in_progress', 'running'].includes(event.status || '');
-
 export type TimelineBlock =
   | { kind: 'activity' | 'images'; id: string; events: TimelineEvent[] }
   | { kind: 'event'; id: string; event: TimelineEvent };
@@ -39,8 +34,8 @@ export function groupTimelineEvents(events: TimelineEvent[]): TimelineBlock[] {
   const blocks: TimelineBlock[] = [];
   for (const event of events) {
     const previous = blocks.at(-1);
-    if (isActivity(event)) {
-      if (previous?.kind === 'activity' && previous.events[0].turnId === event.turnId)
+    if (isTimelineActivity(event)) {
+      if (previous?.kind === 'activity' && canGroupTimelineActivity(previous.events[0], event))
         previous.events.push(event);
       else blocks.push({ kind: 'activity', id: event.id, events: [event] });
     } else if (event.image) {

@@ -6,6 +6,7 @@ import { MediaError } from '../media.js';
 import { ImagePreviews, imagePreviewQuery } from '../image-previews.js';
 import { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
+import { turnIdSchema } from '../turn-waits/protocol.js';
 import { fail } from './access.js';
 
 export function installSessionRoutes(
@@ -68,11 +69,13 @@ export function installSessionRoutes(
       .object({
         before: z.coerce.number().int().min(0).optional(),
         limit: z.coerce.number().int().min(1).max(200).optional(),
+        turnId: turnIdSchema.optional(),
       })
       .strict()
       .safeParse(req.query);
     if (!parsed.success) return fail(res, 400, '分页参数无效');
-    const detail = await source.detail(id, parsed.data.before, parsed.data.limit);
+    const { before, limit, turnId } = parsed.data;
+    const detail = await source.detail(id, before, limit, turnId);
     if (!detail && isPendingCreation(id))
       return res.status(202).set('Retry-After', '1').json({ state: 'syncing' });
     if (!detail) return fail(res, 404, '找不到此会话');

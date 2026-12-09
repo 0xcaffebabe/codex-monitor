@@ -1,5 +1,5 @@
 import { ChevronRight, X } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { mainNodeExecutionPreview } from '../../control-types';
 import { date, relative, time } from '../../shared/format';
 import { pendingStatus, Status } from '../../shared/ui/Status';
@@ -11,7 +11,7 @@ import { ContextUsageRing } from '../control/ContextUsageRing';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
-import { useExecutionInteraction, useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
+import { executionDetailScope, useExecutionInteraction, useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
 
 const unavailable = {
   offline: '目标节点离线',
@@ -126,6 +126,7 @@ export function MainNodeExecutionRecords({
               dispatchedAt,
               dispatchCount,
               dispatches,
+              binding,
             }) => {
               const session = target.state === 'available' ? target.session : lastKnown;
               const preview =
@@ -141,6 +142,7 @@ export function MainNodeExecutionRecords({
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
               const updatedAt = session?.updatedAt ?? 0;
               const lastActive = new Date(updatedAt);
+              const rounds = new Set(dispatches?.flatMap(({ turnId }) => turnId ? [turnId] : [])).size;
               return (
                 <li className="main-node-record" key={`${workspaceId}:${sessionId}`}>
                   {workspaceName ? (
@@ -149,7 +151,7 @@ export function MainNodeExecutionRecords({
                       aria-haspopup="dialog"
                       onClick={(event) => {
                         event.currentTarget.focus({ preventScroll: true });
-                        onOpen({ workspaceId, sessionId, workspaceName });
+                        onOpen({ workspaceId, sessionId, workspaceName, binding });
                       }}
                     >
                       <span title={title}>{title}</span>
@@ -174,7 +176,8 @@ export function MainNodeExecutionRecords({
                           {state === 'source-offline' || target.state !== 'available'
                             ? '上次会话状态'
                             : '会话状态'}
-                          {status && <Status status={status} />}
+                          {binding?.state === 'historical' ? '历史关联' :
+                            binding?.state === 'syncing' ? '轮次同步中' : status && <Status status={status} />}
                         </span>
                         {lastActive.getTime() > 0 && (
                           <time
@@ -194,6 +197,7 @@ export function MainNodeExecutionRecords({
                   </div>
                   <div className="main-node-record-delivery">
                     <span>投递 {dispatchCount} 次</span>
+                    {rounds > 0 && <span>执行 {rounds} 轮</span>}
                     {dispatchedAt > 0 && (
                       <time dateTime={new Date(dispatchedAt).toISOString()}>
                         {date(dispatchedAt)} {time(dispatchedAt)}
@@ -209,7 +213,13 @@ export function MainNodeExecutionRecords({
                             <span>请求 {requestId}</span>
                             {originSessionId && <span>来源主会话 {originSessionId}</span>}
                             <span>{originSessionId ? '来源轮次' : '主轮次'} {originTurnId}</span>
-                            <span>{turnId ? `执行轮次 ${turnId}` : '执行轮次待确认'}</span>
+                            {turnId && workspaceName ? (
+                              <button type="button" onClick={() => onOpen({
+                                workspaceId, sessionId, workspaceName,
+                                binding: binding?.state === 'turn' && binding.turnId === turnId ? binding :
+                                  { state: 'turn', turnId, managing: false },
+                              })}>执行轮次 {turnId}</button>
+                            ) : <span>执行轮次待确认</span>}
                           </li>
                         ))}
                       </ol>
@@ -271,13 +281,14 @@ export function MainNodeExecutionRecords({
 }
 
 export function MainNodeExecutionDetail({
-  execution: { workspaceId, sessionId, workspaceName },
+  execution: { workspaceId, sessionId, workspaceName, binding },
   workspace,
   user,
   taskWatches,
   onClose,
   onOpenOverview,
   mobileTopbar,
+  transferred,
   suspended = false,
 }: {
   execution: ExecutionSelection;
@@ -287,6 +298,7 @@ export function MainNodeExecutionDetail({
   onClose: () => void;
   onOpenOverview?: () => void;
   mobileTopbar?: ReactNode;
+  transferred?: boolean;
   suspended?: boolean;
 }) {
   const [notice, setNotice] = useState('');
@@ -294,9 +306,12 @@ export function MainNodeExecutionDetail({
   const mobile = useMediaQuery('(max-width: 760px)');
   const name = workspace?.name ?? workspaceName;
   const online = !!workspace?.online;
-  const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online && !suspended });
-  const interaction = useExecutionInteraction(workspaceId, sessionId, online && !suspended && user.role === 'admin');
+  const turnId = binding?.state === 'turn' ? binding.turnId : undefined;
+  const detail = useSessionDetail(sessionId, workspaceId, { poll: true, enabled: online && !suspended, turnId });
   const { page } = detail;
+  const scope = executionDetailScope(binding, page, transferred);
+  const interaction = useExecutionInteraction(workspaceId, sessionId, online && !suspended && user.role === 'admin' && scope.canHandle);
+  const anchor = useMemo(() => turnId ? { turnId } : undefined, [turnId]);
   useLayoutEffect(() => {
     mounted.current = true;
     return () => {
@@ -321,6 +336,9 @@ export function MainNodeExecutionDetail({
         workspaceId={workspaceId}
         workspaceName={name}
         pendingInteraction={interaction}
+        canSend={scope.canSend}
+        showApprovals={scope.canHandle}
+        displayActivity={scope.display}
         showWorkspaceInHeader
         onBack={mobile ? onClose : undefined}
         backLabel="关闭执行会话详情"
@@ -335,6 +353,8 @@ export function MainNodeExecutionDetail({
         outlineData={detail.outlineData}
         outlineError={detail.outlineError}
         onOutlineEntry={detail.loadOutlineEntry}
+        focusAnchor={anchor}
+        onLoadAnchor={detail.loadAnchor}
         onRetry={refresh}
         onOlder={() => detail.loadDetail(sessionId, true, page?.before ?? undefined)}
         onMessageSent={refresh}

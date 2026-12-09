@@ -1,16 +1,20 @@
 import type { MainNodeDispatchReference, MainNodeExecutionLink } from '../src/control-types.js';
-import type { ExecutionAddress, ExecutionBindings, OverviewDispatch } from './http/main-node-overview.js';
+import type { ExecutionBindings } from './http/main-node-overview.js';
+import type { ExecutionAddress, OverviewDispatch } from './http/main-node-execution-turns.js';
 import type { MainNodeOwnership } from './main-node-merge.js';
 
 const addressKey = ([workspaceId, id]: ExecutionAddress) => workspaceId + ':' + id;
 
 export function managedDispatches(ownership: MainNodeOwnership, dispatches: OverviewDispatch[]) {
-  if (!ownership.hasTransfers) return dispatches;
   return dispatches.flatMap((dispatch) => {
-    const { parentId, result } = dispatch;
+    const { parentId, result, owner } = dispatch;
     if (result.sessionId && ownership.hidesExecution(parentId, result.workspaceId, result.sessionId)) return [];
     const manager = ownership.managerOf(parentId);
-    return manager === parentId ? [dispatch] : [{ ...dispatch, parentId: manager, originSessionId: parentId }];
+    const managing = !owner || (owner.workspaceId === ownership.workspaceId && ownership.managerOf(owner.sessionId) === manager);
+    return [{
+      ...dispatch, parentId: manager, managing,
+      originSessionId: manager === parentId ? dispatch.originSessionId : parentId,
+    }];
   });
 }
 

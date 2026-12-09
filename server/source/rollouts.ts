@@ -1,7 +1,10 @@
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import path from 'node:path';
-import type { SessionStatus, SessionTurnTiming, TimelineEvent } from '../../src/types.js';
+import {
+  latestTimelineActivity, summarizeTimelineActivity,
+  type SessionStatus, type SessionTurnTiming, type TimelineActivitySummary, type TimelineEvent,
+} from '../../src/types.js';
 import { jsonLines } from '../jsonl.js';
 import { latestActivityTimestamp, normalizeRecord, rolloutTurnStatus } from '../normalize.js';
 import type { InternalSession } from './session.js';
@@ -25,6 +28,7 @@ export function safeRolloutFile(home: string, file: string): string | null {
 
 /** Bounded JSONL reads, pending calls and versioned parsing cache. */
 export class RolloutStore {
+  private activityCache = new Map<string, { version: string; summary?: TimelineActivitySummary }>();
   private jsonCache = new Map<
     string,
     {
@@ -46,7 +50,24 @@ export class RolloutStore {
   safeFile(file: string) {
     return safeRolloutFile(this.home, file);
   }
-  async pendingTools(s: InternalSession): Promise<TimelineEvent[]> {
+  async latestProcess(session: InternalSession, signal: AbortSignal) {
+    signal.throwIfAborted();
+    const file = this.safeFile(session.file);
+    if (!file) return;
+    const stat = statSync(file);
+    const version = JSON.stringify([file, stat.ino, stat.size, stat.mtimeMs]);
+    const saved = this.activityCache.get(session.id);
+    if (saved?.version === version) return saved.summary;
+    const { events } = await this.read(session);
+    signal.throwIfAborted();
+    const block = latestTimelineActivity(events);
+    const summary = block && summarizeTimelineActivity(block.events);
+    this.activityCache.delete(session.id);
+    if (this.activityCache.size >= 64) this.activityCache.delete(this.activityCache.keys().next().value!);
+    this.activityCache.set(session.id, { version, summary });
+    return summary;
+  }
+  async pendingTools(s: InternalSession, turnId?: string): Promise<TimelineEvent[]> {
     const file = this.safeFile(s.file);
     if (!file) return [];
     const handle = await open(file, 'r');
@@ -58,14 +79,20 @@ export class RolloutStore {
       let lines = buffer.subarray(0, bytesRead).toString('utf8').split('\n');
       if (start) lines = lines.slice(1);
       const pending = new Map<string, TimelineEvent>();
+      let observedTurn: string | undefined;
       for (let i = 0; i < lines.length; i++) {
         try {
           const r = JSON.parse(lines[i]),
             p = r.payload ?? {};
+          if (r.type === 'event_msg' && ['task_started', 'turn_started'].includes(p.type))
+            observedTurn = typeof p.turn_id === 'string' ? p.turn_id : undefined;
+          else if (r.type === 'turn_context' && typeof p.turn_id === 'string') observedTurn = p.turn_id;
+          else if (r.type === 'event_msg' && rolloutTurnStatus(p)) observedTurn = undefined;
           if (r.type !== 'response_item') continue;
           if (['function_call', 'custom_tool_call'].includes(p.type)) {
             const event = normalizeRecord(r, i);
             if (event && p.call_id) {
+              event.turnId = typeof p.turn_id === 'string' ? p.turn_id : observedTurn;
               event.id = 'pending-' + p.call_id;
               event.transient = true;
               pending.set(p.call_id, event);
@@ -74,7 +101,7 @@ export class RolloutStore {
             pending.delete(p.call_id);
         } catch {}
       }
-      return [...pending.values()];
+      return [...pending.values()].filter((event) => !turnId || event.turnId === turnId);
     } finally {
       await handle.close();
     }

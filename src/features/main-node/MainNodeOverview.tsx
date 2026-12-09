@@ -133,7 +133,7 @@ export function MainNodeOverview({
             target={target}
             workspace={workspace}
           >
-            {({ displayActivity, count, dismissible }) => render({
+            {({ displayActivity, count, dismissible, transferred }) => render({
               acceptsSession: (session) => isMainNodeSession(session, target.projectPath),
               displayActivity,
               canSend,
@@ -144,6 +144,7 @@ export function MainNodeOverview({
                 <OverviewExecutionPopover
                   session={task.session}
                   count={count}
+                  transferred={transferred}
                   revision={target.revision}
                   online={online}
                   workspaces={workspaces}
@@ -169,6 +170,7 @@ function MainNodeOverviewPane({ task, active, complete, target, workspace, child
   children: (options: {
     displayActivity: (session?: Session) => MainNodeSession | Session | undefined;
     count: ExecutionCountProps;
+    transferred: boolean;
     dismissible: boolean;
   }) => ReactNode;
 }) {
@@ -182,6 +184,7 @@ function MainNodeOverviewPane({ task, active, complete, target, workspace, child
   return children({
     displayActivity: (session) => item ?? (session && mainNodeSessionPresentation(session, activity)),
     count: item ? sessionExecutionCount(item, online, false) : { count: counts.counts[id], state: counts.state },
+    transferred: !!(item?.managingSessionId ?? counts.counts[id]?.managingSessionId),
     dismissible: online && !item && !activity?.running && (complete || linked.loaded),
   });
 }
@@ -189,6 +192,7 @@ function MainNodeOverviewPane({ task, active, complete, target, workspace, child
 type OverviewExecutionProps = {
   session: RunningTask['session'];
   count: ExecutionCountProps;
+  transferred: boolean;
   revision: string;
   online: boolean;
   workspaces: ManagedWorkspace[];
@@ -214,7 +218,9 @@ function OverviewExecutionPopover(props: OverviewExecutionProps) {
   );
 }
 
-function OverviewExecutionList({ session, count, revision, online, workspaces, user, taskWatches, executionTopbar }: OverviewExecutionProps) {
+function OverviewExecutionList({
+  session, count, transferred, revision, online, workspaces, user, taskWatches, executionTopbar,
+}: OverviewExecutionProps) {
   const [execution, setExecution] = useState<ExecutionSelection>();
   const workspace = execution && workspaces.find(({ id }) => id === execution.workspaceId);
   const title = session.title || '未命名会话';
@@ -234,6 +240,7 @@ function OverviewExecutionList({ session, count, revision, online, workspaces, u
           workspace={workspace}
           user={user}
           taskWatches={taskWatches}
+          transferred={transferred}
           onClose={() => setExecution(undefined)}
           mobileTopbar={executionTopbar?.(execution.workspaceId, workspace?.name ?? execution.workspaceName)}
         />

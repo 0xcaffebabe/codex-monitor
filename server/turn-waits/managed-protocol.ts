@@ -33,7 +33,7 @@ export const managedWaitStatus = z.strictObject({
   batchId: z.uuid(),
   condition: z.literal('all'),
   state: z.enum(['waiting', 'ready', 'cancelled']),
-  error: z.enum(['main_node_changed', 'credential_revoked']).optional(),
+  error: z.enum(['main_node_changed', 'credential_revoked', 'not_execution_owner']).optional(),
   origin: z.strictObject({ workspaceId: z.string(), sessionId: z.uuid(), turnId: z.uuid() }),
   results: z.array(turnWaitResultSchema),
   resumes: z.array(

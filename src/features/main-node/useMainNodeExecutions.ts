@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
 import { api, ApiError } from '../../api';
 import type { PendingSessionInteraction } from '../../attention-types';
+import type { SessionPage } from '../../types';
 import {
   MAIN_NODE_EXECUTION_PAGE_SIZE,
   type MainNodeExecution,
+  type MainNodeExecutionBinding,
   type MainNodeExecutions,
   type MainNodeExecutionTarget,
 } from '../../control-types';
@@ -14,7 +16,30 @@ export type ExecutionSelection = {
   workspaceId: string;
   sessionId: string;
   workspaceName: string;
+  binding?: MainNodeExecutionBinding;
 };
+
+export function executionDetailScope(
+  binding: MainNodeExecutionBinding | undefined, page: SessionPage | undefined, transferred = false,
+) {
+  const bound = binding?.state === 'turn' ? binding : undefined;
+  const selected = page?.selectedTurn;
+  const observed = bound && selected?.turnId === bound.turnId ? selected : undefined;
+  const recorded = bound?.activity;
+  const activity = recorded && recorded.status !== 'running' ? recorded : observed ?? recorded;
+  const terminal = activity && activity.status !== 'running';
+  const session = page?.session;
+  const current = bound && session?.latestTurn === bound.turnId ? session : undefined;
+  return {
+    canSend: !transferred && (!binding || binding.state === 'historical' || (!!bound?.managing && !!current)),
+    canHandle: !transferred && (!binding || (!!bound?.managing && !terminal &&
+      (current?.status === 'running' || current?.status === 'waiting'))),
+    display: binding && {
+      status: terminal ? activity.status : current?.status ?? observed?.status ?? 'stale',
+      updatedAt: (terminal ? activity.updatedAt : current?.updatedAt ?? observed?.updatedAt) ?? 0,
+    },
+  };
+}
 
 type Snapshot = {
   offset: number;
