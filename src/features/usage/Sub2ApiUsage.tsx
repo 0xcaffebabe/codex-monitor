@@ -1,10 +1,16 @@
 import { ArrowLeft, ArrowRight, RefreshCw, Search } from 'lucide-react';
 import { useId, useState } from 'react';
-import type { Sub2ApiAccount, Sub2ApiCredits, Sub2ApiKeyUsage } from '../../sub2api-types';
+import type {
+  Sub2ApiAccountType,
+  Sub2ApiCredits,
+  Sub2ApiKeyUsage,
+  Sub2ApiSubscriptionAccount,
+} from '../../sub2api-types';
 import { Sub2ApiSettings as Sub2ApiSettingsForm } from '../settings/Sub2ApiSettings';
 import { integer, money } from './format';
+import { sub2ApiCollectionMessage, sub2ApiPercent, sub2ApiTimestamp } from './sub2api-format';
 import { Sub2ApiCallFilters, Sub2ApiCallRecords } from './Sub2ApiCallRecords';
-import { useSub2ApiAccountDetails, useSub2ApiUsage, type Sub2ApiView } from './useSub2ApiUsage';
+import { useSub2ApiUsage, type Sub2ApiView } from './useSub2ApiUsage';
 
 const emptyMessage: Record<Sub2ApiView, string> = {
   accounts: '未找到订阅账号',
@@ -17,20 +23,6 @@ const tokenCount = new Intl.NumberFormat('en-US', {
   maximumFractionDigits: 2,
 });
 
-function timestamp(value: string | null, includeYear = false) {
-  const epoch = value ? Date.parse(value) : NaN;
-  return Number.isFinite(epoch)
-    ? new Date(epoch).toLocaleString('zh-CN', {
-        year: includeYear ? 'numeric' : undefined,
-        month: 'numeric',
-        day: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: false,
-      })
-    : null;
-}
-
 function creditBalance(credits: Sub2ApiCredits | null) {
   if (!credits) return '暂无点数数据';
   if (credits.unlimited) return '不限量';
@@ -38,24 +30,16 @@ function creditBalance(credits: Sub2ApiCredits | null) {
   return credits.hasCredits ? '点数余额未知' : '无可用点数';
 }
 
-function AccountDetails({
-  accountId,
-  platform,
-  enabled,
-}: {
-  accountId: number;
-  platform: 'openai' | 'anthropic';
-  enabled: boolean;
-}) {
-  const { data, error } = useSub2ApiAccountDetails(accountId, platform, enabled);
-  if (error)
-    return (
-      <span className="sub2api-credits" role="alert">
-        {error}
-      </span>
-    );
+function AccountDetails({ platform, details: data, detailsError }: Sub2ApiSubscriptionAccount) {
+  const error = detailsError && (
+    <span className="sub2api-credits" role="alert">
+      {data && '沿用上次采集的账号详情。'}
+      {detailsError}
+    </span>
+  );
+  if (!data && error) return error;
   const resetCredits = data?.resetCredits;
-  let resetLabel = data ? '暂无重置卡数据' : '正在查询重置卡…';
+  let resetLabel = '暂无重置卡数据';
   if (resetCredits) {
     const available = integer(resetCredits.available);
     resetLabel =
@@ -73,7 +57,7 @@ function AccountDetails({
     <>
       {platform === 'openai' && (
         <span className="sub2api-credits" role="status" aria-label="点数余额">
-          {data ? creditBalance(data.credits) : '正在查询点数…'}
+          {creditBalance(data?.credits ?? null)}
         </span>
       )}
       {expirations.length > 0 ? (
@@ -82,7 +66,7 @@ function AccountDetails({
           <ul aria-label="重置卡过期时间">
             {expirations.map((expiresAt, index) => (
               <li key={index}>
-                <time dateTime={expiresAt}>{timestamp(expiresAt, true)}</time> 过期
+                <time dateTime={expiresAt}>{sub2ApiTimestamp(expiresAt, true)}</time> 过期
               </li>
             ))}
           </ul>
@@ -90,6 +74,7 @@ function AccountDetails({
       ) : (
         <div className="sub2api-credits">{resetStatus}</div>
       )}
+      {error}
     </>
   );
 }
@@ -97,11 +82,9 @@ function AccountDetails({
 function AccountRows({
   items,
   accountType,
-  loadDetails,
 }: {
-  items: Sub2ApiAccount[];
-  accountType: string;
-  loadDetails: boolean;
+  items: Sub2ApiSubscriptionAccount[];
+  accountType: Sub2ApiAccountType;
 }) {
   const stateLabels: Record<string, string> = {
     active: '正常',
@@ -118,26 +101,18 @@ function AccountRows({
         </small>
         {(account.platform === 'openai' ||
           (account.platform === 'anthropic' && accountType === 'oauth')) && (
-          <AccountDetails
-            accountId={account.id}
-            platform={account.platform}
-            enabled={loadDetails}
-          />
+          <AccountDetails {...account} />
         )}
       </td>
       <td>
         <div className="sub2api-quotas">
           {account.quotas.map((quota) => {
-            const reset = timestamp(quota.resetsAt);
+            const reset = sub2ApiTimestamp(quota.resetsAt);
             const { requests, tokens } = quota;
             return (
               <div className="sub2api-quota" key={quota.label}>
                 <span>{quota.label}</span>
-                <b>
-                  {quota.usedPercent === null
-                    ? '未知'
-                    : `${quota.usedPercent.toLocaleString('zh-CN', { maximumFractionDigits: 1 })}%`}
-                </b>
+                <b>{sub2ApiPercent(quota.usedPercent)}</b>
                 {quota.usedPercent !== null && (
                   <progress
                     aria-label={`${quota.label}已用比例`}
@@ -169,7 +144,7 @@ function AccountRows({
           )}
         </div>
       </td>
-      <td>{timestamp(account.updatedAt) ?? '-'}</td>
+      <td>{sub2ApiTimestamp(account.updatedAt) ?? '-'}</td>
     </tr>
   ));
 }
@@ -207,7 +182,6 @@ export function Sub2ApiUsage({
     accountType,
     days,
     callFilters,
-    generation,
     settings,
     configured,
     accounts,
@@ -219,6 +193,7 @@ export function Sub2ApiUsage({
     nextPage,
     show,
     refresh,
+    configurationChanged,
     submitSearch,
     selectAccountType,
     selectDays,
@@ -226,6 +201,8 @@ export function Sub2ApiUsage({
     previous,
     next,
   } = useSub2ApiUsage(revision);
+  const snapshot = accounts.data;
+  const collectionMessage = snapshot && sub2ApiCollectionMessage(snapshot);
 
   return (
     <section
@@ -235,14 +212,22 @@ export function Sub2ApiUsage({
       aria-busy={busy}
     >
       <div className="usage-section-heading sub2api-heading">
-        <h2 id={titleId}>Sub2API 用量</h2>
+        <div>
+          <h2 id={titleId}>Sub2API 用量</h2>
+          {snapshot?.collectedAt && (
+            <small className="sub2api-collected-at">
+              最近采集{' '}
+              <time dateTime={snapshot.collectedAt}>{sub2ApiTimestamp(snapshot.collectedAt)}</time>
+            </small>
+          )}
+        </div>
         {(configured || error) && (
           <button
             className="icon-button"
             title="刷新 Sub2API 用量"
             aria-label="刷新 Sub2API 用量"
             disabled={busy}
-            onClick={refresh}
+            onClick={() => void refresh()}
           >
             <RefreshCw size={16} className={busy ? 'spin' : ''} />
           </button>
@@ -261,7 +246,7 @@ export function Sub2ApiUsage({
             <Sub2ApiSettingsForm
               onChange={() => {
                 setConfiguring(false);
-                refresh();
+                configurationChanged();
               }}
             />
           ) : (
@@ -305,7 +290,9 @@ export function Sub2ApiUsage({
                   <select
                     aria-label="订阅账号类型"
                     value={accountType}
-                    onChange={(event) => selectAccountType(event.target.value)}
+                    onChange={(event) =>
+                      selectAccountType(event.target.value as Sub2ApiAccountType)
+                    }
                   >
                     <option value="oauth">OAuth</option>
                     <option value="setup-token">Setup Token</option>
@@ -342,6 +329,18 @@ export function Sub2ApiUsage({
           {view === 'calls' && (
             <Sub2ApiCallFilters filters={callFilters} onApply={applyCallFilters} />
           )}
+          {collectionMessage && (
+            <p
+              className={
+                snapshot?.collectionError
+                  ? 'usage-warning sub2api-message'
+                  : 'sub2api-message muted'
+              }
+              role="status"
+            >
+              {collectionMessage}
+            </p>
+          )}
           {result.data?.warning && (
             <p className="usage-warning sub2api-message" role="status">
               {result.data.warning}
@@ -349,11 +348,12 @@ export function Sub2ApiUsage({
           )}
           {result.busy && (
             <p className="sub2api-message muted" role="status">
-              正在查询 Sub2API…
+              {view === 'accounts' ? '正在读取用量快照…' : '正在查询 Sub2API…'}
             </p>
           )}
           {result.data &&
             !result.data.items.length &&
+            (view !== 'accounts' || !!snapshot?.collectedAt) &&
             (view !== 'calls' || !result.data.warning) && (
               <p className="sub2api-message muted">{emptyMessage[view]}</p>
             )}
@@ -384,12 +384,7 @@ export function Sub2ApiUsage({
                 </thead>
                 <tbody>
                   {view === 'accounts' ? (
-                    <AccountRows
-                      key={generation}
-                      items={accounts.data?.items ?? []}
-                      accountType={accountType}
-                      loadDetails={!busy}
-                    />
+                    <AccountRows items={accounts.data?.items ?? []} accountType={accountType} />
                   ) : (
                     <KeyRows items={keys.data?.items ?? []} />
                   )}

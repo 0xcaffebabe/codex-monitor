@@ -3,6 +3,10 @@ export type Sub2ApiSettings = {
   configured: boolean;
 };
 
+export type Sub2ApiAccountType = 'oauth' | 'setup-token';
+
+export const sub2ApiWindowLabels = { fiveHour: '5 小时', sevenDay: '7 天' } as const;
+
 export type Sub2ApiPage<T> = {
   items: T[];
   total: number;
@@ -37,6 +41,27 @@ export type Sub2ApiCredits = {
 export type Sub2ApiAccountDetails = {
   credits: Sub2ApiCredits | null;
   resetCredits: { available: number; remaining: number | null; expirations: string[] } | null;
+};
+
+export type Sub2ApiSubscriptionAccount = Sub2ApiAccount & {
+  details: Sub2ApiAccountDetails | null;
+  detailsError: string | null;
+};
+
+export type Sub2ApiSnapshotStatus = {
+  collectedAt: string | null;
+  collectionError: string | null;
+};
+
+export type Sub2ApiAccountPage = Sub2ApiPage<Sub2ApiSubscriptionAccount> & Sub2ApiSnapshotStatus;
+
+export type Sub2ApiWindowUsage = { fiveHour: number | null; sevenDay: number | null };
+
+export type Sub2ApiSummary = Sub2ApiSnapshotStatus & {
+  configured: boolean;
+  highest: Sub2ApiWindowUsage;
+  accounts: (Sub2ApiWindowUsage &
+    Pick<Sub2ApiAccount, 'id' | 'name' | 'platform' | 'quotaUnavailable'>)[];
 };
 
 export type Sub2ApiKeyUsage = {

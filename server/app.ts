@@ -17,7 +17,7 @@ export function createApp(
 ) {
   const app = express(),
     auth = new AuthStore(config.dataDir, config.sessionDays);
-  installAccountApi(app, auth, config);
+  const sub2Api = installAccountApi(app, auth, config);
   const runtime = installWorkspaceRuntime(app, config, auth, services);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport);
   notifications.readAttachment = (_workspaceId, ref, signal) =>
@@ -47,7 +47,7 @@ export function createApp(
     },
     close: () => {
       if (!closing) {
-        closing = Promise.all([notificationReporter.close(), notifications.close()])
+        closing = Promise.all([notificationReporter.close(), notifications.close(), sub2Api.close()])
           .then(() => runtime.close())
           .then(() => auth.close());
       }

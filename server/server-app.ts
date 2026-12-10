@@ -30,7 +30,7 @@ export function createMonitorServer(
 ) {
   const app = express(),
     auth = new AuthStore(config.dataDir, config.sessionDays);
-  installAccountApi(app, auth, config);
+  const sub2Api = installAccountApi(app, auth, config);
   const notifications = new NotificationService(auth.db, config.pollMs, services.larkTransport, services.larkReplyListener);
   const gateway = new WorkspaceGateway(auth, notifications);
   const turnWaits = new TurnWaits(auth.db, (workspaceId) => gateway.turnWaitConnection(workspaceId));
@@ -125,7 +125,9 @@ export function createMonitorServer(
         const closeHandoffs = handoffs.close();
         turnWaits.close();
         gateway.close();
-        closing = Promise.all([closeMcp(), notifications.close(), closeWaits, closeHandoffs]).then(() => auth.close());
+        closing = Promise.all([
+          closeMcp(), notifications.close(), closeWaits, closeHandoffs, sub2Api.close(),
+        ]).then(() => auth.close());
       }
       return closing;
     },

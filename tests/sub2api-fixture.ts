@@ -4,7 +4,15 @@ import { once } from 'node:events';
 export const sub2ApiAdminKey = 'sub2api-test-admin-key';
 export const upstreamCredential = 'sub2api-test-upstream-credential';
 
-export async function sub2ApiFixture() {
+export function sub2ApiGate() {
+  let resolve!: () => void;
+  const promise = new Promise<void>((release) => {
+    resolve = release;
+  });
+  return { promise, resolve };
+}
+
+export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false } = {}) {
   const calls: { method: string; path: string; query: URLSearchParams }[] = [];
   const behavior = {
     legacyBatch: false,
@@ -12,8 +20,12 @@ export async function sub2ApiFixture() {
     rejectCredits: false,
     legacyClaudeReset: false,
     redirect: false,
+    failBatch: false,
+    fiveHour: 18.5,
+    accountName: 'Codex Plus',
+    holdAccounts: undefined as Promise<void> | undefined,
   };
-  const createQuota = (utilization: number, utilizationUnknown = false) => ({
+  const createQuota = (utilization: number, utilizationUnknown = false, sevenDay = 0) => ({
     updated_at: '2026-11-20T08:00:00Z',
     five_hour: {
       utilization,
@@ -22,7 +34,7 @@ export async function sub2ApiFixture() {
       window_stats: { requests: 178, tokens: 9_354_344 },
     },
     seven_day: {
-      utilization: 0,
+      utilization: sevenDay,
       resets_at: '2026-11-24T04:00:00Z',
       window_stats: { requests: 19_548, tokens: 2_530_953_480 },
     },
@@ -96,6 +108,7 @@ export async function sub2ApiFixture() {
       return json(401, { message: upstreamCredential });
     switch (path) {
       case '/accounts': {
+        await behavior.holdAccounts;
         if (behavior.redirect)
           return res.writeHead(302, { Location: '/unexpected-redirect' }).end();
         const search = url.searchParams.get('search') || '';
@@ -103,24 +116,46 @@ export async function sub2ApiFixture() {
           url.searchParams.get('type') === 'setup-token'
             ? [{ ...account, id: 43, name: 'Claude subscription', platform: 'anthropic' }]
             : [
-                account,
+                { ...account, name: behavior.accountName },
                 { ...account, id: 42, name: 'Codex backup', status: 'inactive' },
                 { ...account, id: 46, name: 'Claude OAuth', platform: 'anthropic' },
+                ...(creditVariants
+                  ? [
+                      { ...account, id: 44, name: 'Codex unrestricted' },
+                      { ...account, id: 45, name: 'Codex resets' },
+                    ]
+                  : []),
+                ...Array.from({ length: extraAccounts }, (_, index) => ({
+                  ...account,
+                  id: 51 + index,
+                  name: `Gemini subscription ${index + 1}`,
+                  platform: 'gemini',
+                })),
               ];
         const matches = items.filter((item) =>
           item.name.toLowerCase().includes(search.toLowerCase()),
         );
-        return json(200, { items: matches, total: matches.length, page_size: 10 });
+        const page = Number(url.searchParams.get('page'));
+        const pageSize = Number(url.searchParams.get('page_size'));
+        return json(200, {
+          items: matches.slice((page - 1) * pageSize, page * pageSize),
+          total: matches.length,
+          page_size: pageSize,
+        });
       }
       case '/accounts/usage/batch': {
         if (behavior.legacyBatch) return json(404, {});
+        if (behavior.failBatch) return json(503, {});
         let body = '';
         for await (const chunk of req) body += chunk.toString();
         const { account_ids } = JSON.parse(body) as { account_ids: number[] };
         const usage = Object.fromEntries(
           account_ids
             .filter((id) => id !== 42)
-            .map((id) => [id, createQuota(id === 41 ? 18.5 : 0, id === 43)]),
+            .map((id) => [
+              id,
+              createQuota(id === 41 ? behavior.fiveHour : 0, id === 43, id === 46 ? 54 : 0),
+            ]),
         );
         return json(200, {
           usage,
@@ -128,7 +163,7 @@ export async function sub2ApiFixture() {
         });
       }
       case '/accounts/41/usage':
-        return json(200, createQuota(18.5));
+        return json(200, createQuota(behavior.fiveHour));
       case '/openai/accounts/41/quota':
         if (behavior.rejectCredits) return json(403, { message: upstreamCredential });
         return json(200, {

@@ -47,7 +47,8 @@ src/
 | `usePromptForm`    | 草稿与请求 ID 持久化、发送、查询回执、队列取消 | 绑定表单，展示发送状态        |
 | `useApprovals`     | 审批轮询、单次答复锁、未知回执查询恢复        | 显示审批与回执，调用答复动作 |
 | `useRunningOverview` | 本次访问面板跟踪、排序与布局偏好持久化    | 展示面板，触发布局切换、移动、添加和移除 |
-| `useSub2ApiUsage`  | 用量查询/分页/日期与筛选联动、刷新与详情请求  | 展示指标与分页，提交筛选     |
+| `useSub2ApiUsage`  | 订阅快照读取、分页、日期及筛选联动、显式刷新  | 展示指标与分页，提交筛选     |
+| `useSub2ApiSummary` | 读取订阅额度摘要和采集状态                    | 在全览顶栏展示各窗口最高值和账号明细 |
 | `useUsage`         | 用量请求取消、筛选切换、扫描轮询               | 消费查询结果，触发刷新        |
 
 `session-model.ts`、`session-list-model.ts` 和 `running-overview-model.ts` 是不依赖 React、网络或存储的纯模型。历史合并、活动分组和列表分组通过独立测试约束行为，依赖闭包由架构守卫验证。图片格式探测由 image-preview 负责，HTTP/Blob 请求统一通过 api。
@@ -73,6 +74,8 @@ Main Node 任务全览默认打开主子会话列表。Server 在配置项目的
 主会话详情的「接手主会话」沿用引用选择器样式。中心 Server 保存已确认的管理变更和交接回执。主会话列表、执行记录和全览按当前负责会话归并历史投递，原始会话、请求、轮次和审批地址供详情与通知查询。Markdown 交接记录复用 Client 导出、附件上传和现有消息队列。见 [ADR-042](governance/decisions.md#adr-042-main-node-主会话交接与执行归属)。
 
 工作空间管理用普通「运行中」查询返回的分空间总数展示各空间的指标。Main Node 打开管理弹窗时也采用该查询。系统设置接收现有的账号退出回调。引用会话和继续历史会话复用原生模态选择器。
+
+Main Code 和 Main Node 全览通过 `headerActions` 在工作空间入口左侧向管理员显示 Sub2API 订阅额度。摘要和用量页共用 Server 的 SQLite 快照，展开摘要可查看每个账号的窗口读数和最近采集时间。用量页在订阅账号视图提供显式采集，API Key 和调用记录沿用日期和条件查询。
 
 ## 后端
 
@@ -140,11 +143,15 @@ server/
     lark-read-tracker.ts    # 已读事件与私聊卡片匹配、处理早到回执
   usage.ts                 # 增量扫描、SQLite 缓存和查询失效策略
   usage-query.ts           # 流式用量汇总、分页结果与时间分桶
+  sub2api.ts                # Sub2API 请求、版本兼容和用量字段投影
+  sub2api-usage.ts          # Server 订阅账号采集、配置归属和 SQLite 快照
 ```
 
 HTTP 路由依赖其需要的方法集合，例如用量路由只依赖 `sync` 和 `query`，目录读取器只依赖日志读取能力。具体实现由 `createApp` 和会话读取门面组合，不需要通用基类或服务定位器。
 
 认证中间件先于所有受保护路由注册。密码变更与登录共用限速器。退出、权限复核、文件路径限制、请求 ID 去重和资源关闭的处理顺序继续由现有接口测试约束。
+
+Sub2API 配置生效和 Server 启动时尝试采集，之后每五分钟更新。同一轮采集共用一个任务，关闭 Server 时取消并等待。订阅账号列表、搜索、分页、详情和摘要的 GET 均读取 `monitor.sqlite`，失败时仍可查看上次成功快照。见 [ADR-048](governance/decisions.md#adr-048-sub2api-订阅账号快照由-server-采集)。
 
 ## 维护约定
 

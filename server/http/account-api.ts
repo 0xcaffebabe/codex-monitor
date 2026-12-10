@@ -1,6 +1,7 @@
 import type { Express } from 'express';
 import type { AuthStore } from '../auth.js';
 import type { Config } from '../config.js';
+import { Sub2ApiUsageCache } from '../sub2api-usage.js';
 import { authenticate, createAuthRateLimiter } from './access.js';
 import { installAccountRoutes, installPublicAuthRoutes } from './auth-routes.js';
 import { installHttpSecurity } from './security.js';
@@ -15,5 +16,7 @@ export function installAccountApi(app: Express, auth: AuthStore, config: Config)
   app.use('/api', authenticate(auth));
   installAccountRoutes(app, auth, rate);
   installUserRoutes(app, auth);
-  installSub2ApiRoutes(app, auth);
+  const sub2Api = new Sub2ApiUsageCache(auth.db);
+  installSub2ApiRoutes(app, auth, sub2Api);
+  return sub2Api;
 }

@@ -415,6 +415,57 @@
 .sub2api-heading {
   padding: 12px 16px;
 }
+.sub2api-collected-at {
+  display: block;
+  margin-block-start: 3px;
+  color: var(--muted);
+  font-size: var(--font-meta);
+}
+.sub2api-summary .sub2api-summary-trigger {
+  min-height: 36px;
+  padding-inline: 8px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  font-variant-numeric: tabular-nums;
+}
+.sub2api-summary .sub2api-summary-trigger:hover,
+.sub2api-summary .sub2api-summary-trigger[aria-expanded='true'] {
+  background: var(--surface2);
+}
+.sub2api-summary-brand,
+.sub2api-summary-windows b {
+  color: var(--ink);
+  font-weight: 600;
+}
+.sub2api-summary-content,
+.sub2api-summary-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.sub2api-summary-windows {
+  display: flex;
+  gap: 2px 8px;
+}
+.sub2api-summary-warning {
+  color: var(--warning);
+}
+.sub2api-summary .sub2api-summary-panel {
+  width: 360px;
+}
+.sub2api-summary-body > p {
+  margin: 0 14px 10px;
+}
+.sub2api-summary-panel .sub2api-summary-table {
+  min-width: 0;
+  table-layout: fixed;
+}
+.sub2api-summary-table :is(th, td):first-child {
+  width: 55%;
+}
+.sub2api-summary-table :is(th, td):not(:first-child) {
+  text-align: end;
+}
 .sub2api-toolbar,
 .sub2api-filters,
 .sub2api-views {
@@ -585,6 +636,42 @@
   height: 6px;
   margin-top: 6px;
   accent-color: var(--accent);
+}
+@media (761px <= width <= 900px) {
+  .sub2api-summary-brand,
+  .sub2api-summary-chevron {
+    display: none;
+  }
+}
+@media (max-width: 760px) {
+  .sub2api-summary .sub2api-summary-trigger {
+    min-width: 44px;
+    min-height: 44px;
+    padding: 3px 6px;
+    font-size: 12px;
+    line-height: 1.05;
+  }
+  .sub2api-summary-icon,
+  .sub2api-summary-chevron {
+    display: none;
+  }
+  .sub2api-summary-content {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 2px;
+  }
+  .sub2api-summary-label {
+    gap: 4px;
+  }
+  .sub2api-summary-windows {
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0;
+  }
+  .sub2api-summary-panel .composer-popover-heading .icon-button {
+    width: 44px;
+    height: 44px;
+  }
 }
 .usage-table-scroll {
   overflow-x: auto;

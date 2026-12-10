@@ -25,6 +25,7 @@ import { NewSessionComposer, type NewSessionOptions } from '../control/NewSessio
 import { Detail, NewSessionDetail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { Settings } from '../settings/Settings';
+import { Sub2ApiUsageSummary } from '../usage/Sub2ApiUsageSummary';
 import { OverviewNewSessionDialog } from '../workspace/OverviewNewSession';
 import { SessionListToggle, SessionPanes } from '../workspace/SessionPanes';
 import type { RunningTask } from '../workspace/running-overview-model';
@@ -70,8 +71,10 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
   const mobile = useMediaQuery('(max-width: 760px)');
   const [shortcut, setShortcut] = useState<{ action: WorkspaceAction; workspaceId: string }>();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [sub2ApiRevision, setSub2ApiRevision] = useState(0);
   const [notice, setNotice] = useState('');
   const admin = user.role === 'admin';
+  const rereadSub2Api = () => setSub2ApiRevision((value) => value + 1);
   const target = settings?.target;
   const workspace = settings?.workspace ?? null;
   const selection = useMainNodeSelection(target);
@@ -204,7 +207,10 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
       workspaceId={shortcut?.workspaceId ?? target?.workspaceId ?? ''}
       model={workspaceModel}
       action={shortcut?.action}
-      onClose={() => setShortcut(undefined)}
+      onClose={() => {
+        if (shortcut?.action === 'usage') rereadSub2Api();
+        setShortcut(undefined);
+      }}
       onContinue={(source, session) => {
         if (showTask && target?.workspaceId === source.id && isMainNodeSession(session, target.projectPath)) {
           showTask({ workspace: source, session });
@@ -232,7 +238,12 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
           notify={setNotice}
           header={header}
           overviewContext={targetControls}
-          overviewActions={shortcuts()}
+          overviewActions={
+            <>
+              {admin && <Sub2ApiUsageSummary revision={sub2ApiRevision} />}
+              {shortcuts()}
+            </>
+          }
           renderOverviewDialogs={shortcutDialogs}
           executionTopbar={mobile ? shortcuts : undefined}
         />
@@ -250,6 +261,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
           notify={setNotice}
           onLogout={onLogout}
           onMainNodeChange={applySettings}
+          onSub2ApiChange={rereadSub2Api}
           onClose={() => setSettingsOpen(false)}
         />
       ) : (

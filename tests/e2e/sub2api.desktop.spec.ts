@@ -1,6 +1,93 @@
-import { sub2ApiAdminKey, sub2ApiFixture } from '../sub2api-fixture.js';
-import { expect, test } from './monitor.js';
+import { sub2ApiAdminKey, sub2ApiFixture, sub2ApiGate } from '../sub2api-fixture.js';
+import { expect, localTitle, test } from './monitor.js';
+import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
+test('Main Code shows the cached Sub2API maxima before the workspace button and keeps usage on failure', async ({
+  signedIn: { browserPage: page, usage },
+  local,
+}, info) => {
+  const upstream = await sub2ApiFixture();
+  const first = sub2ApiGate();
+  upstream.behavior.holdAccounts = first.promise;
+  try {
+    await page.goto('/main-code');
+    const desk = new MainNodeShortcutsPage(page);
+    await desk.setMainProject(local.id);
+    await page.getByRole('button', { name: '全览', exact: true }).click();
+    const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
+    await expect(summary).toHaveCount(0);
+    await overview.getByRole('button', { name: '系统设置', exact: true }).click();
+    await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).click();
+    await usage.relayAddress.fill(upstream.baseUrl);
+    await usage.relayAdminKey.fill(sub2ApiAdminKey);
+    await usage.settings.getByRole('button', { name: '保存 Sub2API 配置', exact: true }).click();
+    await expect(usage.relayAdminKey).toHaveValue('');
+    await usage.closeSettings();
+
+    await expect(summary).toContainText('待采集');
+    await summary.click();
+    const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
+    await expect(popup.getByRole('status')).toHaveText('等待首次采集…');
+    await expect.poll(() => upstream.calls.length).toBe(1);
+    upstream.behavior.holdAccounts = undefined;
+    first.resolve();
+    await expect(summary).toContainText('最高');
+    await expect(summary).toContainText('5 小时 18.5%');
+    await expect(summary).toContainText('7 天 54%');
+    const accountRows = popup.getByRole('table', { name: '各订阅账号用量' }).getByRole('row');
+    await expect(accountRows.filter({ hasText: 'Codex Plus' })).toContainText('18.5%');
+    await expect(accountRows.filter({ hasText: 'Claude OAuth' })).toContainText('54%');
+    const collectedAt = await popup.locator('time').getAttribute('datetime');
+    expect(Date.parse(collectedAt!)).toBeGreaterThan(0);
+    const [triggerBox, workspaceBox, popupBox] = await Promise.all([
+      summary.boundingBox(),
+      overview.getByRole('button', { name: '工作空间', exact: true }).boundingBox(),
+      popup.boundingBox(),
+    ]);
+    const gap = workspaceBox!.x - (triggerBox!.x + triggerBox!.width);
+    expect(gap).toBeGreaterThanOrEqual(4);
+    expect(popupBox!.y).toBeGreaterThan(triggerBox!.y + triggerBox!.height);
+    await info.attach('desktop geometry', {
+      body: JSON.stringify({ triggerBox, workspaceBox, popupBox, gap }, null, 2),
+      contentType: 'application/json',
+    });
+    await desk.screenshot(info, 'main-code-sub2api-1440-panel');
+    await page.keyboard.press('Escape');
+    await expect(popup).toBeHidden();
+    await expect(summary).toBeFocused();
+
+    await overview.getByRole('button', { name: localTitle, exact: true }).click();
+    await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
+    await desk.screenshot(info, 'main-code-sub2api-1440');
+    const cachedCalls = upstream.calls.length;
+    await overview.getByRole('button', { name: '用量统计', exact: true }).click();
+    const dialog = desk.dialog('usage');
+    await dialog.getByRole('button', { name: 'Sub2API', exact: true }).click();
+    const plus = usage.subscriptionAccount('Codex Plus');
+    await expect(plus).toContainText('1250.50 点');
+    await expect(usage.sub2api.locator('time').first()).toHaveAttribute('datetime', collectedAt!);
+    await usage.selectSubscriptionType('setup-token');
+    await expect(usage.subscriptionAccount('Claude subscription')).toContainText('未知');
+    await usage.selectSubscriptionType('oauth');
+    await expect(plus).toContainText('18.5%');
+    expect(upstream.calls.length).toBe(cachedCalls);
+    await desk.screenshot(info, 'main-code-sub2api-1440-usage');
+
+    upstream.behavior.failBatch = true;
+    await usage.refreshSub2Api();
+    await expect(usage.sub2api.getByText(/暂时无法采集，显示上次成功的数据/)).toBeVisible();
+    await expect(plus).toContainText('1250.50 点');
+    await desk.closeButton('usage').click();
+    await expect(summary).toHaveAccessibleDescription(/采集异常/);
+    await summary.click();
+    await expect(popup.getByRole('status')).toContainText('HTTP 503');
+    await expect(popup.locator('time')).toHaveAttribute('datetime', collectedAt!);
+  } finally {
+    first.resolve();
+    await upstream.close();
+  }
+});
 
 test('the overview usage dialog reuses Sub2API configuration and reports', async ({
   signedIn: { browserPage: page },
@@ -85,11 +172,12 @@ test('configure Sub2API and query subscription accounts and API keys', async ({
     upstream.behavior.legacyClaudeReset = true;
     await usage.refreshSub2Api();
     await expect(plus.getByRole('alert')).toHaveText(
-      'Sub2API 拒绝查询，请检查管理员 Key 的读取权限',
+      '沿用上次采集的账号详情。Sub2API 拒绝查询，请检查管理员 Key 的读取权限',
     );
+    await expect(plusBalance).toHaveText('1250.50 点');
     await expect(backupBalance).toHaveText('0 点');
     await expect(claudeOAuth.getByRole('alert')).toHaveText(
-      'Sub2API 接口不可用，请检查站点地址和版本',
+      '沿用上次采集的账号详情。Sub2API 接口不可用，请检查站点地址和版本',
     );
 
     upstream.behavior.rejectCredits = false;

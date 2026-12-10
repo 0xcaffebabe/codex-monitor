@@ -1,12 +1,14 @@
 import { z } from 'zod';
+import { sub2ApiWindowLabels } from '../src/sub2api-types.js';
 import type {
   Sub2ApiAccount,
   Sub2ApiAccountDetails,
+  Sub2ApiAccountType,
   Sub2ApiCallRecord,
-  Sub2ApiCredits,
   Sub2ApiKeyUsage,
   Sub2ApiPage,
   Sub2ApiQuota,
+  Sub2ApiSubscriptionAccount,
 } from '../src/sub2api-types.js';
 
 export type Sub2ApiConnection = { baseUrl: string; adminKey: string };
@@ -32,8 +34,8 @@ const grokQuota = z.object({
   reset_at: z.string().nullish(),
 });
 const quotaWindows = {
-  five_hour: '5 小时',
-  seven_day: '7 天',
+  five_hour: sub2ApiWindowLabels.fiveHour,
+  seven_day: sub2ApiWindowLabels.sevenDay,
   seven_day_sonnet: 'Sonnet 7 天',
   seven_day_opus: 'Opus 7 天',
   seven_day_fable: 'Fable 7 天',
@@ -345,24 +347,15 @@ export class Sub2ApiClient {
     }
   }
 
-  async accounts({
-    type,
-    search,
-    page,
-  }: {
-    type: string;
-    search: string;
-    page: number;
-  }): Promise<Sub2ApiPage<Sub2ApiAccount>> {
+  private async accounts(type: Sub2ApiAccountType, page: number): Promise<Sub2ApiPage<Sub2ApiAccount>> {
     const list = await this.request('/accounts', accountsPage, {
       type,
-      search,
+      search: '',
       page: String(page),
       page_size: String(pageSize),
     });
     let usage: Record<string, unknown> | null = null;
     let quotaErrors: Record<string, unknown> | null = null;
-    let warning: string | undefined;
     if (list.items.length) {
       try {
         const batch = await this.request('/accounts/usage/batch', batchQuota, undefined, {
@@ -372,18 +365,18 @@ export class Sub2ApiClient {
         quotaErrors = batch.errors ?? null;
       } catch (error) {
         this.signal.throwIfAborted();
-        if (!(error instanceof Sub2ApiError)) throw error;
-        if (error.upstreamStatus === 404 || error.upstreamStatus === 405) {
-          const entries = await inBatches(list.items, async ({ id }) => {
-            try {
-              return [id, await this.request(`/accounts/${id}/usage`, quotaInfo)] as const;
-            } catch {
-              this.signal.throwIfAborted();
-              return [id, null] as const;
-            }
-          });
-          usage = Object.fromEntries(entries);
-        } else warning = error.message;
+        if (!(error instanceof Sub2ApiError) || ![404, 405].includes(error.upstreamStatus ?? 0))
+          throw error;
+        const entries = await inBatches(list.items, async ({ id }) => {
+          try {
+            return [id, await this.request(`/accounts/${id}/usage`, quotaInfo)] as const;
+          } catch (error) {
+            this.signal.throwIfAborted();
+            if (!(error instanceof Sub2ApiError)) throw error;
+            return [id, null] as const;
+          }
+        });
+        usage = Object.fromEntries(entries);
       }
     }
     return {
@@ -397,15 +390,36 @@ export class Sub2ApiClient {
       }),
       total: list.total,
       pageSize: list.page_size,
-      warning,
     };
   }
 
-  async accountCredits(accountId: number): Promise<Sub2ApiCredits | null> {
-    return (await this.accountDetails(accountId, 'openai')).credits;
+  async subscriptionAccounts(type: Sub2ApiAccountType): Promise<Sub2ApiSubscriptionAccount[]> {
+    const accounts: Sub2ApiAccount[] = [];
+    for (let page = 1; ; page++) {
+      const result = await this.accounts(type, page);
+      accounts.push(...result.items);
+      if (page * result.pageSize >= result.total && accounts.length >= result.total) break;
+      if (!result.items.length || page * result.pageSize >= result.total)
+        throw new Sub2ApiError('Sub2API 订阅账号分页不完整，稍后重试');
+    }
+
+    return inBatches(accounts, async (account) => {
+      const { id, platform } = account;
+      if (platform === 'openai' || (platform === 'anthropic' && type === 'oauth')) {
+        try {
+          const details = await this.accountDetails(id, platform);
+          return { ...account, details, detailsError: null };
+        } catch (error) {
+          this.signal.throwIfAborted();
+          if (!(error instanceof Sub2ApiError)) throw error;
+          return { ...account, details: null, detailsError: error.message };
+        }
+      }
+      return { ...account, details: null, detailsError: null };
+    });
   }
 
-  async accountDetails(
+  private async accountDetails(
     accountId: number,
     platform: 'openai' | 'anthropic',
   ): Promise<Sub2ApiAccountDetails> {

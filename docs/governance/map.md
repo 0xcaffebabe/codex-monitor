@@ -56,6 +56,7 @@ flowchart TD
 | 上传与文件读取 | uploads、project-files、file-preview、media | 上传绑定/范围/路径校验不同，不合并成万能文件服务 |
 | 会话可视化预览 | source/message-files、file-preview、visualization-preview.html | 按消息引用和会话归属读取，HTML 以 JSON 传输并在隔离框架内执行 |
 | 用量与计价 | usage、usage-parser、usage-query、pricing | parser 版本决定缓存失效；配置 JSON 是价格权威 |
+| Sub2API 订阅用量 | `sub2api.ts`、`sub2api-usage.ts`、`http/sub2api-routes.ts` | Server 通过管理员配置采集。管理员的列表、详情与全览摘要读取同一 SQLite 快照，API Key 和调用记录保持按条件查询 |
 | 通知 | reporter/report-store、service/store、Lark adapters | Client 采集事实，Server 决定投递；LarkReadTracker 按私聊卡片与收件人匹配已读，CompletionNotifications 发布网页快照，不能合并两端队列 |
 | 用户操作审计 | `audit.ts` | 唯一参数化写入；调用方拥有事件含义/时机及事务，AuthStore.log保留公开契约 |
 | 运行配置 | config、cli、client/config、平台启动器 | 优先级是 CLI > 进程 env > 启动器 .env > 默认值；Node 入口不自动加载 .env |
@@ -83,6 +84,7 @@ flowchart TD
 | Codex 会话与历史 | Codex SQLite / JSONL | 只读读取，可容忍版本差异/部分写入；Monitor 缓存不是事实权威 |
 | 会话索引/outline/图片缓存 | Source readers / ImagePreviews 实例 | 按来源版本失效，限制体积和并发，close 释放 |
 | 用量扫描断点/派生缓存 | UsageStore / usage.sqlite | 可重建；parser/价格变化触发对应失效 |
+| Sub2API 配置及订阅账号快照 | Sub2ApiUsageCache / Server monitor.sqlite | 按当前配置保存账号、额度、账号详情和采集时间。配置切换原子废弃旧数据，关闭 Server 停止采集 |
 | 通知事件与待答问题 | Client report-store | Server 确认后清理，重启/重连可重传 |
 | 通知策略/投递/去重 | Server notification store | 持久去重，有限重试，不确定回执不能当成未发送 |
 | Lark卡片已读跟踪 | Server LarkReadTracker / 内存Map | 按消息 ID 和收件人匹配，支持发送响应前到达的回执；配置变更使旧关联失效 |

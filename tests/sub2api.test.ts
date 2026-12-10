@@ -1,42 +1,124 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import os from 'node:os';
 import path from 'node:path';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
+import { DatabaseSync } from 'node:sqlite';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createMonitorServer } from '../server/server-app.js';
-import { sub2ApiAdminKey, sub2ApiFixture, upstreamCredential } from './sub2api-fixture.js';
+import type { Sub2ApiSummary } from '../src/sub2api-types.js';
+import {
+  sub2ApiAdminKey,
+  sub2ApiFixture,
+  sub2ApiGate,
+  upstreamCredential,
+} from './sub2api-fixture.js';
 
-test('Sub2API uses saved server credentials and exposes only admin usage fields', async (t) => {
+async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-sub2api-'));
-  const upstream = await sub2ApiFixture();
-  const monitor = createMonitorServer({
+  if (legacyBaseUrl) {
+    const db = new DatabaseSync(path.join(root, 'monitor.sqlite'));
+    try {
+      db.exec(`CREATE TABLE sub2api_settings (
+        id INTEGER PRIMARY KEY CHECK(id=1), base_url TEXT NOT NULL, admin_key TEXT NOT NULL
+      )`);
+      db.prepare('INSERT INTO sub2api_settings VALUES(1,?,?)').run(legacyBaseUrl, sub2ApiAdminKey);
+    } finally {
+      db.close();
+    }
+  }
+  const config = {
     mode: 'server',
     dataDir: root,
     codexHome: root,
     host: '127.0.0.1',
     port: 0,
-    origins: [],
     sessionDays: 90,
     pollMs: 60000,
     secure: false,
-  });
-  const server = createServer(monitor.app).listen(0, '127.0.0.1');
-  t.after(async () => {
-    server.closeAllConnections();
-    await new Promise<void>((resolve) => server.close(() => resolve()));
+  } as const;
+  const requests: string[] = [];
+  let monitor: ReturnType<typeof createMonitorServer>;
+  let server: ReturnType<typeof createServer> | undefined;
+  let base: string;
+  async function start() {
+    monitor = createMonitorServer({ ...config, origins: [] });
+    server = createServer((req, res) => {
+      requests.push(`${req.method} ${req.url}`);
+      monitor.app(req, res);
+    }).listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
+    return monitor;
+  }
+  async function stop() {
+    if (!server) return;
+    const http = server;
+    server = undefined;
     await monitor.close();
-    await upstream.close();
+    http.closeAllConnections();
+    await new Promise<void>((resolve) => http.close(() => resolve()));
+  }
+  const initial = await start();
+  t.after(async () => {
+    await stop();
     rmSync(root, { recursive: true, force: true });
   });
-  await once(server, 'listening');
-  const base = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
-  const owner = await monitor.auth.setup('owner', 'sub2api-test-password');
+  const owner = await initial.auth.setup('owner', 'sub2api-test-password');
   const headers = {
-    Authorization: `Bearer ${monitor.auth.issue(owner, 'test').token}`,
+    Authorization: `Bearer ${initial.auth.issue(owner, 'test').token}`,
     'Content-Type': 'application/json',
   };
+  const request = (route: string, options?: RequestInit) =>
+    fetch(`${base}/api/sub2api/${route}`, { headers, ...options });
+  const save = (baseUrl: string, adminKey?: string) =>
+    request('settings', { method: 'PUT', body: JSON.stringify({ baseUrl, adminKey }) });
+  const summarize = async () => {
+    const response = await request('summary');
+    assert.equal(response.status, 200);
+    return (await response.json()) as Sub2ApiSummary;
+  };
+  return {
+    get auth() {
+      return monitor.auth;
+    },
+    get base() {
+      return base;
+    },
+    headers,
+    request,
+    requests,
+    save,
+    summarize,
+    start,
+    stop,
+    refresh: () => request('refresh', { method: 'POST' }),
+  };
+}
+
+async function until<T>(read: () => T | Promise<T>, condition: (value: T) => boolean) {
+  const deadline = Date.now() + 5000;
+  let result = await read();
+  while (!condition(result) && Date.now() < deadline) {
+    await delay(10);
+    result = await read();
+  }
+  assert.ok(condition(result), `Condition not met: ${JSON.stringify(result)}`);
+  return result;
+}
+
+test('Sub2API admin usage reads one cached subscription snapshot and queries keys and calls live', async (t) => {
+  const upstream = await sub2ApiFixture({ extraAccounts: 10, creditVariants: true });
+  const first = sub2ApiGate();
+  upstream.behavior.holdAccounts = first.promise;
+  t.after(async () => {
+    first.resolve();
+    await upstream.close();
+  });
+  const monitor = await sub2ApiMonitor(t);
+  const { base, headers, request, save } = monitor;
   await fetch(`${base}/api/users`, {
     method: 'POST',
     headers,
@@ -45,28 +127,29 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
   const viewer = await monitor.auth.login('viewer', 'sub2api-viewer-password');
   assert.ok(viewer);
   const viewerHeaders = { Authorization: `Bearer ${monitor.auth.issue(viewer, 'test').token}` };
-  const request = (route: string, options?: RequestInit) =>
-    fetch(`${base}/api/sub2api/${route}`, { headers, ...options });
-  const save = (baseUrl: string, adminKey?: string) =>
-    request('settings', { method: 'PUT', body: JSON.stringify({ baseUrl, adminKey }) });
   const range = 'startDate=2026-11-18&endDate=2026-11-20&timezone=Asia%2FHong_Kong';
 
-  assert.equal((await request('settings', { headers: {} })).status, 401);
-  assert.equal((await request(`calls?${range}`, { headers: {} })).status, 401);
   for (const route of [
     'settings',
+    'summary',
     'accounts',
     'account-credits?accountId=41',
     'account-details?accountId=41&platform=openai',
     `keys?${range}`,
     `calls?${range}`,
   ]) {
+    assert.equal((await request(route, { headers: {} })).status, 401);
     assert.equal((await request(route, { headers: viewerHeaders })).status, 403);
   }
+  assert.equal((await request('refresh', { method: 'POST', headers: {} })).status, 401);
+  assert.equal((await request('refresh', { method: 'POST', headers: viewerHeaders })).status, 403);
+  assert.equal((await monitor.refresh()).status, 409);
+  assert.equal((await monitor.summarize()).configured, false);
   assert.equal((await request('accounts')).status, 409);
   assert.equal((await request('account-details?accountId=41&platform=openai')).status, 409);
   assert.equal((await request(`calls?${range}`)).status, 409);
   assert.equal((await save('file:///etc/passwd', sub2ApiAdminKey)).status, 400);
+  assert.equal(upstream.calls.length, 0);
   const config = await save(`${upstream.baseUrl}/api/v1/`, sub2ApiAdminKey);
   assert.equal(config.status, 200);
   assert.deepEqual(await config.json(), { configured: true, baseUrl: upstream.baseUrl });
@@ -85,16 +168,69 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
       .status,
     400,
   );
-  assert.equal(upstream.calls.length, 0);
+  await until(
+    () => upstream.calls.length,
+    (count) => count === 1,
+  );
+  assert.deepEqual(await (await request('accounts?page=2&search=Codex')).json(), {
+    items: [],
+    total: 0,
+    pageSize: 10,
+    collectedAt: null,
+    collectionError: null,
+  });
+  assert.deepEqual(await (await request('account-details?accountId=41&platform=openai')).json(), {
+    credits: null,
+    resetCredits: null,
+  });
+  assert.deepEqual(await (await request('account-credits?accountId=41')).json(), null);
+  assert.deepEqual(await monitor.summarize(), {
+    configured: true,
+    collectedAt: null,
+    collectionError: null,
+    highest: { fiveHour: null, sevenDay: null },
+    accounts: [],
+  });
+  assert.equal(upstream.calls.length, 1);
+  const refreshes = () =>
+    monitor.requests.filter((line) => line === 'POST /api/sub2api/refresh').length;
+  const beforeRefresh = refreshes();
+  const overlapping = Promise.all([monitor.refresh(), monitor.refresh()]);
+  await until(refreshes, (count) => count === beforeRefresh + 2);
+  assert.equal(upstream.calls.length, 1);
+  first.resolve();
+  for (const result of await overlapping) assert.equal(result.status, 204);
+  assert.deepEqual(
+    upstream.calls
+      .filter(({ path }) => path === '/accounts')
+      .map(({ query }) => [query.get('type'), query.get('page'), query.get('search')]),
+    [
+      ['oauth', '1', ''],
+      ['oauth', '2', ''],
+      ['setup-token', '1', ''],
+    ],
+  );
+  const cachedCallCount = upstream.calls.length;
 
   const accounts = await request('accounts');
   assert.equal(accounts.status, 200);
   const accountData = await accounts.text();
   assert.ok(!accountData.includes(upstreamCredential));
-  const { items: accountItems } = JSON.parse(accountData);
+  const { items: accountItems, total: accountTotal, collectedAt } = JSON.parse(accountData);
+  assert.equal(accountTotal, 15);
+  assert.ok(Number.isFinite(Date.parse(collectedAt)));
   assert.equal(accountItems[0].quotas[0].usedPercent, 18.5);
   assert.equal(accountItems[0].quotas[1].usedPercent, 0);
   assert.equal(accountItems[1].quotaUnavailable, true);
+  assert.equal(accountItems[0].details.credits.balance, '1250.50');
+  const summary = await monitor.summarize();
+  assert.equal(summary.collectedAt, collectedAt);
+  assert.equal(summary.accounts.length, 16);
+  assert.deepEqual(summary.highest, { fiveHour: 18.5, sevenDay: 54 });
+  assert.deepEqual(await monitor.summarize(), summary);
+  const pageTwo = await (await request('accounts?page=2')).json();
+  assert.equal(pageTwo.items.length, 5);
+  assert.equal(pageTwo.items.at(-1).name, 'Gemini subscription 10');
   assert.deepEqual(
     upstream.calls.slice(0, 2).map(({ method, path }) => [method, path]),
     [
@@ -106,9 +242,8 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
     (await (await request('accounts?type=setup-token')).json()).items[0].quotas[0].usedPercent,
     null,
   );
-  upstream.behavior.legacyBatch = true;
   assert.equal(
-    (await (await request('accounts?search=Plus')).json()).items[0].quotas[0].usedPercent,
+    (await (await request('accounts?search=cOdEx%20pLuS')).json()).items[0].quotas[0].usedPercent,
     18.5,
   );
 
@@ -123,14 +258,12 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
     const result = await credits(accountId);
     assert.equal(result.status, 200);
     assert.deepEqual(await result.json(), expected);
-    assert.equal(upstream.calls.at(-1)?.method, 'GET');
   }
 
-  for (const [accountId, platform, upstreamPath, expected] of [
+  for (const [accountId, platform, expected] of [
     [
       41,
       'openai',
-      '/openai/accounts/41/quota',
       {
         credits: { balance: '1250.50', hasCredits: true, unlimited: false },
         resetCredits: {
@@ -143,7 +276,6 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
     [
       42,
       'openai',
-      '/openai/accounts/42/quota',
       {
         credits: { balance: '0', hasCredits: false, unlimited: false },
         resetCredits: { available: 0, remaining: null, expirations: [] },
@@ -152,19 +284,16 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
     [
       44,
       'openai',
-      '/openai/accounts/44/quota',
       { credits: { balance: null, hasCredits: true, unlimited: true }, resetCredits: null },
     ],
     [
       45,
       'openai',
-      '/openai/accounts/45/quota',
       { credits: null, resetCredits: { available: 5, remaining: null, expirations: [] } },
     ],
     [
       46,
       'anthropic',
-      '/accounts/46/claude/reset-credits',
       {
         credits: null,
         resetCredits: {
@@ -175,23 +304,26 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
       },
     ],
   ] as const) {
-    const before: number = upstream.calls.length;
     const result = await request(`account-details?accountId=${accountId}&platform=${platform}`);
     assert.equal(result.status, 200);
     assert.deepEqual(await result.json(), expected);
-    assert.deepEqual(
-      upstream.calls.slice(before).map(({ method, path }) => [method, path]),
-      [['GET', upstreamPath]],
-    );
   }
+  assert.equal(upstream.calls.length, cachedCallCount);
+  const payloads = monitor.auth.db.prepare('SELECT payload FROM sub2api_usage_accounts').all();
+  assert.ok(!JSON.stringify(payloads).includes(upstreamCredential));
 
+  upstream.behavior.legacyBatch = true;
   upstream.behavior.rejectCredits = true;
-  const deniedCredits = await credits(41);
-  assert.equal(deniedCredits.status, 502);
-  assert.deepEqual(await deniedCredits.json(), {
-    error: 'Sub2API 拒绝查询，请检查管理员 Key 的读取权限',
-  });
-  assert.equal((await request('accounts')).status, 200);
+  upstream.behavior.fiveHour = 27;
+  assert.equal((await monitor.refresh()).status, 204);
+  assert.equal((await monitor.summarize()).highest.fiveHour, 27);
+  assert.ok(
+    upstream.calls.slice(cachedCallCount).some(({ path }) => path === '/accounts/41/usage'),
+  );
+  const retained = (await (await request('accounts?search=Plus')).json()).items[0];
+  assert.equal(retained.details.credits.balance, '1250.50');
+  assert.match(retained.detailsError, /读取权限/);
+  assert.deepEqual(await (await credits(41)).json(), retained.details.credits);
 
   const keys = await request(`keys?${range}`);
   assert.equal(keys.status, 200);
@@ -282,16 +414,159 @@ test('Sub2API uses saved server credentials and exposes only admin usage fields'
   assert.match(ambiguous.warning, /多个 API Key/);
   assert.equal(upstream.calls.at(-1)?.path, '/usage/search-api-keys');
 
+  const last = await monitor.summarize();
   upstream.behavior.redirect = true;
-  assert.equal((await request('accounts')).status, 502);
+  assert.equal((await monitor.refresh()).status, 204);
+  const redirected = await monitor.summarize();
+  assert.equal(redirected.collectedAt, last.collectedAt);
+  assert.deepEqual(redirected.accounts, last.accounts);
+  assert.match(redirected.collectionError ?? '', /无法连接/);
   assert.ok(!upstream.calls.some(({ path }) => path === '/unexpected-redirect'));
   await save(upstream.baseUrl, 'wrong-key');
-  const unauthorized = await request('accounts');
-  assert.equal(unauthorized.status, 502);
-  assert.match(await unauthorized.text(), /管理员 Key 无效/);
+  const unauthorized = await until(monitor.summarize, (snapshot) => !!snapshot.collectionError);
+  assert.match(unauthorized.collectionError ?? '', /管理员 Key 无效/);
+  assert.equal(unauthorized.collectedAt, null);
+  assert.deepEqual(unauthorized.accounts, []);
   assert.equal((await fetch(`${base}/api/auth/me`, { headers })).status, 200);
   assert.deepEqual(await (await request('settings', { method: 'DELETE' })).json(), {
     configured: false,
     baseUrl: '',
   });
+});
+
+test('Sub2API collects at startup and every five minutes, and preserves SQLite through failures and shutdown', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const upstream = await sub2ApiFixture();
+  const startup = sub2ApiGate();
+  const closing = sub2ApiGate();
+  t.after(async () => {
+    startup.resolve();
+    closing.resolve();
+    await upstream.close();
+  });
+  const monitor = await sub2ApiMonitor(t, upstream.baseUrl);
+  assert.deepEqual(await (await monitor.request('settings')).json(), {
+    configured: true,
+    baseUrl: upstream.baseUrl,
+  });
+  const initial = await until(monitor.summarize, (snapshot) => !!snapshot.collectedAt);
+  const initialCalls = upstream.calls.length;
+  upstream.behavior.fiveHour = 30;
+  t.mock.timers.tick(5 * 60_000 - 1);
+  assert.deepEqual(await monitor.summarize(), initial);
+  assert.equal(upstream.calls.length, initialCalls);
+  t.mock.timers.tick(1);
+  const scheduled = await until(monitor.summarize, (snapshot) => snapshot.highest.fiveHour === 30);
+  assert.ok(Date.parse(scheduled.collectedAt!) >= Date.parse(initial.collectedAt!));
+
+  await monitor.stop();
+  const stoppedCalls = upstream.calls.length;
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(upstream.calls.length, stoppedCalls);
+  upstream.behavior.holdAccounts = startup.promise;
+  upstream.behavior.fiveHour = 60;
+  await monitor.start();
+  await until(
+    () => upstream.calls.length,
+    (count) => count === stoppedCalls + 1,
+  );
+  assert.deepEqual(await monitor.summarize(), scheduled);
+  assert.equal(
+    (await (await monitor.request('account-credits?accountId=41')).json()).balance,
+    '1250.50',
+  );
+  assert.equal(upstream.calls.length, stoppedCalls + 1);
+  upstream.behavior.holdAccounts = undefined;
+  startup.resolve();
+  const restarted = await until(monitor.summarize, (snapshot) => snapshot.highest.fiveHour === 60);
+
+  upstream.behavior.failBatch = true;
+  t.mock.timers.tick(5 * 60_000);
+  const failed = await until(monitor.summarize, (snapshot) => !!snapshot.collectionError);
+  assert.match(failed.collectionError ?? '', /503/);
+  assert.deepEqual({ ...failed, collectionError: null }, restarted);
+  const accounts = await (await monitor.request('accounts')).json();
+  assert.equal(accounts.collectedAt, restarted.collectedAt);
+  assert.equal(accounts.items[0].quotas[0].usedPercent, 60);
+  assert.equal(accounts.items[0].details.credits.balance, '1250.50');
+
+  upstream.behavior.failBatch = false;
+  upstream.behavior.holdAccounts = closing.promise;
+  const beforeClosing = upstream.calls.length;
+  t.mock.timers.tick(5 * 60_000);
+  await until(
+    () => upstream.calls.length,
+    (count) => count === beforeClosing + 1,
+  );
+  t.mock.timers.tick(5 * 60_000);
+  assert.deepEqual(await monitor.summarize(), failed);
+  assert.equal(upstream.calls.length, beforeClosing + 1);
+  // Shutdown finishes while the mock upstream is still holding the request.
+  await monitor.stop();
+  t.mock.timers.tick(5 * 60_000);
+  assert.equal(upstream.calls.length, beforeClosing + 1);
+});
+
+test('Sub2API never publishes data from a superseded configuration', async (t) => {
+  const upstream = await sub2ApiFixture();
+  const replacement = await sub2ApiFixture();
+  const old = sub2ApiGate();
+  const next = sub2ApiGate();
+  const removed = sub2ApiGate();
+  t.after(async () => {
+    old.resolve();
+    next.resolve();
+    removed.resolve();
+    await Promise.all([upstream.close(), replacement.close()]);
+  });
+  const monitor = await sub2ApiMonitor(t);
+  assert.equal((await monitor.save(upstream.baseUrl, sub2ApiAdminKey)).status, 200);
+  await until(monitor.summarize, (snapshot) => !!snapshot.collectedAt);
+  upstream.behavior.holdAccounts = old.promise;
+  upstream.behavior.accountName = 'Superseded subscription';
+  const before = upstream.calls.length;
+  const pending = monitor.refresh();
+  await until(
+    () => upstream.calls.length,
+    (count) => count === before + 1,
+  );
+
+  replacement.behavior.holdAccounts = next.promise;
+  replacement.behavior.accountName = 'New subscription';
+  assert.equal((await monitor.save(replacement.baseUrl, sub2ApiAdminKey)).status, 200);
+  await until(
+    () => replacement.calls.length,
+    (count) => count === 1,
+  );
+  old.resolve();
+  assert.equal((await pending).status, 204);
+  assert.deepEqual((await monitor.summarize()).accounts, []);
+  assert.deepEqual(
+    await (await monitor.request('account-details?accountId=41&platform=openai')).json(),
+    {
+      credits: null,
+      resetCredits: null,
+    },
+  );
+  replacement.behavior.holdAccounts = undefined;
+  next.resolve();
+  const current = await until(monitor.summarize, (snapshot) => !!snapshot.collectedAt);
+  assert.equal(current.accounts[0].name, 'New subscription');
+
+  const beforeRemoval = replacement.calls.length;
+  replacement.behavior.holdAccounts = removed.promise;
+  const last = monitor.refresh();
+  await until(
+    () => replacement.calls.length,
+    (count) => count === beforeRemoval + 1,
+  );
+  assert.equal((await monitor.request('settings', { method: 'DELETE' })).status, 200);
+  removed.resolve();
+  assert.equal((await last).status, 204);
+  assert.equal((await monitor.summarize()).configured, false);
+  assert.equal((await monitor.request('accounts')).status, 409);
+  assert.equal(
+    monitor.auth.db.prepare('SELECT count(*) AS n FROM sub2api_usage_accounts').get()?.n,
+    0,
+  );
 });
