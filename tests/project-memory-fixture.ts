@@ -23,11 +23,15 @@ export const fixtureMemoryTopics = [
   },
 ] satisfies Omit<ProjectMemoryTopic, 'id'>[];
 
-export async function writeMemoryIndex(project: string, topics = fixtureMemoryTopics) {
+export async function writeMemoryIndex(
+  project: string,
+  topics: readonly Omit<ProjectMemoryTopic, 'id'>[] = fixtureMemoryTopics,
+) {
   const directory = path.join(project, 'memory');
   await mkdir(directory, { recursive: true });
   for (const topic of topics) {
     for (const relative of [topic.shortTermPath, topic.longTermPath]) {
+      if (!relative) continue;
       const entry = path.join(project, relative);
       await mkdir(path.dirname(entry), { recursive: true });
       await writeFile(entry, '# ' + topic.name + '\n');
@@ -39,9 +43,11 @@ export async function writeMemoryIndex(project: string, topics = fixtureMemoryTo
     '',
     '| 主题 | 适用范围 | 短期 | 长期 |',
     '| --- | --- | --- | --- |',
-    ...topics.map(({ name, scope, shortTermPath, longTermPath }) =>
-      ['|', name, '|', scope, '| [短期](' + shortTermPath.slice('memory/'.length) +
-        ') | [长期](' + longTermPath.slice('memory/'.length) + ') |'].join(' ')),
+    ...topics.map(({ name, scope, shortTermPath, longTermPath }) => {
+      const shortTerm = shortTermPath ? `[短期](${shortTermPath.slice('memory/'.length)})` : '—';
+      const longTerm = longTermPath ? `[长期](${longTermPath.slice('memory/'.length)})` : '—';
+      return `| ${name} | ${scope} | ${shortTerm} | ${longTerm} |`;
+    }),
     '',
   ].join('\n'));
   return index;

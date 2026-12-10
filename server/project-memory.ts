@@ -57,11 +57,17 @@ function parseMemoryIndex(markdown: string) {
       const scope = cellText(row.children[1]);
       const shortTermPath = linkedPath(row.children[2]);
       const longTermPath = linkedPath(row.children[3]);
-      if (!name || !shortTermPath || !longTermPath) continue;
+      if (!name || (!shortTermPath && !longTermPath)) continue;
       const id = createHash('sha256')
         .update(JSON.stringify([name, scope, shortTermPath, longTermPath]))
         .digest('base64url').slice(0, topicIdLength);
-      topics.set(id, { id, name, scope, shortTermPath, longTermPath });
+      topics.set(id, {
+        id,
+        name,
+        scope,
+        ...(shortTermPath ? { shortTermPath } : {}),
+        ...(longTermPath ? { longTermPath } : {}),
+      });
     }
   }
   return [...topics.values()];
@@ -84,8 +90,8 @@ export function withProjectMemory(prompt: string, topics: ProjectMemoryTopic[]) 
     ...topics.flatMap((topic) => [
       '- ' + topic.name,
       '  - 适用范围 ' + topic.scope,
-      '  - 短期记忆 ' + topic.shortTermPath,
-      '  - 长期记忆 ' + topic.longTermPath,
+      ...(topic.shortTermPath ? ['  - 短期记忆 ' + topic.shortTermPath] : []),
+      ...(topic.longTermPath ? ['  - 长期记忆 ' + topic.longTermPath] : []),
     ]),
   ].join('\n');
   return prompt ? prompt + '\n\n' + context : context;

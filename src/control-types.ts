@@ -18,8 +18,8 @@ export type ProjectMemoryTopic = {
   id: string;
   name: string;
   scope: string;
-  shortTermPath: string;
-  longTermPath: string;
+  shortTermPath?: string;
+  longTermPath?: string;
 };
 
 export type ProjectMemoryTopics = { topics: ProjectMemoryTopic[] };

@@ -40,17 +40,32 @@ test('the Main Node overview create button opens a modal over the current list a
   await expect(detail.getByRole('heading', { name: localTitle })).toBeVisible();
 
   // Reopening reads the latest index in the workspace, with no cached list from the first open.
-  await writeMemoryIndex(project);
+  const topics = [
+    ...fixtureMemoryTopics,
+    {
+      name: 'WorkBuddy Copy',
+      scope: 'WorkBuddy 功能复核',
+      shortTermPath: 'memory/workbuddy-copy/short-term.md',
+    },
+    {
+      name: '部署归档',
+      scope: '部署历史',
+      longTermPath: 'memory/deploy/long-term.md',
+    },
+  ];
+  const selected = topics.filter(({ name }) => name !== 'DSS');
+  const summary = '已选 ' + selected.map(({ name }) => name).join('、');
+  await writeMemoryIndex(project, topics);
   await create.click();
   const memory = await openMemoryPicker(form);
-  await expect(memory.getByRole('checkbox')).toHaveCount(3);
-  for (const { name } of fixtureMemoryTopics) await memory.getByRole('checkbox', { name, exact: true }).check();
+  await expect(memory.getByRole('checkbox')).toHaveCount(topics.length);
+  for (const { name } of topics) await memory.getByRole('checkbox', { name, exact: true }).check();
   await memory.getByRole('checkbox', { name: 'DSS', exact: true }).uncheck();
-  await expect(memory.getByRole('checkbox', { checked: true })).toHaveCount(2);
+  await expect(memory.getByRole('checkbox', { checked: true })).toHaveCount(selected.length);
   await expectMemoryWidth(page, form, memory);
   await captureMainNodeList(page, info, 'main-node-memory-overview-1440');
   await memory.getByRole('button', { name: '关闭选择记忆主题' }).click();
-  await expect(form.getByText('已选 Codex Monitor、cjp-vm 的 Gitee 代理', { exact: true })).toBeVisible();
+  await expect(form.getByText(summary, { exact: true })).toBeVisible();
   const first = '在任务全览创建的校验会话';
   const editor = form.getByRole('textbox', { name: '发送给 Codex 的消息' });
   await editor.fill(first);
@@ -74,7 +89,7 @@ test('the Main Node overview create button opens a modal over the current list a
   await expect(form.getByText('隔离夹具的首条消息提交失败')).toBeVisible();
   await expect(form.getByRole('list', { name: '待发送附件' })).toContainText('overview.txt');
   await expect(editor).toHaveValue(first);
-  await expect(form.getByText('已选 Codex Monitor、cjp-vm 的 Gitee 代理', { exact: true })).toBeVisible();
+  await expect(form.getByText(summary, { exact: true })).toBeVisible();
   await expect(page).toHaveURL(url);
   await page.unroute(scope);
   const request = page.waitForRequest(createRequest);
@@ -83,14 +98,22 @@ test('the Main Node overview create button opens a modal over the current list a
   expect((await request).postDataJSON()).toMatchObject({
     attachments: [expect.any(String)], model: 'gpt-6.1-sol', thinking: 'high',
     permissionMode: 'workspace-write-network',
-    memoryTopicIds: [expect.any(String), expect.any(String)],
+    memoryTopicIds: selected.map(() => expect.any(String)),
   });
   await expect(form).toHaveCount(0);
   await expect(detail.getByRole('heading', { name: first })).toBeVisible();
   const { threadId } = await (await receipt).json();
   const [sent] = fixtureUserMessages(local.data, threadId);
-  for (const topic of [fixtureMemoryTopics[0], fixtureMemoryTopics[2]])
+  for (const topic of selected)
     for (const value of Object.values(topic)) expect(sent).toContain(value);
+  expect(sent.split('\n').filter((line) => /^  - [短长]期记忆 /.test(line))).toEqual([
+    '  - 短期记忆 memory/codex-monitor/short-term.md',
+    '  - 长期记忆 memory/codex-monitor/long-term.md',
+    '  - 短期记忆 memory/cjp-vm-gitee-proxy/short-term.md',
+    '  - 长期记忆 memory/cjp-vm-gitee-proxy/long-term.md',
+    '  - 短期记忆 memory/workbuddy-copy/short-term.md',
+    '  - 长期记忆 memory/deploy/long-term.md',
+  ]);
   expect(sent).not.toContain('DSS');
   await captureMemoryPrompt(info, sent);
   await expect(list.getByRole('searchbox')).toHaveValue(localTitle);
