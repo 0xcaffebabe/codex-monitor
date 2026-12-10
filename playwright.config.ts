@@ -1,9 +1,13 @@
 import { defineConfig, devices } from '@playwright/test';
+import { availableParallelism } from 'node:os';
+
+const ci = !!process.env.CI;
 
 export default defineConfig({
   testDir: './tests/e2e',
-  forbidOnly: !!process.env.CI,
-  workers: 1,
+  forbidOnly: ci,
+  fullyParallel: !ci,
+  workers: ci ? 1 : Math.min(4, availableParallelism()),
   timeout: 30000,
   expect: { timeout: 10000 },
   retries: 0,

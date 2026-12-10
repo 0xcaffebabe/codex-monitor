@@ -270,11 +270,11 @@ npm run account -- reset admin
 
 ```powershell
 npm ci
-npm run build
-npm test
 npx playwright install chromium
-npm run test:e2e
+npm run check:quick
 ```
+
+需要全量回归时运行 `npm run check`。两个入口都使用独立的临时构建和报告目录。用例筛选方式见 [浏览器 E2E](docs/e2e.md#日常验证与全量回归)。
 
 开发时分别运行 `npm run dev`（接口）和 `npm run dev:web`（Vite 页面）。E2E 自行启动并停止服务，每条用例分配临时目录和随机回环端口，**不读写真实 Codex 数据**。Linux 上也可用 `npx playwright install --with-deps chromium` 安装浏览器及系统依赖。
 

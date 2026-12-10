@@ -17,9 +17,11 @@
     "start": "node --disable-warning=ExperimentalWarning dist/server.mjs",
     "client": "node --disable-warning=ExperimentalWarning dist/server.mjs --mode client",
     "server": "node --disable-warning=ExperimentalWarning dist/server.mjs --mode server",
-    "test": "tsx --test --test-concurrency=2 tests/*.test.ts",
+    "test": "npm run test:unit -- tests/*.test.ts",
+    "test:unit": "tsx --test --test-concurrency=2",
     "test:e2e": "playwright test",
-    "check": "npm run build && npm test && npm run test:e2e",
+    "check": "node scripts/check.mjs",
+    "check:quick": "node scripts/check.mjs --quick",
     "account": "tsx scripts/account.ts"
   },
   "dependencies": {

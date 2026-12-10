@@ -319,7 +319,7 @@ test('the workspace topbar opens Main Node before a project is configured', asyn
   await expect(page).toHaveURL(/\/main-node$/);
 });
 
-test('Main Node persists a fixed project and creates and continues only on that workspace', async ({
+test('Main Node persists a fixed project and creates and continues only on that workspace', { tag: '@quick' }, async ({
   page,
   signedIn,
   monitor,

@@ -35,11 +35,14 @@ test('two clients over encrypted ws isolate reads, writes, uploads and receipts,
   b.state.prepare('UPDATE threads SET title=? WHERE id=?').run('client-B-only', ids.modern);
   const controlA = new FixtureDesktop(a),
     controlB = new FixtureDesktop(b);
-  const service = createMonitorServer({
-    ...a.config,
-    dataDir: path.join(a.root, 'central'),
-    codexHome: path.join(a.root, 'no-codex-needed'),
-  });
+  const service = createMonitorServer(
+    {
+      ...a.config,
+      dataDir: path.join(a.root, 'central'),
+      codexHome: path.join(a.root, 'no-codex-needed'),
+    },
+    { publicDir: path.resolve(process.env.MONITOR_BUILD_DIR || 'dist', 'public') },
+  );
   const server = createServer(service.app);
   service.gateway.attach(server, requestGuard(a.config));
   server.listen(0, '127.0.0.1');

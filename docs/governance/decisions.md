@@ -377,3 +377,11 @@ Monitor 持有的 App Server 按会话、当前轮次与 `contextCompaction` 条
 新建时中心沿用配置版本和项目核对。Client 用所选条目标识重新读取同一项目的索引，把当前选择计入请求指纹，并在既有权限复核与发送路径中合成首条消息。主题上下文附在原消息及附件引用后，提示 Codex 按需查阅相关记忆。选中条目在索引中变更后，表单可刷新选项或取消勾选再提交。查到已受理的请求时直接返回原回执。
 
 架构守卫将读取和合成限定在工作空间控制模块。隔离回归检查加密转发、目录边界、原生 App Server 收到的消息及桌面和窄屏交互。
+
+## ADR-046 验证入口隔离产物与浏览器用例并行
+
+`check:quick` 和 `check` 复用生产构建，顺序执行 build → unit/API → browser。入口每次创建独立临时目录，Vite、Server 构建和读取页面的测试使用同一个 `MONITOR_BUILD_DIR`。Playwright 的测试结果和 HTML 报告也写入该临时目录。Server-Client 接口回归断言从该构建返回首页，Chromium fixture 在启动前检查同一构建的静态入口。
+
+浏览器 fixture 按用例分配临时 SQLite/JSONL、项目、回环端口和浏览器上下文。每个 Server 经实际加密连接访问自己的 Client。静态构建由本轮 worker 共享读取。允许本地按用例并行，默认最多 4 个 worker；CI 以 1 个 worker 执行原有桌面及移动项目。
+
+日常默认使用快速入口，浏览器用现有的 `@quick` 用例，单元与接口可按改动指定文件。全量入口和 CI 收集所有用例。耗时及验证结果见 [G84](progress.md#g84-日常验证入口与-chromium-全量提速)。

@@ -7,7 +7,7 @@ import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
 for (const [width, height, split] of [[390, 844, false], [320, 720, true]] as const) {
-  test(`Main Node creates inside the ${split ? 'split' : 'linked'} overview at ${width}px`, async ({
+  test(`Main Node creates inside the ${split ? 'split' : 'linked'} overview at ${width}px`, { tag: '@quick' }, async ({
     page, local, signedIn: _signedIn,
   }, info) => {
     await writeMemoryIndex(path.join(local.data.root, 'project'));

@@ -5,7 +5,7 @@ import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('the Main Node overview create button opens a modal over the current list and detail', async ({
+test('the Main Node overview create button opens a modal over the current list and detail', { tag: '@quick' }, async ({
   page, local, signedIn: _signedIn,
 }, info) => {
   const project = path.join(local.data.root, 'project');
