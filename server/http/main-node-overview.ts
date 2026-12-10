@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
   mainNodeOverviewTurnKey,
+  usesMainNodeSessionActivity,
   type MainNodeExecutionCount,
   type MainNodeExecutionCounts,
   type MainNodeExecutionTarget,
@@ -38,6 +39,7 @@ export type MainNodeOverviewServices = {
 type WorkspaceScope = {
   parents: Set<string>;
   sessions: Set<string>;
+  sessionsByParent: Map<string, string[]>;
   turns: Map<string, WorkspaceTurn>;
   turnsByParent: Map<string, WorkspaceTurn[]>;
 };
@@ -66,7 +68,10 @@ export function mainNodeOverviewBase({
   function scopeFor(workspaceId: string) {
     let workspace = scope.get(workspaceId);
     if (!workspace) {
-      workspace = { parents: new Set(), sessions: new Set(), turns: new Map(), turnsByParent: new Map() };
+      workspace = {
+        parents: new Set(), sessions: new Set(), sessionsByParent: new Map(),
+        turns: new Map(), turnsByParent: new Map(),
+      };
       scope.set(workspaceId, workspace);
     }
     return workspace;
@@ -90,15 +95,21 @@ export function mainNodeOverviewBase({
       const workspace = scopeFor(workspaceId);
       workspace.sessions.add(sessionId);
       const dispatch = results?.get(key);
-      const exact = confirmedExecutionTurn(dispatch);
-      if (exact) {
+      const binding = executionBinding(dispatch, noTurns);
+      const sessionActivity = usesMainNodeSessionActivity(binding);
+      const exact = sessionActivity ? undefined : confirmedExecutionTurn(dispatch);
+      if (sessionActivity) {
+        const sessions = workspace.sessionsByParent.get(parent.id) ?? [];
+        sessions.push(sessionId);
+        workspace.sessionsByParent.set(parent.id, sessions);
+      } else if (exact) {
         workspace.turns.set(mainNodeOverviewTurnKey(sessionId, exact.turnId), exact);
         const turns = workspace.turnsByParent.get(parent.id) ?? [];
         turns.push(exact);
         workspace.turnsByParent.set(parent.id, turns);
       }
       return {
-        workspaceId, sessionId, binding: executionBinding(dispatch, noTurns),
+        workspaceId, sessionId, binding,
         managedWaiting: exact && waiting.get(parent.id)?.has(turnKey(exact)) ? true : undefined,
         reportedBlocker: admin && dispatch?.latest.result.blocker ? { kind: dispatch.latest.result.blocker.kind } : undefined,
       };
@@ -222,7 +233,8 @@ export async function readOverviewWorkspace(
     const summary = resolved.get(key);
     if (upgrades.has(key) || (summary && summary.title === undefined)) targets[id] = { state: 'upgrade' };
     else if (summary?.title !== undefined) targets[id] = { state: 'available', session: {
-      title: summary.title, project: summary.project ?? '', archived: summary.archived, status: 'stale',
+      title: summary.title, project: summary.project ?? '', archived: summary.archived,
+      status: summary.status, updatedAt: summary.updatedAt,
     } };
     else targets[id] = { state: missing.has(key) ? 'missing-session' : 'unavailable' };
   }
@@ -233,24 +245,30 @@ export async function readOverviewProgress(
   gateway: ExecutionGateway, authorize: Grant, workspaceId: string, scope: WorkspaceScope,
   parents: string[], signal: AbortSignal, progress: ReadSummaries,
 ): Promise<MainNodeOverviewProgress> {
-  const addresses: ExecutionAddress[] = [];
+  const sourceParents = new Set<string>();
+  const childSessions = new Set<string>();
   const exact = new Map<string, WorkspaceTurn>();
   for (const id of new Set(parents)) {
     const turns = scope.turnsByParent.get(id);
-    if (scope.parents.has(id)) addresses.push([workspaceId, id]);
-    else if (!turns) throw new OperationError('此会话不在该工作空间的全览范围内。', 403);
+    const sessions = scope.sessionsByParent.get(id);
+    if (scope.parents.has(id)) sourceParents.add(id);
+    else if (!turns && !sessions) throw new OperationError('此会话不在该工作空间的全览范围内。', 403);
+    for (const session of sessions ?? []) childSessions.add(session);
     for (const turn of turns ?? []) exact.set(turnKey(turn), turn);
   }
+  const addresses: ExecutionAddress[] = [...new Set([...sourceParents, ...childSessions])].map((id) => [workspaceId, id]);
   const [{ resolved, unavailable }, turns] = await Promise.all([
     progress(addresses, signal),
     readExecutionTurns(gateway, authorize, exact.values(), signal, { progress: true, strict: true, includeProcessTime: true }),
   ]);
   if (unavailable) throw new OperationError('暂时无法读取主会话进展。', 503);
+  const sessionProgress = (ids: Set<string>) => Object.fromEntries([...ids].flatMap((id) => {
+    const session = resolved.get(executionKey([workspaceId, id]));
+    return session ? [[id, { latestActivity: session.latestActivity, latestProcess: session.latestProcess }]] : [];
+  }));
   return {
-    parents: Object.fromEntries(addresses.flatMap((address) => {
-      const parent = resolved.get(executionKey(address));
-      return parent ? [[address[1], { latestActivity: parent.latestActivity, latestProcess: parent.latestProcess }]] : [];
-    })),
+    parents: sessionProgress(sourceParents),
+    sessions: sessionProgress(childSessions),
     turns: observedTurns(exact.values(), turns),
   };
 }

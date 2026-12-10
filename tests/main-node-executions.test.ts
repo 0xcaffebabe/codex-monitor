@@ -422,13 +422,30 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.deepEqual(await (await get(attentionRoute, owner.token)).json(), {});
 
   const forward = monitor.gateway.requestJson.bind(monitor.gateway);
-  assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities: {} });
+  const active = { running: true, updatedAt: targetUpdatedAt };
+  assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities: { [ids.modern]: active } });
+  const sessionOverview = await (await get(overviewRoute)).json() as MainNodeOverviewBase;
+  const sessionWorkspaceRoute = `${overviewRoute}/workspaces/${to.workspace.id}`;
+  const sessionWorkspace = await (await get(`${sessionWorkspaceRoute}?snapshot=${sessionOverview.snapshot}`))
+    .json() as MainNodeOverviewWorkspace;
+  assert.deepEqual(sessionWorkspace.targets[ids.modern], {
+    state: 'available', session: { ...targetSummary, archived: false, updatedAt: targetUpdatedAt },
+  });
+  assert.deepEqual(sessionWorkspace.turns, {});
+  const sessionProgress = await fetch(url + sessionWorkspaceRoute + '/progress', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
+    body: JSON.stringify({ snapshot: sessionOverview.snapshot, parents: [ids.modern] }),
+  });
+  assert.equal(sessionProgress.status, 200);
+  const sessionProgressData = await sessionProgress.json() as MainNodeOverviewProgress;
+  assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestActivity, latestActivity);
+  assert.equal(sessionProgressData.sessions?.[ids.modern]?.latestProcess?.tools, 2);
+  assert.deepEqual(sessionProgressData.turns, {});
   assert.equal((await get(`/api/workspaces/${to.workspace.id}/sessions/main-node/execution-turns?turns=${ids.modern}:turn-1`)).status, 404);
   recordFixtureDispatch(monitor,
     { workspaceId: from.workspace.id, sessionId: ids.modern, turnId: originTurn },
     { workspaceId: to.workspace.id, sessionId: ids.modern, turnId: 'turn-1' },
     accepted.payload.item.arguments.requestId);
-  const active = { running: true, updatedAt: targetUpdatedAt };
   const activityReads: string[] = [];
   const readSummary = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
     activityReads.push(args[3]);
@@ -540,6 +557,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(progress.turns[key].latestProcess?.tools, 2);
   assert.ok(progress.turns[key].latestProcess?.timeRange);
   assert.deepEqual(progress.parents, {});
+  assert.deepEqual(progress.sessions, {});
   const legacyTime = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[3].includes('includeProcessTime=1') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
   );

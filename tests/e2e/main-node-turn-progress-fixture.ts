@@ -77,6 +77,10 @@ export async function verifyTurnProgress(
   });
   // The same child ID may also be present on another registered node. This link lacks a turn receipt.
   const fallback = await monitor.addWorkspace('旧版本关联节点', '历史关联的目标');
+  const fallbackProgress = '旧桌面回执关联到实际会话进展。';
+  fallback.data.append(fallbackProgress);
+  fallback.data.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=?")
+    .run(start2, ids.modern);
   appendExecutions(local.data.home, ids.modern, executionEvent(fallback.id));
 
   await page.setViewportSize({ width, height: width === 1440 ? 1000 : 720 });
@@ -118,9 +122,11 @@ export async function verifyTurnProgress(
   await expect(firstProcess.locator('time').first()).toHaveAttribute('datetime', new Date(firstEnd - 14000).toISOString());
   await expect(firstProcess.locator('time').last()).toHaveAttribute('datetime', new Date(firstEnd - 10000).toISOString());
   await expect(activeProcess).toHaveAccessibleName(/^执行过程 0 次工具调用 /u);
-  await expect(overview.row('历史关联的目标')).toHaveCount(0);
+  const fallbackRow = overview.row('历史关联的目标');
+  await expect(fallbackRow.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(fallbackRow).toContainText(fallbackProgress);
   await overview.childFilters(parentA).getByRole('button', { name: '全部', exact: true }).click();
-  await expect(overview.row('历史关联的目标')).toContainText('历史关联');
+  await expect(fallbackRow.locator('.linked-overview-time time')).toBeVisible();
   expect(reads).toEqual([]);
 
   const tool = { id: 'tool-t2', type: 'commandExecution', status: 'failed', command: 'T2_PRIVATE_TOOL_ARGUMENT', exitCode: 1 };

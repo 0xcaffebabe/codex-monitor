@@ -52,8 +52,8 @@ export async function setupLinkedOverview(
   local.data.hist.prepare("UPDATE thread_items SET created_at_ms=? WHERE thread_id=? AND item_id='user-1'").run(now, ids.modern);
   runner.data.state.prepare('UPDATE threads SET title=?, updated_at_ms=? WHERE id=?')
     .run(titles.archivedChild, oldest, ids.archived);
-  runner.data.state.prepare('UPDATE threads SET title=?, cwd=? WHERE id=?')
-    .run(titles.otherProject, path.join(runner.data.root, otherProject), ids.legacy);
+  runner.data.state.prepare('UPDATE threads SET title=?, cwd=?, updated_at_ms=? WHERE id=?')
+    .run(titles.otherProject, path.join(runner.data.root, otherProject), childTime - 120000, ids.legacy);
   reviewer.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(childTime - 60000, ids.modern);
   runner.data.append(progressText);
   runner.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(childTime, ids.modern);
@@ -218,9 +218,9 @@ function holdWorkspace() {
 export async function verifyProgressiveOverview(
   { page, local, monitor }: Pick<Fixtures, 'page' | 'local' | 'monitor'>,
   info: TestInfo,
-  width: 1340 | 320,
+  width: 1340 | 390 | 320,
 ) {
-  await page.setViewportSize({ width, height: width === 1340 ? 820 : 720 });
+  await page.setViewportSize({ width, height: width === 1340 ? 820 : width === 390 ? 844 : 720 });
   const { runner, reviewer, revision } = await setupLinkedOverview({ page, local, monitor }, width === 1340 ? '/main-code' : '/main-node', 24);
   const overview = overviewUI(page);
   const parent = overview.row(titles.parent);
@@ -229,8 +229,26 @@ export async function verifyProgressiveOverview(
   const stages: { event: string; elapsedMs: number }[] = [];
   const start = performance.now();
   const mark = (event: string) => stages.push({ event, elapsedMs: Math.round(performance.now() - start) });
-  const status = overview.list.getByRole('list', { name: '工作空间同步状态' });
+  const statusButton = overview.list.getByRole('button', { name: '工作空间同步状态', exact: true });
+  const statusPanel = overview.list.getByRole('dialog', { name: '工作空间同步状态', exact: true });
+  const status = statusPanel.getByRole('list', { name: '工作空间同步状态' });
   const slowStatus = status.getByRole('listitem').filter({ hasText: '审批节点' });
+  const closeStatus = () => statusPanel.getByRole('button', { name: '关闭工作空间同步状态' }).click();
+  const layout = () => overview.list.evaluate((list) => {
+    const header = list.querySelector('.linked-overview-table thead');
+    const row = list.querySelector('.linked-overview-parent');
+    return {
+      listTop: list.querySelector('.linked-overview-scroll')!.getBoundingClientRect().top,
+      headerTop: header?.getClientRects().length ? header.getBoundingClientRect().top : null,
+      firstRowTop: row?.getBoundingClientRect().top ?? null,
+    };
+  });
+  const positions: { event: string; position: Awaited<ReturnType<typeof layout>> }[] = [];
+  const measure = async (event: string) => {
+    const position = await layout();
+    positions.push({ event, position });
+    if (positions.length > 1) expect(position).toEqual(positions[0].position);
+  };
   const gateway = monitor.service.gateway;
   const original = gateway.requestJson;
   let gate = holdWorkspace();
@@ -246,7 +264,7 @@ export async function verifyProgressiveOverview(
     await overview.open();
     await expect(parent).toBeVisible();
     mark('parent visible');
-    await expect(slowStatus).toContainText('审批节点 · 同步中');
+    await expect(statusButton).toHaveText('同步中');
     await expect(quick).toContainText(progressText);
     await expect(quick.getByRole('button', { name: /执行过程/ })).toBeVisible();
     expect(gate.started).toBeGreaterThan(0);
@@ -254,6 +272,11 @@ export async function verifyProgressiveOverview(
     mark('fast child and exact progress visible');
     await expect(slow).toHaveCount(0);
     await expectOverviewWidth(page, width);
+    await measure('initial slow workspace');
+    await statusButton.click();
+    await expect(slowStatus).toContainText('审批节点 · 同步中');
+    await measure('initial feedback open');
+    await closeStatus();
     await captureMainNodeList(page, info, `overview-progressive-${width}-fast`);
 
     const next = '快速节点已复核追加的项目进展。';
@@ -267,26 +290,38 @@ export async function verifyProgressiveOverview(
     await expect(slow).toContainText(approvalReason);
     await expect(slow.getByText('待审批', { exact: true })).toBeVisible();
     await expect(overview.filters.getByRole('button', { name: '待处理 1', exact: true })).toBeVisible();
-    await expect(slowStatus).toHaveCount(0);
+    await expect(statusButton).toHaveText('节点状态');
+    await measure('both workspaces available');
     mark('slow child merged');
     await captureMainNodeList(page, info, `overview-progressive-${width}-complete`);
 
-    if (width === 320) {
-      gate = holdWorkspace();
-      await expect(slowStatus).toContainText('审批节点 · 同步中', { timeout: 6500 });
-      await expect(slow).toContainText(approvalReason);
-      await expect(slowStatus).toContainText('工作空间读取超时。', { timeout: 16000 });
-      expect(gate.aborted).toBeGreaterThan(0);
-      await expect(quick).toContainText(next);
-      await expect(slow).toContainText(approvalReason);
-      mark('slow refresh timed out, both previous values retained');
-      await captureMainNodeList(page, info, 'overview-progressive-320-timeout');
-      gate.release();
-      await slowStatus.getByRole('button', { name: '重试 审批节点' }).tap();
-      await expect(slowStatus).toHaveCount(0);
-      mark('slow workspace retry succeeded');
-      await expectOverviewWidth(page, width);
-    }
+    gate = holdWorkspace();
+    await expect.poll(() => gate.started, { timeout: 6500 }).toBeGreaterThan(0);
+    await expect(statusButton).toHaveText('节点状态');
+    await expect(slow).toContainText(approvalReason);
+    await measure('background refresh using cached values');
+    await expect(statusButton).toHaveText('节点异常', { timeout: 12000 });
+    expect(gate.aborted).toBeGreaterThan(0);
+    await expect(quick).toContainText(next);
+    await expect(slow).toContainText(approvalReason);
+    mark('slow refresh timed out, both previous values retained');
+    await statusButton.click();
+    await expect(slowStatus).toContainText('工作空间读取超时。');
+    await measure('timeout details open');
+    await captureMainNodeList(page, info, `overview-progressive-${width}-timeout`);
+    gate.release();
+    gate = holdWorkspace();
+    await slowStatus.getByRole('button', { name: '重试 审批节点' }).click();
+    await expect(slowStatus.getByRole('button', { name: '重试 审批节点' })).toBeDisabled();
+    await expect.poll(() => gate.started).toBeGreaterThan(0);
+    await measure('single workspace retry in flight');
+    gate.release();
+    await expect(slowStatus).toHaveCount(0);
+    await closeStatus();
+    await expect(statusButton).toHaveText('节点状态');
+    await measure('single workspace retry completed');
+    mark('slow workspace retry succeeded');
+    await expectOverviewWidth(page, width);
 
     await overview.filters.getByRole('button', { name: /^已归档/ }).click();
     await expect(overview.list.locator('.linked-overview-parent')).toHaveCount(20);
@@ -296,7 +331,11 @@ export async function verifyProgressiveOverview(
     await overview.filters.getByRole('button', { name: /^全部/ }).click();
     gate = holdWorkspace();
     await overview.search.fill('录制验收演示视频');
+    await expect.poll(() => gate.started).toBeGreaterThan(0);
+    await expect(statusButton).toHaveText('同步中');
+    await statusButton.click();
     await expect(slowStatus).toContainText('审批节点 · 同步中');
+    await closeStatus();
     await expect(parent).toHaveCount(0);
     await expect(overview.list.getByText('没有符合条件的主会话。')).toHaveCount(0);
     gate.release();
@@ -372,7 +411,7 @@ export async function verifyProgressiveOverview(
     gate.release();
     gateway.requestJson = original;
     const timing = info.outputPath('progressive-overview-timing.json');
-    await writeFile(timing, JSON.stringify({ viewport: width, stages }, null, 2) + '\n');
+    await writeFile(timing, JSON.stringify({ viewport: width, stages, positions }, null, 2) + '\n');
     await info.attach('progressive-overview-timing', { path: timing, contentType: 'application/json' });
   }
 }

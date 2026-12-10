@@ -3,6 +3,7 @@ import { api, ApiError } from '../../api';
 import {
   MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE,
   mainNodeOverviewTurnKey,
+  usesMainNodeSessionActivity,
   type MainNodeOverviewBase,
   type MainNodeOverviewFilter,
   type MainNodeOverviewPage,
@@ -18,7 +19,7 @@ const pageSize = 20;
 const refreshInterval = 5000;
 
 type WorkspaceRequest = { key: string; parents?: string[] };
-type WorkspaceRead<T> = { value?: T; valueKey?: string; error?: string; busy?: boolean; slow?: boolean };
+type WorkspaceRead<T> = { value?: T; valueKey?: string; error?: string; busy?: boolean };
 type WorkspaceSlot<T> = { request: WorkspaceRequest; read: WorkspaceRead<T>; pending?: AbortController };
 
 function discardCachedData(failure: unknown) {
@@ -30,13 +31,14 @@ function readWorkspace(url: string, snapshot: string, _request: WorkspaceRequest
 }
 
 async function readProgress(url: string, snapshot: string, { parents = [] }: WorkspaceRequest, signal: AbortSignal) {
-  const result: MainNodeOverviewProgress = { parents: {}, turns: {} };
+  const result = { parents: {}, sessions: {}, turns: {} };
   for (let offset = 0; offset < parents.length; offset += MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) {
     const part = await api<MainNodeOverviewProgress>(url + '/progress', {
       method: 'POST', signal,
       body: JSON.stringify({ snapshot, parents: parents.slice(offset, offset + MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) }),
     });
     Object.assign(result.parents, part.parents);
+    Object.assign(result.sessions, part.sessions);
     Object.assign(result.turns, part.turns);
   }
   return result;
@@ -64,11 +66,6 @@ function useOverviewWorkspaceReads<T>(
       slot.pending = current;
       slot.read = { ...slot.read, busy: true };
       publish();
-      const slowNotice = setTimeout(() => {
-        if (current.signal.aborted) return;
-        slot.read = { ...slot.read, slow: true };
-        publish();
-      }, 600);
       try {
         const signal = AbortSignal.any([current.signal, AbortSignal.timeout(10000)]);
         const result = await fetchWorkspace(url + '/workspaces/' + encodeURIComponent(id), snapshot, slot.request, signal);
@@ -77,12 +74,11 @@ function useOverviewWorkspaceReads<T>(
         if (!current.signal.aborted) {
           const error = failure as Error;
           slot.read = {
-            ...(discardCachedData(failure) ? {} : slot.read), busy: false, slow: false,
+            ...(discardCachedData(failure) ? {} : slot.read), busy: false,
             error: error.name === 'TimeoutError' ? '工作空间读取超时。' : error.message,
           };
         }
       } finally {
-        clearTimeout(slowNotice);
         if (!current.signal.aborted) {
           slot.pending = undefined;
           publish();
@@ -103,7 +99,7 @@ function useOverviewWorkspaceReads<T>(
           if (!slot.pending) continue;
           slot.pending.abort();
           slot.pending = undefined;
-          slot.read = { ...slot.read, busy: false, slow: false };
+          slot.read = { ...slot.read, busy: false };
           changed = true;
         }
         if (changed) publish();
@@ -121,7 +117,7 @@ function useOverviewWorkspaceReads<T>(
         const previous = slots.get(id);
         if (previous?.request.key === wanted.key) continue;
         previous?.pending?.abort();
-        const slot = { request: wanted, read: { ...previous?.read, error: undefined, slow: false } };
+        const slot = { request: wanted, read: { ...previous?.read, error: undefined } };
         slots.set(id, slot);
         void request(id, slot);
       }
@@ -152,24 +148,29 @@ function useOverviewWorkspaceReads<T>(
 function visibleProgressRequests(
   page: MainNodeOverviewPage | undefined, source: string, workspaces: ReadonlyMap<string, WorkspaceRequest>,
 ) {
-  const byWorkspace = new Map<string, { parents: Set<string>; turns: Set<string> }>();
-  function add(workspaceId: string, parentId: string, turn?: string) {
+  const byWorkspace = new Map<string, { parents: Set<string>; sessions: Set<string>; turns: Set<string> }>();
+  function add(workspaceId: string, parentId: string, session?: string, turn?: string) {
     if (!workspaces.has(workspaceId)) return;
-    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set(), turns: new Set() };
+    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set(), sessions: new Set(), turns: new Set() };
     entry.parents.add(parentId);
     if (turn) entry.turns.add(turn);
+    else if (session) entry.sessions.add(session);
     byWorkspace.set(workspaceId, entry);
   }
   for (const { parent, children } of page?.groups ?? []) {
     add(source, parent.id);
     for (const { workspaceId, sessionId, binding } of children) {
+      if (usesMainNodeSessionActivity(binding)) {
+        add(workspaceId, parent.id, sessionId);
+        continue;
+      }
       const turn = binding.state === 'turn' ? binding : binding.previousTurn;
-      if (turn) add(workspaceId, parent.id, mainNodeOverviewTurnKey(sessionId, turn.turnId));
+      if (turn) add(workspaceId, parent.id, sessionId, mainNodeOverviewTurnKey(sessionId, turn.turnId));
     }
   }
   return new Map([...byWorkspace].map(([id, entry]) => {
     const parents = [...entry.parents].sort();
-    return [id, { key: JSON.stringify([parents, [...entry.turns].sort()]), parents }];
+    return [id, { key: JSON.stringify([parents, [...entry.sessions].sort(), [...entry.turns].sort()]), parents }];
   }));
 }
 
@@ -250,8 +251,8 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
     const progressKey = progressRequests.get(id)?.key;
     countsIncomplete ||= !online || summaryPending || !!summary?.error;
     syncing ||= summaryPending;
-    const loading = active && (summaryPending || summary?.slow || (progressKey !== undefined &&
-      (details?.slow || (!details?.error && details?.valueKey !== progressKey))));
+    const loading = active && ((summaryPending && !summary?.value) ||
+      (online && progressKey !== undefined && !details?.error && !details?.value));
     if (!online || failure || loading) return [{
       id, name: name ?? id, online, failure: online ? failure : name ? '目标节点离线' : '目标工作空间不可用',
       retrying: (!summary?.error || !!summary.busy) && (!details?.error || !!details.busy),

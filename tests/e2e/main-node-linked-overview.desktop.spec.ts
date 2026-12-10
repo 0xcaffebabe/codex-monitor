@@ -129,6 +129,13 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   const offline = parent.locator('..').locator('.linked-overview-child').filter({ hasText: '目标节点离线' });
   await expect(offline.locator('.linked-overview-location')).toHaveText(Array(3).fill('mac-mini 构建节点'));
   await expect(parent.getByText('mac-mini 构建节点', { exact: true })).toHaveCount(1);
+  const nodeStatus = overview.list.getByRole('button', { name: '工作空间同步状态', exact: true });
+  await expect(nodeStatus).toHaveText('节点异常');
+  await nodeStatus.click();
+  const statusPanel = overview.list.getByRole('dialog', { name: '工作空间同步状态', exact: true });
+  await expect(statusPanel.getByText('mac-mini 构建节点 · 目标节点离线')).toBeVisible();
+  await expect(statusPanel.getByRole('button', { name: '重试 mac-mini 构建节点' })).toHaveCount(0);
+  await statusPanel.getByRole('button', { name: '关闭工作空间同步状态' }).click();
   await fixture.runner.start();
   await expect(runner).toBeVisible();
   await overview.row(titles.failedDelivery).getByRole('button', { name: titles.failedDelivery }).click();

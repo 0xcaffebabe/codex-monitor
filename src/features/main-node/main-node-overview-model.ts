@@ -1,6 +1,7 @@
 import {
   mainNodeOverviewTurnKey,
   mainNodeSessionPresentation,
+  usesMainNodeSessionActivity,
   type MainNodeExecutionBinding,
   type MainNodeOverviewBase,
   type MainNodeOverviewChild,
@@ -20,6 +21,11 @@ function withObservedTurn(binding: MainNodeExecutionBinding, sessionId: string, 
   if (!turn || !observed) return binding;
   const activity = { ...observed, ...turn.activity };
   return binding.state === 'turn' ? { ...binding, activity } : { ...binding, previousTurn: { ...turn, activity } };
+}
+
+export function mainNodeChildActivity({ binding, target }: Pick<MainNodeOverviewChild, 'binding' | 'target'>) {
+  if (binding.state === 'turn') return binding.activity;
+  if (target.state === 'available' && usesMainNodeSessionActivity(binding)) return target.session;
 }
 
 export function mainNodeOverviewPage(
@@ -51,26 +57,19 @@ export function mainNodeOverviewPage(
       const read = workspaces.get(workspaceId);
       const data = node?.online ? read?.value : undefined;
       const binding = withObservedTurn(linkedBinding, sessionId, data?.turns);
-      let blocker: MainNodeOverviewChild['blocker'];
-      if (binding.state === 'turn') {
-        const key = mainNodeOverviewTurnKey(sessionId, binding.turnId);
-        const activity = binding.activity;
-        if (binding.managing && activity?.status === 'running') {
-          runningCount++;
-          managedWaiting ||= !!link.managedWaiting;
-          blocker = data?.blockers[key] ?? link.reportedBlocker;
-          if (blocker) pendingCount++;
-        }
-        updatedAt = Math.max(updatedAt, activity?.updatedAt ?? 0);
-      }
       let childTarget: MainNodeOverviewChild['target'];
       if (node?.name == null) childTarget = { state: 'missing-workspace' };
       else if (!node.online) childTarget = { state: 'offline' };
       else childTarget = data?.targets[sessionId] ?? { state: read?.error ? 'unavailable' : 'syncing' };
-      if (childTarget.state === 'available' && binding.state === 'turn' && binding.activity) {
-        childTarget = { state: 'available', session: {
-          ...childTarget.session, status: binding.activity.status, updatedAt: binding.activity.updatedAt,
-        } };
+      const activity = mainNodeChildActivity({ binding, target: childTarget });
+      const running = activity?.status === 'running' && (binding.state !== 'turn' || binding.managing);
+      if (running) runningCount++;
+      updatedAt = Math.max(updatedAt, activity?.updatedAt ?? 0);
+      let blocker: MainNodeOverviewChild['blocker'];
+      if (binding.state === 'turn' && running) {
+        managedWaiting ||= !!link.managedWaiting;
+        blocker = data?.blockers[mainNodeOverviewTurnKey(sessionId, binding.turnId)] ?? link.reportedBlocker;
+        if (blocker) pendingCount++;
       }
       const workspaceName = node?.name ?? null;
       const matchesSearch = !!words.length && matches([
@@ -96,8 +95,7 @@ export function mainNodeOverviewPage(
         (filter === 'archived' && !parent.archived)) continue;
     children.sort((a, b) =>
       Number(!!b.blocker) - Number(!!a.blocker) ||
-      (b.binding.state === 'turn' ? b.binding.activity?.updatedAt ?? 0 : 0) -
-      (a.binding.state === 'turn' ? a.binding.activity?.updatedAt ?? 0 : 0),
+      (mainNodeChildActivity(b)?.updatedAt ?? 0) - (mainNodeChildActivity(a)?.updatedAt ?? 0),
     );
     groups.push({
       ...associations, parent: { ...parent, executionActivity: activity }, children, active, blocker, pendingCount,
@@ -112,7 +110,7 @@ export type MainNodeChildFilter = 'running' | 'ended' | 'all';
 
 export function matchesMainNodeChildFilter(child: MainNodeOverviewChild, filter: MainNodeChildFilter) {
   if (filter === 'all' || child.matchesSearch) return true;
-  const status = child.binding.state === 'turn' ? child.binding.activity?.status : undefined;
+  const status = mainNodeChildActivity(child)?.status;
   return filter === 'running' ? status === 'running' :
     status === 'completed' || status === 'failed' || status === 'interrupted';
 }
@@ -127,9 +125,16 @@ export function withMainNodeOverviewProgress(
     return {
       ...group, progress: parent?.latestActivity?.text, latestProcess: parent?.latestProcess,
       children: group.children.map((child) => {
-        const { workspaceId, sessionId, binding } = child;
-        if (child.target.state === 'offline' || child.target.state === 'missing-workspace') return child;
-        const updated = withObservedTurn(binding, sessionId, progress.get(workspaceId)?.value?.turns);
+        const { workspaceId, sessionId, binding, target } = child;
+        if (target.state === 'offline' || target.state === 'missing-workspace') return child;
+        const workspace = progress.get(workspaceId)?.value;
+        if (usesMainNodeSessionActivity(binding)) {
+          const sessionProgress = workspace?.sessions?.[sessionId];
+          return target.state === 'available' && sessionProgress
+            ? { ...child, target: { ...target, session: { ...target.session, ...sessionProgress } } }
+            : child;
+        }
+        const updated = withObservedTurn(binding, sessionId, workspace?.turns);
         return updated === binding ? child : { ...child, binding: updated };
       }),
     };

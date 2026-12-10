@@ -87,6 +87,11 @@ export type MainNodeExecutionBinding =
       previousTurn?: { turnId: string; activity?: MainNodeExecutionTurn };
     };
 
+export function usesMainNodeSessionActivity(binding: MainNodeExecutionBinding) {
+  return binding.state !== 'turn' &&
+    (binding.delivery === 'turn-unconfirmed' || (binding.state === 'historical' && !binding.delivery));
+}
+
 export type MainNodeExecutionTarget = Pick<
   import('./types').Session,
   'title' | 'project' | 'status'
@@ -180,6 +185,7 @@ export type MainNodeOverviewWorkspace = {
 };
 export type MainNodeOverviewProgress = {
   parents: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
+  sessions?: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
   turns: Record<string, MainNodeExecutionTurn>;
 };
 // These keys are local to one workspace response. A session can have multiple dispatch turns.

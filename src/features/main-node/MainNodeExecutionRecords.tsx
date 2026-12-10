@@ -1,6 +1,6 @@
 import { ChevronRight, X } from 'lucide-react';
 import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { mainNodeExecutionPreview } from '../../control-types';
+import { mainNodeExecutionPreview, usesMainNodeSessionActivity } from '../../control-types';
 import { date, relative, time } from '../../shared/format';
 import { pendingStatus, Status } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
@@ -142,8 +142,9 @@ export function MainNodeExecutionRecords({
                 ? pendingStatus(target.session.interaction) ?? session?.status
                 : session?.status;
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
-              const label = executionBindingLabel(binding);
-              const previous = binding?.state !== 'turn' ? binding?.previousTurn?.activity : undefined;
+              const showSessionActivity = !!(session && binding && usesMainNodeSessionActivity(binding));
+              const label = showSessionActivity ? undefined : executionBindingLabel(binding);
+              const previous = !showSessionActivity && binding?.state !== 'turn' ? binding?.previousTurn?.activity : undefined;
               const updatedAt = session?.updatedAt ?? 0;
               const lastActive = new Date(updatedAt);
               const rounds = new Set(dispatches?.flatMap(({ turnId }) => turnId ? [turnId] : [])).size;

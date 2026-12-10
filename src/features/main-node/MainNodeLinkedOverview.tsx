@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, ChevronRight, Columns2, LoaderCircle, X } from 'lucide-react';
+import { Activity, ChevronDown, ChevronRight, CircleAlert, Columns2, LoaderCircle, Server, X } from 'lucide-react';
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   mainNodeSessionPresentation,
@@ -21,7 +21,7 @@ import type { RunningTask } from '../workspace/running-overview-model';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { executionBindingLabel } from './execution-delivery';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
-import { matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
+import { mainNodeChildActivity, matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
 import { isMainNodeSession } from './useMainNode';
 import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } from './useMainNodeOverview';
@@ -172,36 +172,27 @@ export function MainNodeLinkedOverview({
                   </button>
                 ))}
               </div>
-              <input
-                type="search"
-                aria-label="搜索会话、节点或项目"
-                placeholder="搜索会话、节点或项目"
-                value={list.search}
-                onChange={(event) => {
-                  list.setSearch(event.currentTarget.value);
-                  if (scroll.current) scroll.current.scrollTop = 0;
-                }}
-              />
+              <div className="linked-overview-query">
+                <input
+                  type="search"
+                  aria-label="搜索会话、节点或项目"
+                  placeholder="搜索会话、节点或项目"
+                  value={list.search}
+                  onChange={(event) => {
+                    list.setSearch(event.currentTarget.value);
+                    if (scroll.current) scroll.current.scrollTop = 0;
+                  }}
+                />
+                <OverviewWorkspaceStatus list={list} online={!!workspace?.online} />
+              </div>
             </div>
             <div className="linked-overview-scroll" ref={scroll}>
-              {list.error && (
+              {list.error && !list.page && (
                 <div className="linked-overview-message" role="alert">
                   {list.error} <button type="button" className="secondary" onClick={list.refresh} disabled={!workspace?.online}>重试</button>
                 </div>
               )}
               {list.busy && <p className="linked-overview-message" role="status">正在读取主会话…</p>}
-              {!!list.workspaceIssues.length && (
-                <ul className="linked-overview-workspaces" aria-label="工作空间同步状态" aria-live="polite">
-                  {list.workspaceIssues.map(({ id, name, online, failure, retrying }) => (
-                    <li key={id}>
-                      {name} · {failure ?? '同步中'}
-                      {online && failure && <button type="button" className="secondary" disabled={retrying}
-                        aria-label={`重试 ${name}`} onClick={() => list.retryWorkspace(id)}>{retrying ? '重试中' : '重试'}</button>}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {list.page?.searchIncomplete && !list.syncing && <p className="linked-overview-message" role="status">部分子会话暂不可搜索。</p>}
               {list.page && !groups?.length && !list.error && !list.page.searchIncomplete &&
                 (!list.countsIncomplete || (list.filter !== 'pending' && list.filter !== 'running')) && (
                 <p className="linked-overview-message" role="status">
@@ -309,6 +300,46 @@ export function MainNodeLinkedOverview({
             list.refresh();
           })}
     </dialog>
+  );
+}
+
+function OverviewWorkspaceStatus({ list, online }: { list: ReturnType<typeof useMainNodeOverview>; online: boolean }) {
+  const searchIncomplete = list.page?.searchIncomplete && !list.syncing;
+  const attention = !!(list.error || searchIncomplete || list.workspaceIssues.some(({ failure }) => failure));
+  const syncing = list.busy || list.workspaceIssues.length > 0;
+  const Icon = attention ? CircleAlert : syncing ? LoaderCircle : Server;
+  return (
+    <Popover
+      label="工作空间同步状态"
+      displayLabel={attention ? '节点异常' : syncing ? '同步中' : '节点状态'}
+      icon={<Icon size={15} aria-hidden="true" className={!attention && syncing ? 'spin' : undefined} />}
+      className="linked-overview-workspace-trigger"
+      placement="auto"
+    >
+      {() => (
+        <div className="linked-overview-workspace-feedback" aria-live="polite">
+          {list.error && (
+            <p>
+              {list.error} <button type="button" className="secondary" onClick={list.refresh} disabled={!online}>重试</button>
+            </p>
+          )}
+          {list.busy && <p>正在读取主会话…</p>}
+          {searchIncomplete && <p>部分子会话暂不可搜索。</p>}
+          {!!list.workspaceIssues.length && (
+            <ul className="linked-overview-workspaces" aria-label="工作空间同步状态">
+              {list.workspaceIssues.map(({ id, name, online, failure, retrying }) => (
+                <li key={id}>
+                  <span>{name} · {failure ?? '同步中'}</span>
+                  {online && failure && <button type="button" className="secondary" disabled={retrying}
+                    aria-label={`重试 ${name}`} onClick={() => list.retryWorkspace(id)}>{retrying ? '重试中' : '重试'}</button>}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!attention && !syncing && <p>工作空间已同步。</p>}
+        </div>
+      )}
+    </Popover>
   );
 }
 
@@ -439,9 +470,9 @@ function ChildRow({ child, selected, onOpen }: {
   const session = target.state === 'available' ? target.session : undefined;
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
-  const activity = binding?.state === 'turn' ? binding.activity : undefined;
-  const previous = binding?.state !== 'turn' ? binding?.previousTurn?.activity : undefined;
-  const state = executionBindingLabel(binding);
+  const activity = mainNodeChildActivity(child);
+  const previous = !activity && binding.state !== 'turn' ? binding.previousTurn?.activity : undefined;
+  const state = activity ? undefined : executionBindingLabel(binding);
   const label = binding?.state !== 'turn' && binding?.delivery ? state : unavailable || state;
   const previousProgress = previous && (previous.latestActivity?.text || statusProgress[previous.status]);
   const progress = blocker ? blockerReason(blocker) : activity?.latestActivity?.text ||

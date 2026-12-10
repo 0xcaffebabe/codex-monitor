@@ -8,6 +8,7 @@ import {
   MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE,
   mainNodeExecutionPreview,
   mainNodeSessionPresentation,
+  usesMainNodeSessionActivity,
   type MainNodeDispatchReference,
   type MainNodeExecution,
   type MainNodeExecutionActivity,
@@ -469,9 +470,11 @@ function readExecutionActivities(
         locations.add(`${workspace.name} / ${target.project}`);
       if (workspaceId === sourceId && sessionId === parent) continue;
       const binding = executionBinding(dispatches.get(parent)?.get(executionKey([workspaceId, sessionId])), exact);
-      if (binding.state !== 'turn' || !binding.activity) continue;
-      running ||= binding.managing && binding.activity.status === 'running';
-      if (binding.activity.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, binding.activity.updatedAt);
+      const activity = binding.state === 'turn' ? binding.activity :
+        usesMainNodeSessionActivity(binding) ? target : undefined;
+      if (!activity) continue;
+      running ||= activity.status === 'running' && (binding.state !== 'turn' || binding.managing);
+      if (activity.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, activity.updatedAt);
     }
     if (running || updatedAt !== undefined) activities[parent] = { running, updatedAt };
     if (locations.size) projects[parent] = { locations: [...locations].slice(0, 3), total: locations.size };
@@ -973,9 +976,11 @@ export function installMainNodeExecutionRoute(
           const target = await executionTarget(gateway, authorize, entry, workspace, targetSignal, true, !!binding);
           if (binding && target.state === 'available') {
             const activity = binding.state === 'turn' ? binding.activity : undefined;
-            target.session.latestActivity = activity?.latestActivity;
-            target.session.updatedAt = activity?.updatedAt;
-            target.session.status = activity?.status ?? 'stale';
+            if (!usesMainNodeSessionActivity(binding)) {
+              target.session.latestActivity = activity?.latestActivity;
+              target.session.updatedAt = activity?.updatedAt;
+              target.session.status = activity?.status ?? 'stale';
+            }
             if (binding.state !== 'turn' || !binding.managing || activity?.status !== 'running' ||
                 target.session.latestTurn !== binding.turnId) target.session.interaction = undefined;
           }

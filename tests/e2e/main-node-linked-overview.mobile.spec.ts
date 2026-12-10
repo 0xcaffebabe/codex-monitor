@@ -5,12 +5,14 @@ import {
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 
-test('Main Node retains workspace rows and retries a timed-out refresh at 320 CSS pixels', async ({
-  page, local, monitor, signedIn: _signedIn,
-}, info) => {
-  test.setTimeout(60000);
-  await verifyProgressiveOverview({ page, local, monitor }, info, 320);
-});
+for (const width of [320, 390] as const) {
+  test(`Main Node retains workspace rows and retries a timed-out refresh at ${width} CSS pixels`, async ({
+    page, local, monitor, signedIn: _signedIn,
+  }, info) => {
+    test.setTimeout(60000);
+    await verifyProgressiveOverview({ page, local, monitor }, info, width);
+  });
+}
 
 for (const { width, height, route } of [
   { width: 390, height: 844, route: '/main-code' },

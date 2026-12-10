@@ -4,6 +4,7 @@ import type { PendingSessionInteraction } from '../../attention-types';
 import type { SessionPage } from '../../types';
 import {
   MAIN_NODE_EXECUTION_PAGE_SIZE,
+  usesMainNodeSessionActivity,
   type MainNodeExecution,
   type MainNodeExecutionBinding,
   type MainNodeExecutions,
@@ -34,10 +35,10 @@ export function executionDetailScope(
     canSend: !transferred && (!binding || binding.state === 'historical' || (!!bound?.managing && !!current)),
     canHandle: !transferred && (!binding || (!!bound?.managing && !terminal &&
       (current?.status === 'running' || current?.status === 'waiting'))),
-    display: binding && {
+    display: binding && !usesMainNodeSessionActivity(binding) ? {
       status: terminal ? activity.status : current?.status ?? observed?.status ?? 'stale',
       updatedAt: (terminal ? activity.updatedAt : current?.updatedAt ?? observed?.updatedAt) ?? 0,
-    },
+    } : undefined,
   };
 }
 
