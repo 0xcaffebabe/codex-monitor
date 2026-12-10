@@ -440,7 +440,6 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const sessionProgressData = await sessionProgress.json() as MainNodeOverviewProgress;
   assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestActivity, latestActivity);
   assert.equal(sessionProgressData.sessions?.[ids.modern]?.latestProcess?.tools, 2);
-  assert.deepEqual(sessionProgressData.turns, {});
   assert.equal((await get(`/api/workspaces/${to.workspace.id}/sessions/main-node/execution-turns?turns=${ids.modern}:turn-1`)).status, 404);
   recordFixtureDispatch(monitor,
     { workspaceId: from.workspace.id, sessionId: ids.modern, turnId: originTurn },
@@ -550,20 +549,56 @@ test('Main Node execution API enforces the configured source and obtains a scope
     body: JSON.stringify({ snapshot: currentOverview.snapshot, parents }),
   });
   assert.equal((await readProgress([ids.legacy])).status, 403);
+  const progressReads: string[] = [];
+  const watchProgress = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
+    progressReads.push(args[3]);
+    return forward(...args);
+  });
   const progressResponse = await readProgress([ids.modern]);
+  watchProgress.mock.restore();
   assert.equal(progressResponse.status, 200);
   const progress = await progressResponse.json() as MainNodeOverviewProgress;
-  assert.deepEqual(progress.turns[key].latestActivity, latestActivity);
-  assert.equal(progress.turns[key].latestProcess?.tools, 2);
-  assert.ok(progress.turns[key].latestProcess?.timeRange);
+  assert.deepEqual(progressReads, [
+    `/api/sessions/main-node/execution-targets?ids=${ids.modern}&includeLatestActivity=1&includeLatestProcess=1&includeProcessTime=1`,
+  ]);
+  assert.deepEqual(progress.sessions?.[ids.modern]?.latestActivity, latestActivity);
+  assert.equal(progress.sessions?.[ids.modern]?.latestProcess?.tools, 2);
+  assert.ok(progress.sessions?.[ids.modern]?.latestProcess?.timeRange);
   assert.deepEqual(progress.parents, {});
-  assert.deepEqual(progress.sessions, {});
+  const runningParents = parents + '?status=running';
+  const latestTurn = randomUUID();
+  const now = Math.floor(Date.now() / 1000);
+  const setTurn = (data: typeof worker, turnId: string, status: 'completed' | 'inProgress') =>
+    data.hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=? AND turn_id=?')
+      .run(status, status === 'completed' ? now : null, ids.modern, turnId);
+  worker.hist.prepare('INSERT INTO thread_turns VALUES(?,?,2,?,?,?)')
+    .run(ids.modern, latestTurn, 'completed', now, now);
+  await workerClient.source.refresh(true);
+  assert.equal((await (await get(runningParents)).json()).total, 0,
+    'the old dispatched turn is running after the target session has completed');
+  setTurn(main, 'turn-1', 'inProgress');
+  await mainClient.source.refresh(true);
+  const activeParent = await (await get(runningParents)).json();
+  assert.equal(activeParent.total, 1);
+  assert.equal(activeParent.sessions[0].status, 'running');
+  assert.equal(activeParent.sessions[0].executionActivity?.running ?? false, false);
+  setTurn(main, 'turn-1', 'completed');
+  setTurn(worker, 'turn-1', 'completed');
+  setTurn(worker, latestTurn, 'inProgress');
+  await Promise.all([mainClient.source.refresh(true), workerClient.source.refresh(true)]);
+  const activeChild = await (await get(runningParents)).json();
+  assert.equal(activeChild.total, 1);
+  assert.equal(activeChild.sessions[0].status, 'completed');
+  assert.equal(activeChild.sessions[0].executionActivity.running, true);
+  worker.hist.prepare('DELETE FROM thread_turns WHERE thread_id=? AND turn_id=?').run(ids.modern, latestTurn);
+  setTurn(worker, 'turn-1', 'inProgress');
+  await workerClient.source.refresh(true);
   const legacyTime = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[3].includes('includeProcessTime=1') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
   );
   const legacyProgress = await (await readProgress([ids.modern])).json() as MainNodeOverviewProgress;
-  assert.equal(legacyProgress.turns[key].latestProcess?.tools, 2);
-  assert.equal(legacyProgress.turns[key].latestProcess?.timeRange, undefined);
+  assert.equal(legacyProgress.sessions?.[ids.modern]?.latestProcess?.tools, 2);
+  assert.equal(legacyProgress.sessions?.[ids.modern]?.latestProcess?.timeRange, undefined);
   legacyTime.mock.restore();
   const oldTimeSource = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[0] === from.workspace.id && args[3].includes('includeLastUserMessages=1')

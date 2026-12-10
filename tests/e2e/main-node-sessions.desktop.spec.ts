@@ -30,6 +30,7 @@ test('Main Node marks an unselected session until its last approval is answered'
   await expect(active.getByText('待审批', { exact: true })).toBeVisible();
   await list.getByRole('button', { name: '进行中', exact: true }).click();
   await expect(active).toHaveAccessibleDescription(/待审批/);
+  await expect(active.getByText('进行中', { exact: true })).toBeVisible();
   await captureMainNodeList(page, info, 'main-node-unselected-approval');
 
   await active.click();

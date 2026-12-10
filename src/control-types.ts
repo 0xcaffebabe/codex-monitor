@@ -186,7 +186,6 @@ export type MainNodeOverviewWorkspace = {
 export type MainNodeOverviewProgress = {
   parents: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
   sessions?: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
-  turns: Record<string, MainNodeExecutionTurn>;
 };
 // These keys are local to one workspace response. A session can have multiple dispatch turns.
 export const mainNodeOverviewTurnKey = (sessionId: string, turnId: string) => `${sessionId}:${turnId}`;

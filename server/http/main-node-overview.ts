@@ -41,7 +41,6 @@ type WorkspaceScope = {
   sessions: Set<string>;
   sessionsByParent: Map<string, string[]>;
   turns: Map<string, WorkspaceTurn>;
-  turnsByParent: Map<string, WorkspaceTurn[]>;
 };
 
 export function mainNodeOverviewBase({
@@ -70,7 +69,7 @@ export function mainNodeOverviewBase({
     if (!workspace) {
       workspace = {
         parents: new Set(), sessions: new Set(), sessionsByParent: new Map(),
-        turns: new Map(), turnsByParent: new Map(),
+        turns: new Map(),
       };
       scope.set(workspaceId, workspace);
     }
@@ -94,20 +93,13 @@ export function mainNodeOverviewBase({
     const links = [...addresses].map(([key, [workspaceId, sessionId]]): MainNodeOverviewLink => {
       const workspace = scopeFor(workspaceId);
       workspace.sessions.add(sessionId);
+      const sessions = workspace.sessionsByParent.get(parent.id) ?? [];
+      sessions.push(sessionId);
+      workspace.sessionsByParent.set(parent.id, sessions);
       const dispatch = results?.get(key);
       const binding = executionBinding(dispatch, noTurns);
-      const sessionActivity = usesMainNodeSessionActivity(binding);
-      const exact = sessionActivity ? undefined : confirmedExecutionTurn(dispatch);
-      if (sessionActivity) {
-        const sessions = workspace.sessionsByParent.get(parent.id) ?? [];
-        sessions.push(sessionId);
-        workspace.sessionsByParent.set(parent.id, sessions);
-      } else if (exact) {
-        workspace.turns.set(mainNodeOverviewTurnKey(sessionId, exact.turnId), exact);
-        const turns = workspace.turnsByParent.get(parent.id) ?? [];
-        turns.push(exact);
-        workspace.turnsByParent.set(parent.id, turns);
-      }
+      const exact = usesMainNodeSessionActivity(binding) ? undefined : confirmedExecutionTurn(dispatch);
+      if (exact) workspace.turns.set(mainNodeOverviewTurnKey(sessionId, exact.turnId), exact);
       return {
         workspaceId, sessionId, binding,
         managedWaiting: exact && waiting.get(parent.id)?.has(turnKey(exact)) ? true : undefined,
@@ -242,26 +234,20 @@ export async function readOverviewWorkspace(
 }
 
 export async function readOverviewProgress(
-  gateway: ExecutionGateway, authorize: Grant, workspaceId: string, scope: WorkspaceScope,
+  workspaceId: string, scope: WorkspaceScope,
   parents: string[], signal: AbortSignal, progress: ReadSummaries,
 ): Promise<MainNodeOverviewProgress> {
   const sourceParents = new Set<string>();
   const childSessions = new Set<string>();
-  const exact = new Map<string, WorkspaceTurn>();
   for (const id of new Set(parents)) {
-    const turns = scope.turnsByParent.get(id);
     const sessions = scope.sessionsByParent.get(id);
     if (scope.parents.has(id)) sourceParents.add(id);
-    else if (!turns && !sessions) throw new OperationError('此会话不在该工作空间的全览范围内。', 403);
+    else if (!sessions) throw new OperationError('此会话不在该工作空间的全览范围内。', 403);
     for (const session of sessions ?? []) childSessions.add(session);
-    for (const turn of turns ?? []) exact.set(turnKey(turn), turn);
   }
   const addresses: ExecutionAddress[] = [...new Set([...sourceParents, ...childSessions])].map((id) => [workspaceId, id]);
-  const [{ resolved, unavailable }, turns] = await Promise.all([
-    progress(addresses, signal),
-    readExecutionTurns(gateway, authorize, exact.values(), signal, { progress: true, strict: true, includeProcessTime: true }),
-  ]);
-  if (unavailable) throw new OperationError('暂时无法读取主会话进展。', 503);
+  const { resolved, unavailable } = await progress(addresses, signal);
+  if (unavailable) throw new OperationError('暂时无法读取会话进展。', 503);
   const sessionProgress = (ids: Set<string>) => Object.fromEntries([...ids].flatMap((id) => {
     const session = resolved.get(executionKey([workspaceId, id]));
     return session ? [[id, { latestActivity: session.latestActivity, latestProcess: session.latestProcess }]] : [];
@@ -269,6 +255,5 @@ export async function readOverviewProgress(
   return {
     parents: sessionProgress(sourceParents),
     sessions: sessionProgress(childSessions),
-    turns: observedTurns(exact.values(), turns),
   };
 }

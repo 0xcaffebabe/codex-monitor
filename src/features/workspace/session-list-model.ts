@@ -43,6 +43,7 @@ export function sessionRows<T extends Session>(
   sessions: T[],
   group: SessionGroup,
   now = Date.now(),
+  isActive: (session: T) => boolean = activeInList,
 ): SessionRow<T>[] {
   const sorted =
     group === 'project'
@@ -51,10 +52,10 @@ export function sessionRows<T extends Session>(
         )
       : sessions;
   const today = new Date(now).toDateString();
-  const label = (session: Session) =>
+  const label = (session: T) =>
     group === 'project'
       ? session.project
-      : activeInList(session)
+      : isActive(session)
         ? '正在进行'
         : new Date(session.updatedAt).toDateString() === today
           ? '今天'

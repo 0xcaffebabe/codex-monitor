@@ -11,7 +11,7 @@ import { ContextUsageRing } from '../control/ContextUsageRing';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
-import { executionBindingLabel } from './execution-delivery';
+import { executionDeliveryLabel } from './execution-delivery';
 import { executionDetailScope, useExecutionInteraction, useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
 
 const unavailable = {
@@ -138,12 +138,11 @@ export function MainNodeExecutionRecords({
               const context = state === 'available' && target.state === 'available'
                 ? target.session.context
                 : undefined;
-              const status = state === 'available' && target.state === 'available'
-                ? pendingStatus(target.session.interaction) ?? session?.status
-                : session?.status;
+              const pending = state === 'available' && target.state === 'available'
+                ? pendingStatus(target.session.interaction) : undefined;
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
               const showSessionActivity = !!(session && binding && usesMainNodeSessionActivity(binding));
-              const label = showSessionActivity ? undefined : executionBindingLabel(binding);
+              const delivery = executionDeliveryLabel(binding);
               const previous = !showSessionActivity && binding?.state !== 'turn' ? binding?.previousTurn?.activity : undefined;
               const updatedAt = session?.updatedAt ?? 0;
               const lastActive = new Date(updatedAt);
@@ -181,7 +180,9 @@ export function MainNodeExecutionRecords({
                           {state === 'source-offline' || target.state !== 'available'
                             ? '上次会话状态'
                             : '会话状态'}
-                          {label ?? (status && <Status status={status} />)}
+                          <Status status={session.status} />
+                          {pending && <Status status={pending} />}
+                          {delivery && <span>{delivery}</span>}
                         </span>
                         {lastActive.getTime() > 0 && (
                           <time
@@ -341,6 +342,7 @@ export function MainNodeExecutionDetail({
         workspaceId={workspaceId}
         workspaceName={name}
         pendingInteraction={interaction}
+        showSessionStatusWithPending
         canSend={scope.canSend}
         showApprovals={scope.canHandle}
         displayActivity={scope.display}

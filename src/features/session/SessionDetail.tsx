@@ -93,6 +93,7 @@ export function Detail(
     backLabel?: string;
     showWorkspaceInHeader?: boolean;
     displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
+    showSessionStatusWithPending?: boolean;
     headerActions?: ReactNode;
     menuActions?: (close: () => void) => ReactNode;
     onOpenOverview?: () => void;
@@ -190,6 +191,7 @@ export function Detail(
         session={session}
         displayActivity={props.displayActivity}
         pendingStatus={pendingStatus(props.pendingInteraction)}
+        showSessionStatusWithPending={props.showSessionStatusWithPending}
         desktopOwned={control.state?.owner === 'desktop'}
         mobileOutline={mobile && session ? (closeMenu) => (
           <MobileOutline

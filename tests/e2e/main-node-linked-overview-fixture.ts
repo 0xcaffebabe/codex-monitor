@@ -254,7 +254,7 @@ export async function verifyProgressiveOverview(
   let gate = holdWorkspace();
   gateway.requestJson = async (...args) => {
     const [workspaceId, , , route, , signal] = args;
-    if (workspaceId === reviewer.id && (route.includes('includeSummary=1') ||
+    if (workspaceId === reviewer.id && (route.includes('includeSummary=1') || route.includes('includeLatestProcess=1') ||
       route.startsWith('/api/sessions/main-node/execution-turns?') || route === '/api/sessions/attention')) {
       await gate.wait(signal);
     }
@@ -269,7 +269,7 @@ export async function verifyProgressiveOverview(
     await expect(quick.getByRole('button', { name: /执行过程/ })).toBeVisible();
     expect(gate.started).toBeGreaterThan(0);
     expect(gate.completed).toBe(0);
-    mark('fast child and exact progress visible');
+    mark('fast child and session progress visible');
     await expect(slow).toHaveCount(0);
     await expectOverviewWidth(page, width);
     await measure('initial slow workspace');
@@ -287,7 +287,7 @@ export async function verifyProgressiveOverview(
     mark('fast refresh visible with slow work in flight');
     gate.release();
     mark('released slow workspace');
-    await expect(slow).toContainText(approvalReason);
+    await expect(slow.getByTitle(approvalReason, { exact: true })).toBeVisible();
     await expect(slow.getByText('待审批', { exact: true })).toBeVisible();
     await expect(overview.filters.getByRole('button', { name: '待处理 1', exact: true })).toBeVisible();
     await expect(statusButton).toHaveText('节点状态');
@@ -298,12 +298,12 @@ export async function verifyProgressiveOverview(
     gate = holdWorkspace();
     await expect.poll(() => gate.started, { timeout: 6500 }).toBeGreaterThan(0);
     await expect(statusButton).toHaveText('节点状态');
-    await expect(slow).toContainText(approvalReason);
+    await expect(slow.getByTitle(approvalReason, { exact: true })).toBeVisible();
     await measure('background refresh using cached values');
     await expect(statusButton).toHaveText('节点异常', { timeout: 12000 });
     expect(gate.aborted).toBeGreaterThan(0);
     await expect(quick).toContainText(next);
-    await expect(slow).toContainText(approvalReason);
+    await expect(slow.getByTitle(approvalReason, { exact: true })).toBeVisible();
     mark('slow refresh timed out, both previous values retained');
     await statusButton.click();
     await expect(slowStatus).toContainText('工作空间读取超时。');

@@ -72,7 +72,7 @@ flowchart TD
 | Main Node 完成汇总 | MainNodeTasks / Server monitor.sqlite | 用原始来源与实际续跑的精确地址计算网页汇总和最终托管续跑卡，发布后按当前负责会话提供跟进入口 |
 | Main Node 配置 | MainNodeStore / Server monitor.sqlite | 管理员按 workspaceId 和 projectId 保存，项目目录由 Client 查得。网页任务台和 Lark 默认创建读取同一配置，提交前复核配置版本 |
 | Main Node 管理归属与交接 | MainNodeMerges / Server monitor.sqlite，MainNodeHandoffs 与原 Client 消息队列 | 在已核验的工作空间、项目 ID 和路径内持久化交接方向。写入归属、交接请求和审计使用一个事务。交接消息查询原回执后进入队列 |
-| Main Node 父会话活动 | Server 批量查询与共用展示规则 | 来源项目与关联目标遵循既有可见范围。列表筛选采用汇总状态。展示与排序使用活跃父会话的自身时间，其余状态使用最新有效子会话时间并回退到父会话时间。控制、审批与托管等待继续读原始轮次 |
+| Main Node 父会话活动 | Server 批量查询与共用展示规则 | 来源项目与关联目标遵循既有可见范围和接手归属。运行状态由父会话与当前归属子会话各自的会话状态汇总。展示与排序使用活跃父会话的自身时间，其余状态使用最新有效子会话时间并回退到父会话时间。控制、审批与托管等待继续读原始轮次 |
 | Client 临时授权 | client/access 本地库 | 从加密请求注入，不能替代中心最终授权 |
 | 工作空间注册/AES 密钥 | WorkspaceStore / Server DB | 密钥固定持久化，握手证明不传密钥；重连不派生新密钥 |
 | WS 连接/请求/背压 | 每实例 Gateway / MonitorClient | 断连取消，握手隔离，close 清理；不跨实例共享 |
@@ -97,7 +97,7 @@ flowchart TD
 | 全览面板与排序 | useRunningOverview / localStorage + React | 面板为本次访问状态。只有显式重排写持久排序，Main Node 排序与布局按用户和配置版本隔离 |
 | Main Node 主子会话全览 | main-node-overview / useMainNodeOverview / main-node-overview-model | Server 返回已排序的主会话与关联，按登录设备及配置版本授权分空间读取。浏览器按当前查询和筛选分别保留已返回数据，逐空间合并状态、搜索、计数和分页。子行筛选按主会话独立保存，正文随选中的详情挂载 |
 | Main Node 全览用户消息时间 | CodexSource / SQLite 与执行绑定的增量 JSONL 快照 | 来源 Client 按配置项目及原会话投影时间。内部执行计数批次按需返回时间，旧 Client 缺少时间时用创建时间和会话 ID |
-| Main Node 子会话及各派发轮次的进展 | main-node-execution-routes / main-node-execution-turns / CodexSource | 成功投递只含会话 ID 时，状态和进展来自目标工作空间的会话批读。精确绑定按原轮次读取。全览请求可见组的执行起止时刻，时间取详情共用的活动分组规则。历史、审批与执行分组按原地址打开 |
+| Main Node 子会话及各派发轮次的进展 | main-node-overview / main-node-execution-turns / CodexSource | 全览子行按目标工作空间和会话 ID 读取状态、最新进展、最近活动和最近执行分组。最近活动列与子行按时间排序共用时间。执行过程按钮使用摘要事件定位。执行记录与审批使用原轮次 |
 | Main Node 分屏与底栏运行入口 | useMainNodeRunningSessions / MainNodeOverview | 共用配置项目的运行查询与总数。分屏复用普通全览的面板跟踪，执行明细随记录窗口挂载与取消 |
 | 工作空间运行计数 | useWorkspaceRunningSessions / useSessionList | 共用全项目运行查询。成功结果提供分空间总数，未同步、离线或读取失败的空间显示未知 |
 | 会话历史与阅读锚点 | useSessionDetail / DetailLoader、useTimeline | 全览的每个面板独立持有同一套 hooks，隐藏或离线停止详情轮询，放大沿用该面板状态 |

@@ -46,7 +46,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(parent.getByText('主轮次已结束，托管等待子会话', { exact: true })).toBeVisible();
   await expect(parent.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(fixture.childTime).toISOString());
   await expect(reviewer.getByText('待审批', { exact: true })).toBeVisible();
-  await expect(reviewer).toContainText(approvalReason);
+  await expect(reviewer.getByTitle(approvalReason, { exact: true })).toBeVisible();
   await expect(runner).toContainText(progressText);
   await expect(runner).toHaveCount(1);
   await expect(reviewer).toHaveCount(1);

@@ -111,8 +111,8 @@ export function MainNodeSessionList({
     const pendingApproval = online && session.hasPendingApproval;
     const status = (
       <>
-        <Status status={pendingApproval ? 'pending-approval' : session.status} />
-        {pendingApproval && session.executionActivity?.running && <Status status="running" />}
+        <Status status={session.status} />
+        {pendingApproval && <Status status="pending-approval" />}
         {session.archived && <span className="main-node-archived">已归档</span>}
       </>
     );

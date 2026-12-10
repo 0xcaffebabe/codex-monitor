@@ -2,8 +2,6 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { api, ApiError } from '../../api';
 import {
   MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE,
-  mainNodeOverviewTurnKey,
-  usesMainNodeSessionActivity,
   type MainNodeOverviewBase,
   type MainNodeOverviewFilter,
   type MainNodeOverviewPage,
@@ -31,7 +29,7 @@ function readWorkspace(url: string, snapshot: string, _request: WorkspaceRequest
 }
 
 async function readProgress(url: string, snapshot: string, { parents = [] }: WorkspaceRequest, signal: AbortSignal) {
-  const result = { parents: {}, sessions: {}, turns: {} };
+  const result = { parents: {}, sessions: {} };
   for (let offset = 0; offset < parents.length; offset += MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) {
     const part = await api<MainNodeOverviewProgress>(url + '/progress', {
       method: 'POST', signal,
@@ -39,7 +37,6 @@ async function readProgress(url: string, snapshot: string, { parents = [] }: Wor
     });
     Object.assign(result.parents, part.parents);
     Object.assign(result.sessions, part.sessions);
-    Object.assign(result.turns, part.turns);
   }
   return result;
 }
@@ -148,29 +145,21 @@ function useOverviewWorkspaceReads<T>(
 function visibleProgressRequests(
   page: MainNodeOverviewPage | undefined, source: string, workspaces: ReadonlyMap<string, WorkspaceRequest>,
 ) {
-  const byWorkspace = new Map<string, { parents: Set<string>; sessions: Set<string>; turns: Set<string> }>();
-  function add(workspaceId: string, parentId: string, session?: string, turn?: string) {
+  const byWorkspace = new Map<string, { parents: Set<string>; sessions: Set<string> }>();
+  function add(workspaceId: string, parentId: string, session?: string) {
     if (!workspaces.has(workspaceId)) return;
-    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set(), sessions: new Set(), turns: new Set() };
+    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set(), sessions: new Set() };
     entry.parents.add(parentId);
-    if (turn) entry.turns.add(turn);
-    else if (session) entry.sessions.add(session);
+    if (session) entry.sessions.add(session);
     byWorkspace.set(workspaceId, entry);
   }
   for (const { parent, children } of page?.groups ?? []) {
     add(source, parent.id);
-    for (const { workspaceId, sessionId, binding } of children) {
-      if (usesMainNodeSessionActivity(binding)) {
-        add(workspaceId, parent.id, sessionId);
-        continue;
-      }
-      const turn = binding.state === 'turn' ? binding : binding.previousTurn;
-      if (turn) add(workspaceId, parent.id, sessionId, mainNodeOverviewTurnKey(sessionId, turn.turnId));
-    }
+    for (const { workspaceId, sessionId } of children) add(workspaceId, parent.id, sessionId);
   }
   return new Map([...byWorkspace].map(([id, entry]) => {
     const parents = [...entry.parents].sort();
-    return [id, { key: JSON.stringify([parents, [...entry.sessions].sort(), [...entry.turns].sort()]), parents }];
+    return [id, { key: JSON.stringify([parents, [...entry.sessions].sort()]), parents }];
   }));
 }
 

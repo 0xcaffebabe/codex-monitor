@@ -470,11 +470,10 @@ function readExecutionActivities(
         locations.add(`${workspace.name} / ${target.project}`);
       if (workspaceId === sourceId && sessionId === parent) continue;
       const binding = executionBinding(dispatches.get(parent)?.get(executionKey([workspaceId, sessionId])), exact);
+      running ||= target?.status === 'running' && (binding.state !== 'turn' || binding.managing);
       const activity = binding.state === 'turn' ? binding.activity :
         usesMainNodeSessionActivity(binding) ? target : undefined;
-      if (!activity) continue;
-      running ||= activity.status === 'running' && (binding.state !== 'turn' || binding.managing);
-      if (activity.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, activity.updatedAt);
+      if (activity?.updatedAt !== undefined) updatedAt = Math.max(updatedAt ?? 0, activity.updatedAt);
     }
     if (running || updatedAt !== undefined) activities[parent] = { running, updatedAt };
     if (locations.size) projects[parent] = { locations: [...locations].slice(0, 3), total: locations.size };
@@ -767,7 +766,7 @@ export function installMainNodeExecutionRoute(
           executionProjects: executions.state === 'available' ? executions.projects?.[session.id] : undefined,
           managingSessionId: executions.state === 'available' ? executions.counts[session.id]?.managingSessionId : undefined,
         };
-        return { row, active: display.status === 'running' || !!session.hasPendingApproval, updatedAt: display.updatedAt };
+        return { row, active: display.status === 'running', updatedAt: display.updatedAt };
       });
       const matches = query.status === 'running' ? rows.filter(({ active }) => active) : rows;
       matches.sort((a, b) =>
@@ -848,7 +847,7 @@ export function installMainNodeExecutionRoute(
     const deadline = AbortSignal.any([signal, timeout, operation.signal]);
     try {
       const result = parents
-        ? await readOverviewProgress(gateway, authorize, workspaceId, scope, parents, deadline,
+        ? await readOverviewProgress(workspaceId, scope, parents, deadline,
             (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'progress'))
         : await readOverviewWorkspace(gateway, authorize, workspaceId, scope, deadline,
             (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'summary'));
@@ -979,7 +978,6 @@ export function installMainNodeExecutionRoute(
             if (!usesMainNodeSessionActivity(binding)) {
               target.session.latestActivity = activity?.latestActivity;
               target.session.updatedAt = activity?.updatedAt;
-              target.session.status = activity?.status ?? 'stale';
             }
             if (binding.state !== 'turn' || !binding.managing || activity?.status !== 'running' ||
                 target.session.latestTurn !== binding.turnId) target.session.interaction = undefined;

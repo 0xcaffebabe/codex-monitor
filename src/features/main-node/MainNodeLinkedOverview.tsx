@@ -19,9 +19,9 @@ import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import type { RunningTask } from '../workspace/running-overview-model';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
-import { executionBindingLabel } from './execution-delivery';
+import { executionDeliveryLabel } from './execution-delivery';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
-import { mainNodeChildActivity, matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
+import { mainNodeChildSession, matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
 import { isMainNodeSession } from './useMainNode';
 import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } from './useMainNodeOverview';
@@ -250,9 +250,8 @@ export function MainNodeLinkedOverview({
                               parentId: id, workspaceId: child.workspaceId, sessionId: child.sessionId,
                               workspaceName: child.workspaceName ?? child.workspaceId,
                               binding: child.binding,
-                              focus: eventId || child.binding?.state === 'turn'
-                                ? { eventId, turnId: child.binding?.state === 'turn' ? child.binding.turnId : undefined }
-                                : undefined,
+                              focus: eventId ? { eventId } :
+                                child.binding.state === 'turn' ? { turnId: child.binding.turnId } : undefined,
                             }, button)} />
                         ))}
                       </tbody>
@@ -467,17 +466,12 @@ function ChildRow({ child, selected, onOpen }: {
   onOpen: (anchor: HTMLButtonElement, eventId?: string) => void;
 }) {
   const { workspaceName, sessionId, target, blocker, binding } = child;
-  const session = target.state === 'available' ? target.session : undefined;
+  const session = mainNodeChildSession(child);
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
-  const activity = mainNodeChildActivity(child);
-  const previous = !activity && binding.state !== 'turn' ? binding.previousTurn?.activity : undefined;
-  const state = activity ? undefined : executionBindingLabel(binding);
-  const label = binding?.state !== 'turn' && binding?.delivery ? state : unavailable || state;
-  const previousProgress = previous && (previous.latestActivity?.text || statusProgress[previous.status]);
-  const progress = blocker ? blockerReason(blocker) : activity?.latestActivity?.text ||
-    unavailable || (previousProgress ? `上次确认轮次 · ${previousProgress}` :
-      activity ? statusProgress[activity.status] : state ?? '等待同步会话状态');
+  const delivery = executionDeliveryLabel(binding);
+  const progress = session?.latestActivity?.text || unavailable ||
+    (session ? statusProgress[session.status] : '等待同步会话状态');
   const { label: location } = childLocation(child);
   return (
     <tr className="linked-overview-child" role="row" data-selected={selected}>
@@ -487,13 +481,15 @@ function ChildRow({ child, selected, onOpen }: {
             onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
         ) : <span title={title}>{title}</span>}
         <div className="linked-overview-meta">
-          {overviewStatus(blockerStatus(blocker) ?? activity?.status, blocker ? undefined : label)}
+          {overviewStatus(session?.status, unavailable)}
+          {blocker && <span title={blockerReason(blocker)}>{overviewStatus(blockerStatus(blocker))}</span>}
+          {delivery && overviewStatus(undefined, delivery)}
           <span className="linked-overview-location" title={location}>{location}</span>
         </div>
       </td>
       <OverviewCells progress={progress}
-        process={activity?.latestProcess}
-        updatedAt={(activity ?? previous)?.updatedAt} onOpen={onOpen} />
+        process={session?.latestProcess}
+        updatedAt={session?.updatedAt} onOpen={onOpen} />
     </tr>
   );
 }
@@ -552,6 +548,7 @@ function MainNodeOverviewDetail({
         workspaceName={workspaceName}
         showWorkspaceInHeader={!parent}
         pendingInteraction={interaction}
+        showSessionStatusWithPending
         displayActivity={parent && page ? mainNodeSessionPresentation(page.session, group?.parent.executionActivity) :
           scope.display}
         connected={online}

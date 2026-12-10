@@ -7,7 +7,7 @@ import { expect, test } from './monitor.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('Main Node preserves the original turn when a child executes work from another parent', async ({
+test('Main Node opens the latest child process and preserves exact execution history', async ({
   page, local, monitor, signedIn: _signedIn,
 }, info) => {
   test.setTimeout(65000);
@@ -29,6 +29,8 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   recordFixtureDispatch(monitor.service, origin, { ...target, turnId: 'turn-1' });
   const { turnWaits, mainNodeTasks } = monitor.service.notifications;
   const finishedAt = Date.now() - 60000;
+  const previousActivityAt = finishedAt + 5000;
+  worker.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(previousActivityAt, target.sessionId);
   const finishTurn = "UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=? AND turn_id=?";
   local.data.hist.prepare(finishTurn).run(Math.floor(finishedAt / 1000), ids.modern, 'turn-1');
   worker.data.hist.prepare(finishTurn).run(Math.floor(finishedAt / 1000), target.sessionId, 'turn-1');
@@ -50,10 +52,12 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   if (await expand.count()) await expand.click();
   const child = overview.row(childTitle);
   await expect(child).toHaveCount(0);
-  await overview.childFilters(parentTitle).getByRole('button', { name: '全部', exact: true }).click();
+  await overview.childFilters(parentTitle).getByRole('button', { name: '已结束', exact: true }).click();
   await expect(child.getByText('消息排队中', { exact: true })).toBeVisible();
-  await expect(child).toContainText(`上次确认轮次 · ${previousProgress}`);
-  await expect(child.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(finishedAt).toISOString());
+  await expect(child.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(child).toContainText(previousProgress);
+  await expect(child).not.toContainText('上次确认轮次');
+  await expect(child.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(previousActivityAt).toISOString());
   await expect(child).not.toContainText('轮次同步中');
 
   const startedAt = Date.now();
@@ -70,6 +74,7 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   };
   writeProgress('thread-only-running', 100, startedAt, 'commentary', progress);
   turnWaits!.recordDelivery(worker.id, { ...receipt, state: 'succeeded' });
+  await overview.childFilters(parentTitle).getByRole('button', { name: '进行中', exact: true }).click();
   await expect(child.getByText('进行中', { exact: true })).toBeVisible();
   await expect(child).toContainText(progress);
   await expect(child.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(startedAt).toISOString());
@@ -98,7 +103,7 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   const turnId = randomUUID();
   turnWaits!.recordDelivery(worker.id, { ...receipt, state: 'succeeded', turnId });
   await overview.childFilters(parentTitle).getByRole('button', { name: '全部', exact: true }).click();
-  await expect(child).toContainText('轮次同步中');
+  await expect(child.getByText('已完成', { exact: true })).toBeVisible();
   await expect(child).not.toContainText('上次确认轮次');
 
   addTurn.run(target.sessionId, turnId, 3, 'inProgress', Math.floor(Date.now() / 1000));

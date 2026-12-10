@@ -23,9 +23,8 @@ function withObservedTurn(binding: MainNodeExecutionBinding, sessionId: string, 
   return binding.state === 'turn' ? { ...binding, activity } : { ...binding, previousTurn: { ...turn, activity } };
 }
 
-export function mainNodeChildActivity({ binding, target }: Pick<MainNodeOverviewChild, 'binding' | 'target'>) {
-  if (binding.state === 'turn') return binding.activity;
-  if (target.state === 'available' && usesMainNodeSessionActivity(binding)) return target.session;
+export function mainNodeChildSession({ target }: Pick<MainNodeOverviewChild, 'target'>) {
+  return target.state === 'available' ? target.session : undefined;
 }
 
 export function mainNodeOverviewPage(
@@ -61,12 +60,12 @@ export function mainNodeOverviewPage(
       if (node?.name == null) childTarget = { state: 'missing-workspace' };
       else if (!node.online) childTarget = { state: 'offline' };
       else childTarget = data?.targets[sessionId] ?? { state: read?.error ? 'unavailable' : 'syncing' };
-      const activity = mainNodeChildActivity({ binding, target: childTarget });
-      const running = activity?.status === 'running' && (binding.state !== 'turn' || binding.managing);
-      if (running) runningCount++;
+      const session = mainNodeChildSession({ target: childTarget });
+      if (session?.status === 'running' && (binding.state !== 'turn' || binding.managing)) runningCount++;
+      const activity = binding.state === 'turn' ? binding.activity : usesMainNodeSessionActivity(binding) ? session : undefined;
       updatedAt = Math.max(updatedAt, activity?.updatedAt ?? 0);
       let blocker: MainNodeOverviewChild['blocker'];
-      if (binding.state === 'turn' && running) {
+      if (binding.state === 'turn' && binding.managing && binding.activity?.status === 'running') {
         managedWaiting ||= !!link.managedWaiting;
         blocker = data?.blockers[mainNodeOverviewTurnKey(sessionId, binding.turnId)] ?? link.reportedBlocker;
         if (blocker) pendingCount++;
@@ -95,7 +94,7 @@ export function mainNodeOverviewPage(
         (filter === 'archived' && !parent.archived)) continue;
     children.sort((a, b) =>
       Number(!!b.blocker) - Number(!!a.blocker) ||
-      (mainNodeChildActivity(b)?.updatedAt ?? 0) - (mainNodeChildActivity(a)?.updatedAt ?? 0),
+      (mainNodeChildSession(b)?.updatedAt ?? 0) - (mainNodeChildSession(a)?.updatedAt ?? 0),
     );
     groups.push({
       ...associations, parent: { ...parent, executionActivity: activity }, children, active, blocker, pendingCount,
@@ -110,7 +109,7 @@ export type MainNodeChildFilter = 'running' | 'ended' | 'all';
 
 export function matchesMainNodeChildFilter(child: MainNodeOverviewChild, filter: MainNodeChildFilter) {
   if (filter === 'all' || child.matchesSearch) return true;
-  const status = mainNodeChildActivity(child)?.status;
+  const status = mainNodeChildSession(child)?.status;
   return filter === 'running' ? status === 'running' :
     status === 'completed' || status === 'failed' || status === 'interrupted';
 }
@@ -125,17 +124,11 @@ export function withMainNodeOverviewProgress(
     return {
       ...group, progress: parent?.latestActivity?.text, latestProcess: parent?.latestProcess,
       children: group.children.map((child) => {
-        const { workspaceId, sessionId, binding, target } = child;
-        if (target.state === 'offline' || target.state === 'missing-workspace') return child;
-        const workspace = progress.get(workspaceId)?.value;
-        if (usesMainNodeSessionActivity(binding)) {
-          const sessionProgress = workspace?.sessions?.[sessionId];
-          return target.state === 'available' && sessionProgress
-            ? { ...child, target: { ...target, session: { ...target.session, ...sessionProgress } } }
-            : child;
-        }
-        const updated = withObservedTurn(binding, sessionId, workspace?.turns);
-        return updated === binding ? child : { ...child, binding: updated };
+        const { workspaceId, sessionId, target } = child;
+        const sessionProgress = progress.get(workspaceId)?.value?.sessions?.[sessionId];
+        return target.state === 'available' && sessionProgress
+          ? { ...child, target: { ...target, session: { ...target.session, ...sessionProgress } } }
+          : child;
       }),
     };
   }) };

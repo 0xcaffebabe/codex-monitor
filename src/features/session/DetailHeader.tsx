@@ -32,6 +32,7 @@ export function DetailHeader({
   session,
   displayActivity,
   pendingStatus,
+  showSessionStatusWithPending,
   onComputerUse,
   onTerminal,
   onProcessCleanup,
@@ -54,6 +55,7 @@ export function DetailHeader({
   session?: Session;
   displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
   pendingStatus?: 'pending-approval' | 'pending-input';
+  showSessionStatusWithPending?: boolean;
   backLabel?: string;
   onComputerUse?: () => void;
   onTerminal?: () => void;
@@ -92,7 +94,7 @@ export function DetailHeader({
   const resize = overview?.resize;
   const compactOwner = mobile || !!overview;
   const lastActiveAt = displayActivity?.updatedAt ?? overview?.lastActiveAt;
-  const status = pendingStatus ?? displayActivity?.status ?? session?.status;
+  const status = (!showSessionStatusWithPending && pendingStatus) || displayActivity?.status || session?.status;
   const updatedAt = displayActivity && lastActiveAt && Number.isFinite(lastActiveAt) &&
     lastActiveAt > 0 && lastActiveAt <= 8.64e15 ? new Date(lastActiveAt) : undefined;
 
@@ -110,6 +112,7 @@ export function DetailHeader({
           {!creationTitle && (session || overview) && (
             <div className="detail-heading-meta">
               {offline ? <span>离线</span> : status && <Status status={status} />}
+              {!offline && showSessionStatusWithPending && pendingStatus && <Status status={pendingStatus} />}
               {overview && displayActivity && session?.archived && <span className="detail-archived">已归档</span>}
               {location && (
                 <span className="detail-summary-project" title={session?.cwd ?? location}>

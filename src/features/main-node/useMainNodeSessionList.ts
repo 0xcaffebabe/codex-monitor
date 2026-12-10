@@ -88,9 +88,10 @@ export function useMainNodeSessionList(
   return {
     ...visible,
     busy: visible.busy || (!!workspace?.online && debouncing),
-    rows: sessionRows(visible.sessions.map((session) =>
-      mainNodeSessionPresentation(session, session.executionActivity),
-    ), 'time'),
+    rows: sessionRows(
+      visible.sessions.map((session) => mainNodeSessionPresentation(session, session.executionActivity)),
+      'time', undefined, (session) => session.status === 'running',
+    ),
     search,
     query,
     setSearch,

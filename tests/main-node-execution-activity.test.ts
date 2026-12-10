@@ -7,19 +7,24 @@ import { matchesMainNodeChildFilter } from '../src/features/main-node/main-node-
 import { executionLog } from './execution-fixture.js';
 import { fixture, ids } from './fixture.js';
 
-test('overview child filters use the dispatched turn and keep search matches discoverable', () => {
+test('overview child filters use session status regardless of the dispatched turn', () => {
   const child: MainNodeOverviewChild = {
     workspaceId: 'workspace', workspaceName: 'Test workspace', sessionId: ids.modern,
     binding: { state: 'turn', turnId: 'turn-1', managing: true }, target: { state: 'syncing' },
   };
   for (const status of ['completed', 'failed', 'interrupted'] as const) {
-    const ended = { ...child, binding: { state: 'turn' as const, turnId: 'turn-1', managing: true, activity: { status } } };
+    const ended: MainNodeOverviewChild = { ...child,
+      binding: { state: 'turn', turnId: 'turn-1', managing: true, activity: { status: 'running' } },
+      target: { state: 'available', session: { title: 'Child', project: 'project', status } },
+    };
     assert.equal(matchesMainNodeChildFilter(ended, 'running'), false);
     assert.equal(matchesMainNodeChildFilter(ended, 'ended'), true);
   }
   for (const kind of ['approval', 'input'] as const) {
-    const blocked = { ...child, blocker: { kind },
-      binding: { state: 'turn' as const, turnId: 'turn-1', managing: true, activity: { status: 'running' as const } } };
+    const blocked: MainNodeOverviewChild = { ...child, blocker: { kind },
+      binding: { state: 'turn', turnId: 'turn-1', managing: true, activity: { status: 'completed' } },
+      target: { state: 'available', session: { title: 'Child', project: 'project', status: 'running' } },
+    };
     assert.equal(matchesMainNodeChildFilter(blocked, 'running'), true);
     assert.equal(matchesMainNodeChildFilter(blocked, 'ended'), false);
   }
@@ -27,6 +32,10 @@ test('overview child filters use the dispatched turn and keep search matches dis
   assert.equal(matchesMainNodeChildFilter(child, 'ended'), false);
   assert.equal(matchesMainNodeChildFilter(child, 'all'), true);
   assert.equal(matchesMainNodeChildFilter({ ...child, matchesSearch: true }, 'running'), true);
+  const offline: MainNodeOverviewChild = { ...child, target: { state: 'offline' },
+    binding: { state: 'turn', turnId: 'turn-1', managing: true, activity: { status: 'running' } },
+  };
+  assert.equal(matchesMainNodeChildFilter(offline, 'running'), false);
 });
 
 test('a tools-only timeline block excludes earlier visible reasoning and raw tool data', async (t) => {

@@ -35,8 +35,8 @@ export function executionDetailScope(
     canSend: !transferred && (!binding || binding.state === 'historical' || (!!bound?.managing && !!current)),
     canHandle: !transferred && (!binding || (!!bound?.managing && !terminal &&
       (current?.status === 'running' || current?.status === 'waiting'))),
-    display: binding && !usesMainNodeSessionActivity(binding) ? {
-      status: terminal ? activity.status : current?.status ?? observed?.status ?? 'stale',
+    display: session && binding && !usesMainNodeSessionActivity(binding) ? {
+      status: session.status,
       updatedAt: (terminal ? activity.updatedAt : current?.updatedAt ?? observed?.updatedAt) ?? 0,
     } : undefined,
   };

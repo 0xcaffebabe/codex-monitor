@@ -297,6 +297,7 @@ export class CodexSource {
     let next: number | null = null;
     let hasComputerUse = false;
     let turnTiming: SessionTurnTiming | undefined;
+    let orderByTimestamp = false;
     if (this.databases.history && s.historyMode !== 'legacy') {
       try {
         const { historyColumns, realtimeColumns } = this.databases;
@@ -356,6 +357,7 @@ export class CodexSource {
                  ORDER BY rollout_ordinal`,
               )
               .all(id, ...(turnId ? [turnId] : []));
+            orderByTimestamp = live.length > 0;
             for (const row of live) {
               try {
                 const e = normalizeItem(
@@ -409,8 +411,9 @@ export class CodexSource {
         if (events.some((e) => e.id === event.id)) continue;
         events.push(event);
       }
-      events.sort((a, b) => a.timestamp - b.timestamp);
+      orderByTimestamp = true;
     }
+    if (orderByTimestamp) events.sort((a, b) => a.timestamp - b.timestamp);
     return { events, total, next, turnTiming, hasComputerUse, warnings };
   }
   async detail(id: string, before?: number, limit = 70, turnId?: string): Promise<SessionPage | null> {

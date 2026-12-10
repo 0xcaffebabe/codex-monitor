@@ -19,6 +19,7 @@ export async function verifyTurnProgress(
   const parentB = 'B · 追踪当前执行轮次';
   const observer = '同轮次的历史引用入口';
   const child = '同一个 mac-mini 执行会话';
+  const fallbackTitle = '历史关联的目标';
   const worker = await monitor.addWorkspace('mac-mini 隔离验收节点', child);
   const firstTurn = 'turn-1';
   const secondTurn = randomUUID();
@@ -30,6 +31,7 @@ export async function verifyTurnProgress(
   const firstText = 'T1 最终进展 · 历史轮次校验已完成。';
   const secondText = 'T2 最新进展 · 正在处理新的资料。';
   const nextText = 'T2 最终进展 · 本次核对完成。';
+  const thirdText = 'T3 最新进展 · 新一轮的记录已同步。';
   const firstThought = 'T1 已展示的思考摘要。';
   const secondThought = 'T2 已展示的思考摘要。';
   const title = local.data.state.prepare('UPDATE threads SET title=?, history_mode=? WHERE id=?');
@@ -60,6 +62,9 @@ export async function verifyTurnProgress(
   modernItem(secondTurn, 'update-t2', 8, start2 * 1000 + 1000, { type: 'agentMessage', phase: 'commentary', text: secondText });
   modernItem(secondTurn, 'thought-t2', 9, start2 * 1000 + 2000, { type: 'reasoning', summary: [secondThought] });
   modernItem(secondTurn, 'no-visible-thought', 10, start2 * 1000 + 2100, { type: 'reasoning', summary: [], encrypted_content: 'PRIVATE' });
+  const updateWorkerTime = worker.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?');
+  const secondUpdatedAt = start2 * 1000 + 2100;
+  updateWorkerTime.run(secondUpdatedAt, ids.modern);
   hist.exec('ALTER TABLE thread_realtime_items ADD COLUMN turn_id TEXT');
   await worker.stop();
   await worker.start();
@@ -76,9 +81,11 @@ export async function verifyTurnProgress(
     sessionId: ids.modern, turnId: firstTurn, finishedAt: firstEnd, status: 'completed',
   });
   // The same child ID may also be present on another registered node. This link lacks a turn receipt.
-  const fallback = await monitor.addWorkspace('旧版本关联节点', '历史关联的目标');
+  const fallback = await monitor.addWorkspace('旧版本关联节点', fallbackTitle);
   const fallbackProgress = '旧桌面回执关联到实际会话进展。';
   fallback.data.append(fallbackProgress);
+  const fallbackUpdatedAt = firstEnd + 90000;
+  fallback.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(fallbackUpdatedAt, ids.modern);
   fallback.data.hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=?")
     .run(start2, ids.modern);
   appendExecutions(local.data.home, ids.modern, executionEvent(fallback.id));
@@ -101,37 +108,43 @@ export async function verifyTurnProgress(
   const a = overview.row(parentA);
   const b = overview.row(parentB);
   const o = overview.row(observer);
-  const childOf = (title: string) => overview.list.locator('tbody').filter({
+  const groupOf = (title: string) => overview.list.locator('tbody').filter({
     has: page.getByRole('button', { name: title, exact: true }),
-  }).locator('.linked-overview-child').filter({ hasText: child });
-  await expect(a.getByText('已完成', { exact: true })).toBeVisible();
+  });
+  const childOf = (title: string) => groupOf(title).locator('.linked-overview-child').filter({ hasText: child });
+  await expect(a.getByText('进行中', { exact: true })).toBeVisible();
   await expect(b.getByText('进行中', { exact: true })).toBeVisible();
-  await a.getByRole('button', { name: /^展开/ }).click();
+  await expect(overview.filters.getByRole('button', { name: '进行中 2', exact: true })).toBeVisible();
   await o.getByRole('button', { name: /^展开/ }).click();
   const aChild = childOf(parentA);
   const bChild = childOf(parentB);
   const oChild = childOf(observer);
-  await expect(overview.childFilters(parentA)).toContainText('没有进行中的子会话。');
-  await expect(aChild).toHaveCount(0);
+  await expect(aChild.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(oChild.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(o).not.toContainText('1 进行中');
   await overview.childFilters(parentA).getByRole('button', { name: '已结束', exact: true }).click();
-  await expect(aChild).toContainText(firstText);
-  const firstProcess = aChild.getByRole('button', { name: /执行过程/ });
-  const activeProcess = bChild.getByRole('button', { name: /执行过程/ });
-  const oneToolWithRange = /^执行过程 1 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u;
-  await expect(firstProcess).toHaveAccessibleName(oneToolWithRange);
-  await expect(firstProcess.locator('time').first()).toHaveAttribute('datetime', new Date(firstEnd - 14000).toISOString());
-  await expect(firstProcess.locator('time').last()).toHaveAttribute('datetime', new Date(firstEnd - 10000).toISOString());
-  await expect(activeProcess).toHaveAccessibleName(/^执行过程 0 次工具调用 /u);
-  const fallbackRow = overview.row('历史关联的目标');
+  await expect(aChild).toHaveCount(0);
+  const fallbackRow = overview.row(fallbackTitle);
   await expect(fallbackRow.getByText('已完成', { exact: true })).toBeVisible();
   await expect(fallbackRow).toContainText(fallbackProgress);
   await overview.childFilters(parentA).getByRole('button', { name: '全部', exact: true }).click();
-  await expect(fallbackRow.locator('.linked-overview-time time')).toBeVisible();
+  await expect(aChild).toContainText(secondText);
+  await expect(aChild).not.toContainText(firstText);
+  const latestProcess = aChild.getByRole('button', { name: /执行过程/ });
+  const activeProcess = bChild.getByRole('button', { name: /执行过程/ });
+  await expect(latestProcess).toHaveAccessibleName(/^执行过程 0 次工具调用 /u);
+  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(secondUpdatedAt).toISOString());
+  await expect(fallbackRow.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(fallbackUpdatedAt).toISOString());
+  await expect(groupOf(parentA).locator('.linked-overview-child .linked-overview-title')).toHaveText([child, fallbackTitle]);
   expect(reads).toEqual([]);
 
   const tool = { id: 'tool-t2', type: 'commandExecution', status: 'failed', command: 'T2_PRIVATE_TOOL_ARGUMENT', exitCode: 1 };
-  hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?,?)')
-    .run(ids.modern, tool.id, 11, Date.now(), JSON.stringify(tool), secondTurn);
+  const extraTool = { ...tool, id: 'extra-tool-t2', status: 'completed', exitCode: 0 };
+  const liveTool = hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?,?)');
+  const lastToolAt = start2 * 1000 + 4500;
+  liveTool.run(ids.modern, tool.id, 11, lastToolAt - 1000, JSON.stringify(tool), secondTurn);
+  liveTool.run(ids.modern, extraTool.id, 12, lastToolAt, JSON.stringify(extraTool), secondTurn);
+  updateWorkerTime.run(lastToolAt, ids.modern);
   const decision = worker.control.approvals.request('mcpServer/elicitation/request', {
     threadId: ids.modern, turnId: secondTurn, itemId: 't2-approval', mode: 'form',
     serverName: 'codex-monitor', message: 'T2 需要确认新的操作',
@@ -139,73 +152,103 @@ export async function verifyTurnProgress(
     _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'codex_monitor_create_session' },
   }, new AbortController().signal);
   await expect(bChild.getByText('待审批', { exact: true })).toBeVisible();
-  await expect(activeProcess).toHaveAccessibleName(oneToolWithRange);
+  await expect(bChild.getByText('进行中', { exact: true })).toBeVisible();
+  const twoToolsWithRange = /^执行过程 2 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u;
+  await expect(latestProcess).toHaveAccessibleName(twoToolsWithRange);
+  await expect(activeProcess).toHaveAccessibleName(twoToolsWithRange);
+  await expect(latestProcess.locator('time').first()).toHaveAttribute('datetime', new Date(start2 * 1000 + 2000).toISOString());
+  await expect(latestProcess.locator('time').last()).toHaveAttribute('datetime', new Date(lastToolAt).toISOString());
+  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(lastToolAt).toISOString());
   await expect(a).not.toContainText('待处理');
-  await expect(aChild).toContainText(firstText);
+  await expect(aChild).toContainText(secondText);
+  await expect(bChild).toContainText(secondText);
   await expect(oChild.getByText('待审批', { exact: true })).toHaveCount(0);
   await expect(b).toContainText('1 待处理');
   await expect(overview.list).not.toContainText('PRIVATE_TOOL_ARGUMENT');
   await expectOverviewWidth(page, width);
   await captureMainNodeList(page, info, `main-node-isolated-turns-${width}`);
 
-  const firstRange = await firstProcess.locator('.activity-time').innerText();
-  await firstProcess.click();
-  const opened = overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t1"]') });
+  const latestRange = await latestProcess.locator('.activity-time').innerText();
+  await latestProcess.click();
+  const opened = overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="thought-t2"]') });
   await expect(opened).toBeVisible();
-  await expect(opened.locator('.activity-time')).toHaveText(firstRange);
+  await expect(opened.locator('.activity-time')).toHaveText(latestRange);
   await expect(opened.locator('.activity-failed')).toHaveText('1 项失败');
   await opened.locator('.reasoning-card > summary').click();
-  await expect(opened.getByText(firstThought)).toBeVisible();
+  await expect(opened.getByText(secondThought)).toBeVisible();
+  const detailMeta = overview.detail.locator('.detail-heading-meta');
+  await expect(detailMeta.getByText('进行中', { exact: true })).toBeVisible();
   await expect(overview.detail.getByRole('button', { name: '允许本次' })).toHaveCount(0);
   const back = overview.detail.getByRole('button', { name: width === 320 ? '返回任务全览' : '关闭会话详情' });
   await back.click();
   await bChild.getByRole('button', { name: child, exact: true }).click();
   await expect(overview.detail.getByText('请执行 T2。')).toBeVisible();
+  await expect(detailMeta.getByText('待审批', { exact: true })).toBeVisible();
+  await expect(detailMeta.getByText('进行中', { exact: true })).toBeVisible();
   await overview.detail.getByRole('button', { name: '允许本次' }).click();
   await expect(decision).resolves.toMatchObject({ action: 'accept' });
   await back.click();
   const filters = overview.list.getByRole('group', { name: '任务筛选' });
   await filters.getByRole('button', { name: /^进行中/ }).click();
   await bChild.getByRole('button', { name: /执行过程/ }).click();
-  const secondProcess = overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t2"]') });
-  await expect(secondProcess).toBeVisible();
+  await expect(opened).toBeVisible();
   await captureMainNodeList(page, info, `main-node-open-turn-process-${width}`);
 
   const end2 = Math.floor(Date.now() / 1000);
-  hist.prepare('DELETE FROM thread_realtime_items WHERE item_id=?').run(tool.id);
-  modernItem(secondTurn, tool.id, 11, end2 * 1000 - 500, tool);
-  modernItem(secondTurn, 'final-t2', 12, end2 * 1000, { type: 'agentMessage', phase: 'final_answer', text: nextText });
-  hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=? AND turn_id=?")
-    .run(end2, ids.modern, secondTurn);
-  hist.prepare('INSERT INTO thread_turns VALUES(?,?,3,?,?,NULL)').run(ids.modern, thirdTurn, 'inProgress', end2 + 1);
-  modernItem(thirdTurn, 'question-t3', 13, (end2 + 1) * 1000, { type: 'userMessage', content: '请执行 T3。' });
-  monitor.service.notifications.turnWaits!.recordOutcome(worker.id, {
-    sessionId: ids.modern, turnId: secondTurn, finishedAt: end2 * 1000, status: 'completed',
-  });
-  await expect(overview.detail.getByText('请执行 T3。')).toBeAttached();
-  const detailMeta = overview.detail.locator('.detail-heading-meta');
+  // SQLite still has T2 as running while the latest turn makes the thread completed.
+  hist.prepare('INSERT INTO thread_turns VALUES(?,?,3,?,?,?)')
+    .run(ids.modern, thirdTurn, 'completed', end2 + 1, end2 + 3);
+  const thirdUpdatedAt = (end2 + 3) * 1000;
+  modernItem(thirdTurn, 'question-t3', 14, (end2 + 1) * 1000, { type: 'userMessage', content: '请执行 T3。' });
+  modernItem(thirdTurn, 'progress-t3', 15, (end2 + 2) * 1000, { type: 'agentMessage', phase: 'commentary', text: thirdText });
+  modernItem(thirdTurn, 'tool-t3', 16, thirdUpdatedAt, { ...extraTool, id: 'tool-t3' });
+  updateWorkerTime.run(thirdUpdatedAt, ids.modern);
   await expect(detailMeta.getByText('已完成', { exact: true })).toBeVisible();
-  await expect(detailMeta.locator('time')).toHaveAttribute('datetime', new Date(end2 * 1000).toISOString());
-  await expect(secondProcess).toBeVisible();
   if (width === 1440) await expect(b).toHaveCount(0);
-  await captureMainNodeList(page, info, `main-node-completed-turn-${width}`);
   await back.click();
+  await expect(filters.getByRole('button', { name: '进行中 0', exact: true })).toBeVisible();
   await filters.getByRole('button', { name: /^全部/ }).click();
   await expect(overview.childFilters(parentB)).toContainText('没有进行中的子会话。');
   await overview.childFilters(parentB).getByRole('button', { name: '已结束', exact: true }).click();
-  await expect(bChild).toContainText(nextText);
-  await expect(aChild).toContainText(firstText);
-  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(firstEnd).toISOString());
+  await expect(bChild.getByText('已完成', { exact: true })).toBeVisible();
+  await expect(bChild).toContainText(thirdText);
+  await expect(bChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
+  await expect(activeProcess).toHaveAccessibleName(/^执行过程 1 次工具调用 /u);
+  await expect(activeProcess.locator('time').last()).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
+  await activeProcess.click();
+  await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t3"]') })).toBeVisible();
+  await back.click();
+
+  hist.prepare('DELETE FROM thread_realtime_items WHERE thread_id=?').run(ids.modern);
+  modernItem(secondTurn, tool.id, 11, lastToolAt - 1000, tool);
+  modernItem(secondTurn, extraTool.id, 12, lastToolAt, extraTool);
+  modernItem(secondTurn, 'final-t2', 13, end2 * 1000, { type: 'agentMessage', phase: 'final_answer', text: nextText });
+  hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=? AND turn_id=?")
+    .run(end2, ids.modern, secondTurn);
+  hist.prepare("UPDATE thread_turns SET status='inProgress',started_at=?,completed_at=NULL WHERE thread_id=? AND turn_id=?")
+    .run(end2 + 1, ids.modern, thirdTurn);
+  monitor.service.notifications.turnWaits!.recordOutcome(worker.id, {
+    sessionId: ids.modern, turnId: secondTurn, finishedAt: end2 * 1000, status: 'completed',
+  });
+  await expect(filters.getByRole('button', { name: '进行中 2', exact: true })).toBeVisible();
+  await overview.childFilters(parentB).getByRole('button', { name: '进行中', exact: true }).click();
+  await expect(bChild).toContainText(thirdText);
+  await expect(bChild.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(aChild).toContainText(thirdText);
+  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
   await b.getByRole('button', { name: parentB, exact: true }).click();
   await overview.detail.getByRole('button', { name: '子会话', exact: true }).click();
   const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
   await expect(records.getByText('投递 2 次', { exact: true })).toBeVisible();
   await expect(records.getByText('执行 1 轮', { exact: true })).toBeVisible();
+  await expect(records.getByText(nextText, { exact: true })).toBeVisible();
   await records.getByText('投递和轮次', { exact: true }).click();
   const turnLinks = records.getByRole('button', { name: `执行轮次 ${secondTurn}`, exact: true });
   await expect(turnLinks).toHaveCount(2);
   await turnLinks.first().click();
   await expect(overview.detail.getByText('请执行 T2。')).toBeInViewport();
+  await expect(detailMeta.getByText('进行中', { exact: true })).toBeVisible();
+  await expect(detailMeta.locator('time')).toHaveAttribute('datetime', new Date(end2 * 1000).toISOString());
 
   const token = await page.evaluate(() => localStorage.getItem('codex-monitor.auth.v1') ?? sessionStorage.getItem('codex-monitor.auth.v1'));
   const response = await page.request.get(`/api/main-node/${revision}/overview`, {
