@@ -138,7 +138,7 @@ server/
     report-store.ts        # Client 扫描断点、事件上报日志和待答问题状态
     messages.ts            # Server 统一格式化消息、工作空间及会话链接
     service.ts             # Server 接收去重、统一投递、退避重试和资源关闭
-    main-node-tasks.ts     # Server 按已验证的派发和精确轮次暂存 Main Node 汇总
+    main-node-tasks.ts     # Server 按已验证的派发和精确轮次暂存网页汇总及最终托管续跑卡
     completions.ts         # 网页任务通知快照、订阅与 Client 轮次结果日志
     lark-read-tracker.ts    # 已读事件与私聊卡片匹配、处理早到回执
   usage.ts                 # 增量扫描、SQLite 缓存和查询失效策略
@@ -148,6 +148,8 @@ server/
 ```
 
 HTTP 路由依赖其需要的方法集合，例如用量路由只依赖 `sync` 和 `query`，目录读取器只依赖日志读取能力。具体实现由 `createApp` 和会话读取门面组合，不需要通用基类或服务定位器。
+
+Main Code／Main Node 的主轮次结束上报在 Server 接收事务内直接写飞书私聊队列。网页汇总和最终托管续跑卡读取原派发与轮次账本，私聊队列继续由通知服务持有。见 [ADR-049](governance/decisions.md#adr-049-main-node-私聊按主轮次结束投递)。
 
 认证中间件先于所有受保护路由注册。密码变更与登录共用限速器。退出、权限复核、文件路径限制、请求 ID 去重和资源关闭的处理顺序继续由现有接口测试约束。
 

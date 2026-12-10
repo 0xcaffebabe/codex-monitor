@@ -55,22 +55,29 @@ test('only the original parent summarizes a shared execution outcome, and takeov
   assert.deepEqual(notices, [[observer.sessionId, false, 0], [original.sessionId, true, 1]]);
 });
 
-test('a migrated final continuation publishes one completion with separate managed and original addresses', async (t) => {
+test('a managed origin sends immediately and only the final continuation publishes a follow-up', async (t) => {
   const db = new DatabaseSync(':memory:');
   db.exec("CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY); INSERT INTO monitor_workspaces VALUES ('main'), ('child')");
   const root = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
   const resume = { workspaceId: 'main', sessionId: randomUUID(), turnId: randomUUID() };
+  const blocked = { ...root, turnId: randomUUID() };
   const manager = { workspaceId: 'main', projectId: randomUUID(), sessionId: randomUUID() };
   const requestId = randomUUID();
+  const blockedRequest = randomUUID();
   const work = { workspaceId: 'child', sessionId: randomUUID(), requestId: randomUUID(), turnId: randomUUID() };
   const workspace = { id: 'main', name: 'isolated Main Node' };
   const waits = new TurnWaits(db, () => 'online');
   const tasks = new MainNodeTasks(db, waits, {
     notificationBatches: ({ turnId }) => turnId === root.turnId ? [{
       state: 'ready', targets: [work],
-      resumes: [{ seq: 1, requestId, reason: 'all_terminal', state: 'unknown', sessionId: resume.sessionId }],
+      resumes: [
+        { seq: 1, requestId: blockedRequest, reason: 'blocked', state: 'sent', sessionId: blocked.sessionId },
+        { seq: 2, requestId, reason: 'all_terminal', state: 'unknown', sessionId: resume.sessionId },
+      ],
     }] : [],
-    notificationOrigin: (turn, id) => turn.sessionId === resume.sessionId && id === requestId ? root : undefined,
+    notificationOrigin: (turn, id) =>
+      (turn.sessionId === resume.sessionId && id === requestId) ||
+      (turn.sessionId === blocked.sessionId && id === blockedRequest) ? root : undefined,
   }, (_workspaceId, originId) => originId === root.sessionId ? manager : undefined);
   const cards: string[] = [];
   const service = new NotificationService(db, 60_000, async (url, init) => {
@@ -88,11 +95,11 @@ test('a migrated final continuation publishes one completion with separate manag
     enabled: true, completionMode: 'watched', appId: 'cli_fixture', appSecret: 'fixture',
     replyOpenIds: ['ou_fixture'], publicUrl: 'https://monitor.example.invalid/',
   });
-  service.store.watch(manager.workspaceId, manager.sessionId, true);
   const occurredAt = Date.now();
-  const event = (turn: WorkspaceTurn): TurnEndEvent => ({
+  service.store.watch(manager.workspaceId, manager.sessionId, true, occurredAt);
+  const event = (turn: WorkspaceTurn, summary: string, at: number): TurnEndEvent => ({
     kind: 'session.completed', sessionId: turn.sessionId, turnId: turn.turnId,
-    title: 'isolated turn', project: 'fixture', occurredAt, summary: 'fixture only',
+    title: 'isolated turn', project: 'fixture', occurredAt: at, summary,
   });
   const notify = (events: TurnEndEvent[], receipts: TurnDelivery[] = []) => {
     assert.ok(service.receive(workspace, {
@@ -102,16 +109,25 @@ test('a migrated final continuation publishes one completion with separate manag
   waits.begin(work, work.sessionId);
   waits.recordDelivery(work.workspaceId, { ...work, state: 'succeeded' });
   waits.begin({ workspaceId: 'main', requestId }, resume.sessionId);
+  waits.begin({ workspaceId: 'main', requestId: blockedRequest }, blocked.sessionId);
   tasks.begin(root, work);
-  notify([event(root)]);
+  const original = event(root, '原始主回复', occurredAt);
+  const reminder = event(blocked, '仅供审批的续跑', occurredAt + 1000);
+  const final = event(resume, '托管续跑最终回复', occurredAt + 3000);
+  notify([original]);
+  assert.ok(service.store.has(`main:${root.sessionId}:${root.turnId}`));
   await service.poll();
   assert.equal(service.completions.snapshot().notifications.length, 0);
-  waits.recordOutcome(work.workspaceId, { ...work, status: 'completed', finishedAt: occurredAt });
-  notify([], [{ requestId, sessionId: resume.sessionId, state: 'unknown' }]);
+  assert.equal(cards.length, 1);
+  assert.match(cards[0]!, /原始主回复/);
+  assert.ok(cards[0]!.includes('result=' + root.turnId));
+  assert.ok(cards[0]!.includes('session=' + manager.sessionId));
+  notify([reminder], [{ ...blocked, requestId: blockedRequest, state: 'succeeded' }]);
   await service.poll();
   assert.equal(service.completions.snapshot().notifications.length, 0);
-  assert.equal(cards.length, 0);
-  notify([event(resume)], [{ ...resume, requestId, state: 'succeeded' }]);
+  assert.equal(cards.length, 1);
+  waits.recordOutcome(work.workspaceId, { ...work, status: 'completed', finishedAt: occurredAt + 2000 });
+  notify([final], [{ ...resume, requestId, state: 'succeeded' }]);
   await service.poll();
   const notices = service.completions.snapshot().notifications;
   assert.equal(notices.length, 1);
@@ -119,17 +135,18 @@ test('a migrated final continuation publishes one completion with separate manag
   assert.deepEqual(notices[0]!.managingSession, manager);
   assert.equal(notices[0]!.mainNode?.turnId, resume.turnId);
   assert.deepEqual(notices[0]!.mainNode?.origin, { sessionId: root.sessionId, turnId: root.turnId });
-  assert.equal(cards.length, 1);
-  assert.ok(cards[0]!.includes('/main-node?workspace=main'));
-  assert.ok(cards[0]!.includes('session=' + manager.sessionId));
-  assert.ok(cards[0]!.includes('session=' + resume.sessionId));
-  assert.ok(cards[0]!.includes('result=' + resume.turnId));
-  assert.ok(cards[0]!.includes('session=' + root.sessionId));
-  assert.ok(cards[0]!.includes('result=' + root.turnId));
-  notify([event(resume), event(root)]);
+  assert.equal(cards.length, 2);
+  assert.match(cards[1]!, /托管续跑最终回复/);
+  assert.ok(cards[1]!.includes('/main-node?workspace=main'));
+  assert.ok(cards[1]!.includes('session=' + manager.sessionId));
+  assert.ok(cards[1]!.includes('session=' + resume.sessionId));
+  assert.ok(cards[1]!.includes('result=' + resume.turnId));
+  assert.ok(cards[1]!.includes('session=' + root.sessionId));
+  assert.ok(cards[1]!.includes('result=' + root.turnId));
+  notify([final, original, reminder]);
   await service.poll();
   assert.equal(service.completions.snapshot().notifications.length, 1);
-  assert.equal(cards.length, 1);
+  assert.equal(cards.length, 2);
 });
 
 test('a staged Main Node result survives restart and out-of-order exact outcomes, interruptions and cancellation', async (t) => {
@@ -182,6 +199,7 @@ test('a staged Main Node result survives restart and out-of-order exact outcomes
   };
   await service!.configure(settings);
   const occurredAt = Date.now();
+  service!.store.watch(main.id, parent.sessionId, true, occurredAt);
   const result = (
     sessionId: string,
     turnId: string,
@@ -233,7 +251,8 @@ test('a staged Main Node result survives restart and out-of-order exact outcomes
   assert.ok(
     service!.completions.pendingId(main.id + ':' + parent.sessionId + ':' + independent.turnId),
   );
-  assert.equal(mainCards().length, 0);
+  assert.equal(mainCards().length, 1);
+  assert.equal(mainCards()[0]!.header.template, 'purple');
   delivery([
     { ...children[0]!, state: 'succeeded', turnCandidateId: childEnd.turnId },
     { ...children[1]!, state: 'unknown' },
@@ -244,7 +263,7 @@ test('a staged Main Node result survives restart and out-of-order exact outcomes
   start();
   await service!.poll();
   assert.equal(summary().length, 0);
-  assert.equal(mainCards().length, 0);
+  assert.equal(mainCards().length, 1);
   online.add(child.id);
   delivery(
     [
@@ -264,9 +283,8 @@ test('a staged Main Node result survives restart and out-of-order exact outcomes
     new Set(['interrupted', 'cancelled']),
   );
   assert.equal(mainCards().length, 1);
-  assert.equal(mainCards()[0]!.header.template, 'red');
-  assert.match(mainCards()[0]!.body.elements[0]!.content!, /中断.*子会话/s);
-  assert.match(mainCards()[0]!.body.elements[0]!.content!, /已取消/);
+  assert.equal(mainCards()[0]!.header.template, 'purple');
+  assert.doesNotMatch(mainCards()[0]!.body.elements[0]!.content!, /中断|已取消/);
   await stop();
   start();
   assert.deepEqual(summary(), [aggregate]);
@@ -279,6 +297,158 @@ test('a staged Main Node result survives restart and out-of-order exact outcomes
   await stop();
   start();
   assert.equal(summary().length, 0);
+});
+
+test('pre-upgrade origin reports enter Lark once using the original delivery identity and settings', async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), 'monitor-main-node-lark-'));
+  const file = path.join(dir, 'server.sqlite');
+  const workspace = { id: 'main', name: 'Main Node' };
+  const child = { workspaceId: 'child', sessionId: randomUUID(), turnId: randomUUID() };
+  const otherChild = { ...child, sessionId: randomUUID(), turnId: randomUUID() };
+  const cards: string[] = [];
+  const managed = { notificationBatches: () => [], notificationOrigin: () => undefined };
+  let db: DatabaseSync;
+  let service: NotificationService;
+  let waits: TurnWaits;
+  let tasks: MainNodeTasks;
+  const start = () => {
+    db = new DatabaseSync(file);
+    db.exec(`CREATE TABLE IF NOT EXISTS monitor_workspaces (id TEXT PRIMARY KEY);
+      INSERT OR IGNORE INTO monitor_workspaces VALUES ('main'), ('child');`);
+    waits = new TurnWaits(db, () => 'online');
+    tasks = new MainNodeTasks(db, waits, managed);
+    service = new NotificationService(db, 60_000, async (url, init) => {
+      if (new URL(String(url)).pathname.includes('/auth/'))
+        return Response.json({ code: 0, tenant_access_token: 'fixture', expire: 7200 });
+      cards.push(JSON.parse(String(init?.body)).content);
+      return Response.json({ code: 0, data: { message_id: 'om_' + cards.length, chat_id: 'oc_fixture' } });
+    });
+    service.turnWaits = waits;
+    service.mainNodeTasks = tasks;
+  };
+  const stop = async () => {
+    await service.close();
+    waits.close();
+    db.close();
+  };
+  start();
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  await service!.configure({
+    enabled: true, completionMode: 'watched', appId: 'cli_fixture', appSecret: 'fixture',
+    replyOpenIds: ['ou_fixture'], publicUrl: 'https://monitor.example.invalid/',
+  });
+  const policy = service!.policy();
+  const at = Date.now();
+  const sessionId = randomUUID();
+  const lateWatch = randomUUID();
+  service!.store.watch(workspace.id, sessionId, true, policy.enabledAt);
+  service!.store.watch(workspace.id, lateWatch, true, at + 1);
+  const stage = (summary: string, options?: { at?: number; generation?: number; sessionId?: string }) => {
+    const event = { kind: 'session.completed', title: '主会话', project: 'fixture', summary,
+      turnId: randomUUID(), sessionId: options?.sessionId ?? sessionId, occurredAt: options?.at ?? at } as const;
+    const request = { ...(event.sessionId === lateWatch ? otherChild : child), requestId: randomUUID() };
+    waits!.begin(request, request.sessionId);
+    tasks!.begin({ ...event, workspaceId: workspace.id }, request);
+    waits!.recordDelivery(request.workspaceId, { ...request, state: 'succeeded' });
+    waits!.recordOutcome(workspace.id, { ...event, status: 'completed', finishedAt: event.occurredAt });
+    // Pre-upgrade rows carry both a browser event and a separate Lark payload.
+    db!.prepare('INSERT INTO main_node_task_reports VALUES (?,?,?,?,?,?,?,?)').run(
+      workspace.id, event.sessionId, event.turnId, event.turnId, workspace.name,
+      JSON.stringify({ ...event, summary: '' }), JSON.stringify(event), options?.generation ?? policy.inputSince,
+    );
+    return event;
+  };
+  const fresh = stage('升级前暂存的原回复');
+  const queued = stage('已进投递队列的回复');
+  const sent = stage('已投递的回复');
+  const uncertain = stage('上次发送结果待确认的回复');
+  const stale = [
+    stage('旧收件配置的回复', { generation: policy.inputSince - 1 }),
+    stage('启用前的回复', { at: policy.enabledAt - 1 }),
+    stage('关注前的回复', { sessionId: lateWatch }),
+  ];
+  const key = (event: TurnEndEvent) => `${workspace.id}:${event.sessionId}:${event.turnId}`;
+  const queue = (event: typeof fresh) => service!.store.enqueue({
+    ...event, key: key(event), workspaceId: workspace.id, workspaceName: workspace.name,
+    message: event.summary,
+  }, policy.revision)!;
+  const queuedId = queue(queued);
+  const sentId = queue(sent);
+  const uncertainId = queue(uncertain);
+  service!.store.start(sentId);
+  service!.store.sent(sentId);
+  service!.store.start(uncertainId);
+
+  await stop();
+  start();
+  await service!.poll();
+  await service!.poll();
+  assert.equal(cards.length, 2);
+  assert.ok(cards.some((card) => card.includes(fresh.summary) && card.includes('result=' + fresh.turnId)));
+  assert.ok(cards.some((card) => card.includes(queued.summary)));
+  assert.equal(service!.store.delivery(queuedId)?.status, 'sent');
+  assert.equal(service!.store.delivery(queuedId)?.attempts, 1);
+  assert.equal(service!.store.delivery(sentId)?.attempts, 1);
+  assert.equal(service!.store.delivery(uncertainId)?.status, 'failed');
+  assert.equal(service!.store.delivery(uncertainId)?.attempts, 1);
+  assert.ok(stale.every((event) => !service!.store.has(key(event))));
+  assert.equal(service!.completions.snapshot().notifications.length, 0);
+  assert.equal(db!.prepare('SELECT count(*) AS n FROM main_node_task_reports WHERE lark_event IS NOT NULL').get()?.n, 0);
+
+  await stop();
+  start();
+  await service!.poll();
+  waits!.recordOutcome(child.workspaceId, { ...child, status: 'completed', finishedAt: at + 1000 });
+  assert.ok(service!.receive(workspace, {
+    revision: policy.revision, events: [fresh, queued, sent, uncertain], monitorError: '',
+  }));
+  await service!.poll();
+  assert.equal(cards.length, 2);
+  assert.equal(service!.state().deliveries.length, 4);
+  assert.ok(service!.completions.snapshot().notifications.some(({ mainNode }) => mainNode?.turnId === fresh.turnId));
+});
+
+test('a failed or interrupted linked origin queues its own failure while the execution is running', async (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec("CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY); INSERT INTO monitor_workspaces VALUES ('main'), ('child')");
+  const waits = new TurnWaits(db, () => 'online');
+  const tasks = new MainNodeTasks(db, waits, { notificationBatches: () => [], notificationOrigin: () => undefined });
+  const service = new NotificationService(db, 60_000, async () => Response.json({ code: 0 }));
+  service.turnWaits = waits;
+  service.mainNodeTasks = tasks;
+  t.after(async () => { await service.close(); waits.close(); db.close(); });
+  await service.configure({
+    enabled: true, completionMode: 'watched', appId: 'cli_fixture', appSecret: 'fixture',
+    replyOpenIds: ['ou_fixture'], publicUrl: 'https://monitor.example.invalid/',
+  });
+  const workspace = { id: 'main', name: 'Fixture' };
+  const origin = { workspaceId: workspace.id, sessionId: randomUUID() };
+  const end = { title: '主会话', project: 'fixture', occurredAt: Date.now() };
+  const failed = { ...end, sessionId: origin.sessionId, turnId: randomUUID(), kind: 'session.failed' } as const;
+  const interrupted = { ...failed, turnId: randomUUID(), kind: 'session.interrupted' } as const;
+  for (const { turnId } of [failed, interrupted]) {
+    const target = { workspaceId: 'child', requestId: randomUUID() };
+    waits.begin(target);
+    tasks.begin({ ...origin, turnId }, target);
+  }
+  assert.ok(service.receive(workspace, {
+    revision: service.policy().revision, events: [failed, failed],
+    completions: [interrupted, { ...interrupted, sessionId: randomUUID(), turnId: randomUUID() }],
+    monitorError: '',
+  }));
+  const deliveries = service.state().deliveries.map(({ id }) => service.store.delivery(id)!);
+  assert.deepEqual(new Set(deliveries.map(({ turnId }) => turnId)), new Set([failed.turnId, interrupted.turnId]));
+  assert.equal(deliveries.length, 2);
+  for (const delivery of deliveries) {
+    assert.equal(delivery.kind, 'session.failed');
+    assert.equal(delivery.occurredAt, end.occurredAt);
+    assert.match(delivery.message, /失败时间/);
+    assert.ok(delivery.message.includes('result=' + delivery.turnId));
+  }
+  assert.equal(service.completions.snapshot().notifications.length, 0);
 });
 
 test('append retry evidence survives restart and late reports while retaining independent rejections', (t) => {

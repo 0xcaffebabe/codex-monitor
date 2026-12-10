@@ -91,7 +91,8 @@ async function configureNotifications(
 }
 
 for (const fails of [false, true]) {
-  test(`Main Node publishes one visible ${fails ? 'mixed result' : 'success'} after both executions end`, async ({
+  test(fails ? 'Main Node keeps child failures and approvals independent of unwatched main replies'
+    : 'Main Node sends two main replies while their shared execution is still running', async ({
     page,
     monitor,
     local,
@@ -149,7 +150,7 @@ for (const fails of [false, true]) {
       updated.set(messageId, JSON.parse(JSON.parse(String(init?.body)).content));
       return Response.json({ code: 0 });
     };
-    const { admin, rpc: callMcp } = await configureNotifications(
+    const { admin, rpc } = await configureNotifications(
       page,
       local.id,
       monitor.url,
@@ -159,16 +160,16 @@ for (const fails of [false, true]) {
     // the runtime proof, configured workspace/project and exact session and turn.
     const parent = randomUUID();
     const key = randomBytes(32).toString('base64url');
-    const acts = new Map<string, { workspaceId: string; requestId: string }>();
+    const acts = new Map<string, { workspaceId: string; requestId: string; turnId: string }>();
     const mainCwd = (await local.control.projects())[0]!.path;
     const attest: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (input) => {
       const call = acts.get(input.callId ?? '');
       if (
         input.key !== key ||
         input.threadId !== ids.modern ||
-        input.turnId !== parent ||
         input.appendSessionId !== ids.modern ||
         !call ||
+        call.turnId !== input.turnId ||
         call.workspaceId !== input.workspaceId ||
         call.requestId !== input.requestId
       )
@@ -180,8 +181,6 @@ for (const fails of [false, true]) {
       };
     };
     Object.assign(local.control, { mainNodeMcpOrigin: attest });
-    const rpc = (tool: string, args: object, callId?: string) =>
-      callMcp(tool, args, callId ? { key, callId, turnId: parent } : undefined);
     const latest = (peer: typeof left) =>
       String(
         peer.data.hist
@@ -199,6 +198,17 @@ for (const fails of [false, true]) {
       peer.data.hist
         .prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=? AND turn_id=?')
         .run(state, now, ids.modern, turnId);
+    };
+    const finishParent = (turnId: string, ordinal: number, reply: string) => {
+      const endedAt = Math.floor(Date.now() / 1000);
+      local.data.hist
+        .prepare('INSERT INTO thread_turns VALUES (?,?,?,?,?,?)')
+        .run(ids.modern, turnId, ordinal, 'completed', endedAt, endedAt);
+      local.data.hist
+        .prepare('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)')
+        .run(ids.modern, turnId, randomUUID(), ordinal, endedAt * 1000,
+          JSON.stringify({ type: 'agentMessage', text: reply, phase: 'final' }), null, null);
+      return endedAt;
     };
     for (const peer of [left, right]) {
       const original = peer.control.send.bind(peer.control);
@@ -223,10 +233,10 @@ for (const fails of [false, true]) {
           })
         ).ok(),
       ).toBe(true);
-    const dispatch = async (peer: typeof left, nextTurn: boolean) => {
+    const dispatch = async (peer: typeof left, nextTurn: boolean, turnId = parent) => {
       const callId = randomUUID();
       const requestId = randomUUID();
-      acts.set(callId, { workspaceId: peer.id, requestId });
+      acts.set(callId, { workspaceId: peer.id, requestId, turnId });
       const args = {
         workspaceId: peer.id,
         sessionId: ids.modern,
@@ -234,18 +244,18 @@ for (const fails of [false, true]) {
         nextTurn,
         prompt: '等待测试结束',
       };
-      const result = await rpc('append_message', args, callId);
+      const origin = { key, callId, turnId };
+      const result = await rpc('append_message', args, origin);
       expect(result?.state).toBe(nextTurn ? 'queued' : 'succeeded');
-      expect(await rpc('append_message', args, callId)).toMatchObject({ requestId });
+      expect(await rpc('append_message', args, origin)).toMatchObject({ requestId });
       return { workspaceId: peer.id, requestId };
     };
     const leftRequest = await dispatch(left, false);
     const rightRequest = await dispatch(right, true);
     const leftTurn = latest(left);
-    local.data.hist
-      .prepare('INSERT INTO thread_turns VALUES (?,?,?,?,?,NULL)')
-      .run(ids.modern, parent, 20, 'inProgress', Math.floor(Date.now() / 1000));
-    finish(local, parent);
+    const firstReply = '第一轮主回复，执行还在继续。';
+    const firstEndedAt = finishParent(parent, 20, firstReply);
+    const followUp = randomUUID();
     const service = monitor.service;
     const cards = (workspace: string, turnId: string) =>
       [...sent].filter(([, { body }]) => {
@@ -256,13 +266,36 @@ for (const fails of [false, true]) {
     const parentNotice = notices
       .locator('article')
       .filter({ hasText: '开发 codex-monitor 实时监控' });
+    const noticeForTurn = (turnId: string) => parentNotice.filter({
+      has: page.locator(`a[href*="result=${turnId}"]`),
+    });
     await expect
       .poll(() =>
         service.auth.db.prepare('SELECT 1 FROM main_node_task_reports WHERE turn_id=?').get(parent),
       )
       .toBeTruthy();
     await expect(parentNotice).toHaveCount(0);
-    expect(cards(local.id, parent)).toHaveLength(0);
+    const expectMainReply = async (turnId: string, endedAt: number, reply: string) => {
+      await expect.poll(() => cards(local.id, turnId).length).toBe(1);
+      const card = cards(local.id, turnId)[0]![1];
+      expect(card.header?.template).toBe('purple');
+      expect(card.body.elements[0]?.content).toContain(reply);
+      expect(card.body.elements[0]?.content).toContain(new Date(endedAt * 1000).toLocaleTimeString(
+        'zh-CN', { timeZone: 'Asia/Shanghai', hour12: false },
+      ));
+    };
+    if (!fails) {
+      await expectMainReply(parent, firstEndedAt, firstReply);
+      const followUpRequest = await dispatch(left, false, followUp);
+      expect((await rpc('get_request_receipt', followUpRequest)).turnId).toBe(leftTurn);
+      await expect.poll(() => Math.floor(Date.now() / 1000)).toBeGreaterThan(firstEndedAt);
+      const nextReply = '第二轮主回复，已追加到同一执行轮次。';
+      const secondEndedAt = finishParent(followUp, 21, nextReply);
+      await expectMainReply(followUp, secondEndedAt, nextReply);
+      expect(await left.control.state('', ids.modern)).toMatchObject({ status: 'active', turnId: leftTurn });
+      expect(cards(left.id, leftTurn)).toHaveLength(0);
+      await expect(parentNotice).toHaveCount(0);
+    }
 
     if (fails) {
       // The history fixture stores whole seconds, while a manual watch starts in milliseconds.
@@ -273,8 +306,9 @@ for (const fails of [false, true]) {
     finish(left, leftTurn);
     await expect(notices.getByRole('link', { name: '查看已完成会话：子会话甲' })).toBeVisible();
     await expect.poll(() => cards(left.id, leftTurn)[0]?.[1].header?.template).toBe('grey');
-    await expect(parentNotice).toHaveCount(0);
-    expect(cards(local.id, parent)).toHaveLength(0);
+    if (!fails) await expect(noticeForTurn(followUp).getByText('任务已完成')).toBeVisible();
+    await expect(noticeForTurn(parent)).toHaveCount(0);
+    expect(cards(local.id, parent)).toHaveLength(fails ? 0 : 1);
 
     // This target's active turn predates the queued delivery. Its completion
     // retains the ordinary policy and leaves the parent waiting for the next turn.
@@ -315,14 +349,10 @@ for (const fails of [false, true]) {
         approval.abort();
       }
     }
-    await expect(parentNotice).toHaveCount(0);
-    expect(cards(local.id, parent)).toHaveLength(0);
+    await expect(noticeForTurn(parent)).toHaveCount(0);
     finish(right, rightTurn, fails ? 'failed' : 'completed');
 
-    await expect(parentNotice.getByText(fails ? '任务失败' : '任务已完成')).toBeVisible();
-    await expect
-      .poll(() => cards(local.id, parent)[0]?.[1].header?.template)
-      .toBe(fails ? 'red' : 'purple');
+    await expect(noticeForTurn(parent).getByText(fails ? '任务失败' : '任务已完成')).toBeVisible();
     await expect
       .poll(() => cards(right.id, rightTurn)[0]?.[1].header?.template)
       .toBe(fails ? 'red' : 'grey');
@@ -332,12 +362,11 @@ for (const fails of [false, true]) {
       const params = new URL(issue!, monitor.url).searchParams;
       expect(params.get('workspace')).toBe(right.id);
       expect(params.get('result')).toBe(rightTurn);
-      expect(cards(local.id, parent)[0]![1].body.elements[0]!.content).toContain(
-        'result=' + rightTurn,
-      );
     }
-    await expect(parentNotice).toHaveCount(1);
-    expect(cards(local.id, parent)).toHaveLength(1);
+    await service.notifications.poll();
+    expect(cards(local.id, parent)).toHaveLength(fails ? 0 : 1);
+    expect(cards(local.id, followUp)).toHaveLength(fails ? 0 : 1);
+    expect(cards(left.id, leftTurn)).toHaveLength(1);
     expect((await rpc('get_request_receipt', leftRequest)).turnId).toBe(leftTurn);
 
     if (!fails) {
@@ -378,12 +407,12 @@ for (const fails of [false, true]) {
           service.notifications.completions.pendingId(left.id + ':' + ids.modern + ':' + leftTurn),
         )
         .toBeUndefined();
-      await expect(parentNotice).toHaveCount(1);
+      await expect(noticeForTurn(parent)).toHaveCount(1);
     }
   });
 }
 
-test('a managed create after two rejected appends publishes the same successful resume on Web and Lark', async ({
+test('a managed create after two rejected appends sends the original reply and the final resume on Lark', async ({
   page,
   monitor,
   local,
@@ -561,17 +590,16 @@ test('a managed create after two rejected appends publishes the same successful 
   expect(href).toBeTruthy();
   expect(new URL(href!, monitor.url).searchParams.get('result')).toBe(resumedTurn);
   const parentCards = () => cards.filter(({ header }) => header?.title.content.includes(title));
-  await expect.poll(() => parentCards().length).toBe(1);
-  const [card] = parentCards();
-  expect.soft(card!.header).toMatchObject({
-    template: 'purple',
-    title: {
-      content: expect.stringContaining(title + ' · 已结束'),
-    },
-  });
-  expect(card!.body.elements[0]?.content).toContain('result=' + resumedTurn);
-  expect.soft(JSON.stringify(card)).not.toMatch(/子任务未成功|投递失败 ·/);
-  expect(JSON.stringify(card)).not.toContain(ids.legacy);
+  await expect.poll(() => parentCards().length).toBe(2);
+  for (const turnId of [parent, resumedTurn]) {
+    const card = parentCards().find(({ body }) => body.elements[0]?.content?.includes('result=' + turnId));
+    expect(card?.header).toMatchObject({
+      template: 'purple',
+      title: { content: expect.stringContaining(title + ' · 已结束') },
+    });
+    expect.soft(JSON.stringify(card)).not.toMatch(/子任务未成功|投递失败 ·/);
+    expect(JSON.stringify(card)).not.toContain(ids.legacy);
+  }
   for (const [i, append] of failedAppends.entries())
     expect(await rpc('get_request_receipt', append)).toEqual(failedReceipts[i]);
 });

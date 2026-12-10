@@ -185,17 +185,19 @@ export class MainNodeTasks {
   defer(workspace: Workspace, report: BrowserTurnEnd, larkGeneration?: number) {
     const turn = { workspaceId: workspace.id, sessionId: report.sessionId, turnId: report.turnId };
     const root = this.root(turn);
+    const resume = root.turnId !== turn.turnId || root.sessionId !== turn.sessionId;
     if (
-      root.turnId === turn.turnId &&
-      root.sessionId === turn.sessionId &&
+      !resume &&
       !this.dispatches(root).length &&
       !this.managed.notificationBatches(root).length &&
       !this.resolveManager?.(root.workspaceId, root.sessionId)
     )
-      return false;
-    if (!this.waits.outcome(turn)) return false;
+      return;
+    if (!this.waits.outcome(turn)) return;
+    const deferred = resume ? 'resume' : 'origin';
+    const generation = resume ? larkGeneration : undefined;
     const resolved = this.result(root);
-    if (resolved && (resolved.turnId !== turn.turnId || larkGeneration === undefined)) return true;
+    if (resolved && (resolved.turnId !== turn.turnId || generation === undefined)) return deferred;
     const { sessionId, turnId, title, project, occurredAt } = report;
     const event: TurnEndEvent =
       report.kind === 'session.completed'
@@ -213,12 +215,27 @@ export class MainNodeTasks {
         turnId,
         workspace.name,
         JSON.stringify(event),
-        larkGeneration === undefined
+        generation === undefined
           ? null
           : JSON.stringify(report.kind === 'session.interrupted' ? event : report),
-        larkGeneration ?? null,
+        generation ?? null,
       );
-    return true;
+    return deferred;
+  }
+
+  /** Move pre-upgrade origin payloads to the delivery queue in the caller's transaction. */
+  recoverOriginLark(release: (workspace: Workspace, event: TurnEndEvent, generation: number) => void) {
+    const reports = this.db.prepare(`SELECT rowid, workspace_id AS workspaceId, workspace_name AS workspaceName,
+      lark_event AS larkEvent, lark_generation AS generation FROM main_node_task_reports
+      WHERE turn_id=root_turn_id AND lark_generation IS NOT NULL
+        AND json_extract(lark_event,'$.sessionId')=session_id`).all() as {
+      rowid: number; workspaceId: string; workspaceName: string; larkEvent: string; generation: number;
+    }[];
+    const clear = this.db.prepare('UPDATE main_node_task_reports SET lark_event=NULL,lark_generation=NULL WHERE rowid=?');
+    for (const { rowid, workspaceId, workspaceName, larkEvent, generation } of reports) {
+      release({ id: workspaceId, name: workspaceName }, JSON.parse(larkEvent) as TurnEndEvent, generation);
+      clear.run(rowid);
+    }
   }
 
   /** The caller records both channel releases and commits before exposing the browser snapshot. */
@@ -244,12 +261,13 @@ export class MainNodeTasks {
       const report = select.get(...address(root), result.turnId) as Report | undefined;
       if (!report) continue;
       if (!previous) finish.run(...address(root), JSON.stringify(result));
+      const finalResume = result.turnId !== root.turnId || result.origin !== undefined;
       const decision = release({
         workspace: { id: root.workspaceId, name: report.workspaceName },
         event: JSON.parse(report.event) as TurnEndEvent,
         result,
         browser: !previous,
-        ...(report.larkEvent &&
+        ...(finalResume && report.larkEvent &&
           report.larkGeneration !== null && {
             lark: {
               event: JSON.parse(report.larkEvent) as TurnEndEvent,
