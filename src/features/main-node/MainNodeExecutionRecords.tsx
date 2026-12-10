@@ -11,6 +11,7 @@ import { ContextUsageRing } from '../control/ContextUsageRing';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import { ExecutionCount, type ExecutionCountProps } from './ExecutionCount';
+import { executionBindingLabel } from './execution-delivery';
 import { executionDetailScope, useExecutionInteraction, useMainNodeExecutions, type ExecutionSelection } from './useMainNodeExecutions';
 
 const unavailable = {
@@ -24,6 +25,7 @@ const deliveryStatus = {
   failed: '投递失败',
   cancelled: '投递已取消',
   offline: '目标节点离线，投递待确认',
+  queued: '消息排队中',
   unconfirmed: '投递待确认',
 };
 
@@ -140,6 +142,8 @@ export function MainNodeExecutionRecords({
                 ? pendingStatus(target.session.interaction) ?? session?.status
                 : session?.status;
               const title = session?.title || `目标会话 ${sessionId.slice(0, 8)}`;
+              const label = executionBindingLabel(binding);
+              const previous = binding?.state !== 'turn' ? binding?.previousTurn?.activity : undefined;
               const updatedAt = session?.updatedAt ?? 0;
               const lastActive = new Date(updatedAt);
               const rounds = new Set(dispatches?.flatMap(({ turnId }) => turnId ? [turnId] : [])).size;
@@ -176,8 +180,7 @@ export function MainNodeExecutionRecords({
                           {state === 'source-offline' || target.state !== 'available'
                             ? '上次会话状态'
                             : '会话状态'}
-                          {binding?.state === 'historical' ? '历史关联' :
-                            binding?.state === 'syncing' ? '轮次同步中' : status && <Status status={status} />}
+                          {label ?? (status && <Status status={status} />)}
                         </span>
                         {lastActive.getTime() > 0 && (
                           <time
@@ -189,6 +192,7 @@ export function MainNodeExecutionRecords({
                         )}
                       </div>
                     )}
+                    {previous && <div className="main-node-record-session"><span>上次确认轮次 <Status status={previous.status} /></span></div>}
                     <div className="main-node-record-context">
                       {context?.percent != null
                         ? <ContextUsageRing context={context} showPercent />

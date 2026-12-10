@@ -26,7 +26,7 @@ import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import type { installAttentionRoute } from './attention-route.js';
 import {
-  executionBinding, executionKey, executionTurn, groupExecutionDispatches, installWorkspaceExecutionTurns,
+  confirmedExecutionTurn, executionBinding, executionKey, executionTurn, groupExecutionDispatches, installWorkspaceExecutionTurns,
   processSummary, readExecutionTurns, type ExecutionGateway, type Grant, type OverviewDispatch,
 } from './main-node-execution-turns.js';
 import {
@@ -651,7 +651,7 @@ export function installMainNodeExecutionRoute(
     const grouped = groupExecutionDispatches(dispatches);
     for (const [parent, children] of grouped) {
       const addresses = new Map((targets[parent] ?? []).map((address) => [executionKey(address), address]));
-      for (const [key, { result }] of children) {
+      for (const [key, { latest: { result } }] of children) {
         if (result.deliveryState === 'succeeded' && result.sessionId) addresses.set(key, [result.workspaceId, result.sessionId]);
       }
       targets[parent] = [...addresses.values()];
@@ -866,7 +866,8 @@ export function installMainNodeExecutionRoute(
             if (result.deliveryState === 'succeeded' && result.sessionId) return [];
             const state = result.status === 'delivery_failed' ? 'failed' as const
               : result.status === 'cancelled' ? 'cancelled' as const
-              : result.status === 'offline' ? 'offline' as const : 'unconfirmed' as const;
+              : result.status === 'offline' ? 'offline' as const
+              : result.deliveryState === 'queued' ? 'queued' as const : 'unconfirmed' as const;
             return [{
               state, requestId: result.requestId, originTurnId, originSessionId,
               workspaceName: workspaces.get(result.workspaceId)?.name ?? result.workspaceId,
@@ -877,7 +878,7 @@ export function installMainNodeExecutionRoute(
       const grouped = groupExecutionDispatches(dispatches).get(id);
       const selected = links.map((entry) => grouped?.get(executionKey([entry.workspaceId, entry.sessionId])));
       const turns = await readExecutionTurns(gateway, authorize, selected.flatMap((dispatch) => {
-        const turn = dispatch && executionTurn(dispatch);
+        const turn = confirmedExecutionTurn(dispatch);
         return turn ? [turn] : [];
       }), targetSignal, true);
       const records = await Promise.all(

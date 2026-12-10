@@ -942,13 +942,19 @@ test('resuming a Monitor session restores its last confirmed permission without 
 
 test('existing desktop threads use the owner, and uncertain sends never fall back to a second writer', async () => {
   const f = fixture();
-  await f.control.send('context', 'desktop-thread', 'append');
+  assert.deepEqual(await f.control.send('context', 'desktop-thread', 'append'), {
+    threadId: 'desktop-thread', turnId: 'turn',
+  });
   assert.equal(f.ownerCalls[0][1], 'thread-follower-start-turn');
   assert.equal(f.ownerCalls[0][3], 2);
   assert.deepEqual(f.ownerCalls[0][2].turnStart.request.input, [
     { type: 'text', text: 'append', text_elements: [] },
   ]);
   assert.equal(f.calls.length, 0);
+  f.ownerReply = { result: { turn: { id: 'submission-id' } } };
+  assert.deepEqual(await f.control.send('context', 'desktop-thread', 'append'), {
+    threadId: 'desktop-thread', turnCandidateId: 'submission-id',
+  });
   f.ownerError = new ControlError('owner disappeared after dispatch', true, 409, 'no_owner');
   await assert.rejects(f.control.send('context', 'desktop-thread', 'append'));
   assert.equal(f.calls.length, 0, 'must not replay a possibly accepted input through CLI');

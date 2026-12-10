@@ -1170,6 +1170,66 @@ test('Main Node retains an explicit dispatch rejection if the caller credentials
   assert.deepEqual(new Set(notice?.mainNode?.issues), new Set(failedRequests));
 });
 
+test('verified Main Node appends default to the native channel and keep explicit desktop selection', async (t) => {
+  const app = await setup(t);
+  const main = await app.connect('fixture Main Node');
+  const worker = await app.connect('fixture desktop target');
+  const { token } = await app.issue();
+  const configured = await fetch(app.base + '/api/main-node', {
+    method: 'PUT',
+    headers: { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ workspaceId: main.workspaceId, projectId }),
+  });
+  assert.equal(configured.status, 200);
+  const target = { workspaceId: worker.workspaceId, sessionId: ids.modern };
+  const turnId = randomUUID();
+  const key = randomBytes(32).toString('base64url');
+  const requests = new Map<string, string>();
+  const proof: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (input) => {
+    if (input.key !== key || input.threadId !== ids.modern || input.turnId !== turnId ||
+        input.workspaceId !== target.workspaceId || input.appendSessionId !== target.sessionId ||
+        input.requestId !== requests.get(input.callId ?? '')) return;
+    return {
+      bound: true, cwd: main.project,
+      call: { readNetworkRequirements: async () => ({ requirements: null }) },
+    };
+  };
+  Object.assign(main.control, { mainNodeMcpOrigin: proof });
+  const latest = worker.local.hist.prepare(
+    'SELECT turn_id FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
+  );
+  const send = worker.control.send.bind(worker.control);
+  worker.control.send = async (...args) => {
+    const receipt = await send(...args);
+    return worker.control.lastSend.channel === 'desktop' ? receipt : {
+      ...receipt, turnId: String(latest.get(receipt.threadId)!.turn_id),
+    };
+  };
+
+  const upload = await app.call(token, 'upload_attachment', {
+    workspaceId: worker.workspaceId, requestId: randomUUID(), name: 'fixture.txt', type: 'text/plain',
+    contentBase64: Buffer.from('fixture attachment').toString('base64'),
+  });
+  const cases = [
+    { input: {}, expectedChannel: undefined },
+    { input: { attachments: [upload.attachment.id] }, expectedChannel: undefined },
+    { input: { channel: 'desktop' }, expectedChannel: 'desktop' },
+  ];
+  for (const { input, expectedChannel } of cases) {
+    const requestId = randomUUID(), callId = randomUUID();
+    requests.set(callId, requestId);
+    const response = await app.result(await app.rpc(token, 'tools/call', {
+      name: 'codex_monitor_append_message',
+      arguments: { ...target, requestId, prompt: 'fixture append', ...input },
+      _meta: { threadId: ids.modern, callId, 'x-codex-turn-metadata': { thread_id: ids.modern, turn_id: turnId } },
+    }, legacy, { [mainNodeOriginHeader]: main.workspaceId + '.' + key }));
+    assert.equal(response.structuredContent?.state, 'succeeded', JSON.stringify(response.content));
+    assert.equal(worker.control.lastSend.channel, expectedChannel);
+    assert.equal(response.structuredContent.turnId,
+      expectedChannel === 'desktop' ? undefined : latest.get(target.sessionId)!.turn_id);
+  }
+});
+
 test('Main Node keeps different messages and attachments as separate failures after an append retry', async (t) => {
   const app = await setup(t);
   const main = await app.connect('fixture Main Node');

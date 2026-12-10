@@ -61,6 +61,7 @@ const legacyReceipt = z.object({
   turnCandidateId: turnIdSchema.optional().catch(undefined),
   mode: receiptDetails.shape.mode,
   acceptedAt: receiptDetails.shape.acceptedAt,
+  queueCheckedAt: receiptDetails.shape.queueCheckedAt.catch(undefined),
   goalState: receiptDetails.shape.goalState,
   goalError: z.string().optional(),
   message: z.string().optional(),
@@ -551,7 +552,7 @@ export function createMcpWorkspace(
                     prompt,
                     literal: true,
                     ...settings,
-                    ...(!channel && !permissionMode && { channel: 'auto' }),
+                    ...(!channel && !permissionMode && !appendOrigin && { channel: 'auto' }),
                     ...(request.nextTurn && { nextTurn: true }),
                   },
                 );
@@ -568,7 +569,7 @@ export function createMcpWorkspace(
                 attachments: [],
               };
               const desktop =
-                operation === 'appendMessage' &&
+                operation === 'appendMessage' && !appendOrigin &&
                 (await gateway.larkReplyDesktopChannel(workspaceId, request.sessionId, signal));
               signal.throwIfAborted();
               if (!authorize()) return revoked();

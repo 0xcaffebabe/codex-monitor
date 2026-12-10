@@ -18,7 +18,7 @@ Codex 在审批被拒绝时可能返回 `user rejected MCP tool call`。若调�
 
 上传重试复用原工作空间、请求 ID、文件名、类型和内容。已保存的上传会返回原附件 ID，复用请求 ID 提交不同内容会报冲突。上传绑定、文件清理和附件重用遵循网页规则。上传、创建和追加分别使用各自的请求 ID。附件随消息受理后，移除接口会拒绝删除。
 
-创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`，默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。读取会话时，`codex_monitor_get_session` 的 `state: "syncing"` 表示本机会话索引正在同步。
+创建可选 `model`、`thinking`、`permissionMode`、`channel` 和 `asGoal: true`。追加可选前四项和 `nextTurn: true`。Server 核验为 Main Node 派发的追加默认走 Monitor 原生路径，由现有会话持有者接收并提供轮次回执。其他追加默认根据会话归属选择通道。`channel` 可显式指定 `desktop` 或 `monitor`，权限切换按现有 Monitor 通道限制执行。排队回执中的 `message` 会报告已确认的等待原因，可选 `queueCheckedAt` 为最近记录该原因的 Unix 毫秒时间。斜杠开头的追加内容按原文发送，执行命令使用 `codex_monitor_run_session_command`。读取会话时，`codex_monitor_get_session` 的 `state: "syncing"` 表示本机会话索引正在同步。
 
 ### 重命名会话
 

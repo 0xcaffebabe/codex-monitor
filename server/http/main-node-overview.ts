@@ -14,7 +14,7 @@ import {
 import type { Session } from '../../src/types.js';
 import type { MainNodeOwnership } from '../main-node-merge.js';
 import {
-  confirmed, executionBinding, executionKey, executionTurn, groupExecutionDispatches, readExecutionTurns,
+  confirmed, confirmedExecutionTurn, executionBinding, executionKey, groupExecutionDispatches, readExecutionTurns,
   rejected, turnKey, type ExecutionAddress, type ExecutionGateway, type Grant, type OverviewDispatch,
 } from './main-node-execution-turns.js';
 export type TargetSummary = Pick<MainNodeExecutionTarget, 'status'> & Partial<MainNodeExecutionTarget>;
@@ -105,7 +105,7 @@ export async function readMainNodeOverview({
   const links = parents.map((parent) => {
     const groupDispatches = byParent.get(parent.id) ?? [];
     const addresses = new Map((bindings.targets[parent.id] ?? []).map((address) => [executionKey(address), address]));
-    const results = grouped.get(parent.id) ?? new Map<string, OverviewDispatch>();
+    const results = grouped.get(parent.id);
     const outcomes = new Map<string, OverviewDispatch['result']>();
     for (const { result } of groupDispatches) {
       outcomes.set(deliveryKey(result), result);
@@ -120,8 +120,7 @@ export async function readMainNodeOverview({
   const nodes = new Set([target.workspaceId, ...addresses.map(([workspaceId]) => workspaceId)]);
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
   const exactTurns = links.flatMap(({ addresses, results }) => addresses.flatMap((address) => {
-    const dispatch = results.get(executionKey(address));
-    const exact = dispatch && executionTurn(dispatch);
+    const exact = confirmedExecutionTurn(results?.get(executionKey(address)));
     return exact ? [exact] : [];
   }));
   const [{ resolved, upgrades, missing }, observedBlockers, observedTurns] = await Promise.all([
@@ -142,7 +141,7 @@ export async function readMainNodeOverview({
       const key = executionKey([workspaceId, sessionId]);
       const workspace = workspaces.get(workspaceId);
       const summary = resolved.get(key);
-      const dispatch = results.get(key);
+      const dispatch = results?.get(key);
       const binding = executionBinding(dispatch, observedTurns);
       let childTarget: MainNodeOverviewChild['target'];
       if (!workspace) childTarget = { state: 'missing-workspace' };
@@ -159,7 +158,7 @@ export async function readMainNodeOverview({
       const blocker = admin && workspace?.online && binding.state === 'turn' && binding.managing &&
         binding.activity?.status === 'running' && (
           observedBlockers.get(turnKey({ workspaceId, sessionId, turnId: binding.turnId })) ??
-          (dispatch?.result.blocker && { kind: dispatch.result.blocker.kind })
+          (dispatch?.latest.result.blocker && { kind: dispatch.latest.result.blocker.kind })
         );
       return { workspaceId, sessionId, workspaceName: workspace?.name ?? null, target: childTarget, binding, blocker: blocker || undefined };
     });
@@ -185,13 +184,16 @@ export async function readMainNodeOverview({
     const count = bindings.counts[parent.id];
     const sourceAddresses = bindings.targets[parent.id] ?? [];
     const unresolved = bindings.unresolved[parent.id];
-    const unconfirmedDelivery = [...outcomes.values()].some((result) => !confirmed(result) && !rejected(result)) ||
+    const queuedDeliveries = [...outcomes.values()].filter(({ deliveryState }) => deliveryState === 'queued').length;
+    const unconfirmed = (result: OverviewDispatch['result']) =>
+      result.deliveryState !== 'queued' && !confirmed(result) && !rejected(result);
+    const unconfirmedDelivery = [...outcomes.values()].some(unconfirmed) ||
       !!unresolved?.some((address) => {
         const result = outcomes.get(executionKey(address));
-        return !result || (!confirmed(result) && !rejected(result));
+        return !result || unconfirmed(result);
       });
     const associationsComplete = bindings.state === 'available' && !!count && !count.limited &&
-      count.count === sourceAddresses.length && !!unresolved && !unconfirmedDelivery;
+      count.count === sourceAddresses.length && !!unresolved && !unconfirmedDelivery && !queuedDeliveries;
     const failures = [...outcomes.values()].filter(rejected);
     const deliveryFailure = failures.some(({ status }) => status === 'delivery_failed')
       ? 'failed'
@@ -227,7 +229,7 @@ export async function readMainNodeOverview({
         executionActivity: activity,
         managingSessionId: ownership?.origins(parent.id).length === 0 ? ownership.managerOf(parent.id) : undefined,
       },
-      children, active, blocker, pendingCount, matchedChild, associationsComplete, deliveryFailure, unconfirmedDelivery,
+      children, active, blocker, pendingCount, matchedChild, associationsComplete, deliveryFailure, unconfirmedDelivery, queuedDeliveries,
       managedWaiting, runningCount: runningChildren.length,
     });
   }
@@ -238,9 +240,10 @@ export async function readMainNodeOverview({
 
   const page = groups.slice(0, query.limit);
   const visibleAddresses: ExecutionAddress[] = page.map(({ parent }) => [target.workspaceId, parent.id]);
-  const visibleTurns = page.flatMap(({ children }) => children.flatMap(({ workspaceId, sessionId, binding }) =>
-    binding?.state === 'turn' ? [{ workspaceId, sessionId, turnId: binding.turnId }] : [],
-  ));
+  const visibleTurns = page.flatMap(({ children }) => children.flatMap(({ workspaceId, sessionId, binding }) => {
+    const turn = binding?.state === 'turn' ? binding : binding?.previousTurn;
+    return turn ? [{ workspaceId, sessionId, turnId: turn.turnId }] : [];
+  }));
   const progressDeadline = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
   const [activity, turnProgress] = await Promise.all([
     progress(visibleAddresses, progressDeadline),
@@ -251,10 +254,11 @@ export async function readMainNodeOverview({
     group.progress = parent?.latestActivity?.text;
     group.latestProcess = parent?.latestProcess;
     for (const { workspaceId, sessionId, binding } of group.children) {
-      if (binding?.state !== 'turn') continue;
-      const observed = turnProgress.get(turnKey({ workspaceId, sessionId, turnId: binding.turnId }));
+      const turn = binding?.state === 'turn' ? binding : binding?.previousTurn;
+      if (!turn) continue;
+      const observed = turnProgress.get(turnKey({ workspaceId, sessionId, turnId: turn.turnId }));
       if (observed)
-        binding.activity = { ...observed, status: binding.activity?.status ?? observed.status, updatedAt: binding.activity?.updatedAt ?? observed.updatedAt };
+        turn.activity = { ...observed, status: turn.activity?.status ?? observed.status, updatedAt: turn.activity?.updatedAt ?? observed.updatedAt };
     }
   }
   return { groups: page, counts, searchIncomplete };

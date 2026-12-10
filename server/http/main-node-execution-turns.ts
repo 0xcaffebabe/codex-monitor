@@ -28,28 +28,45 @@ export function executionTurn({ result }: OverviewDispatch): WorkspaceTurn | und
   if (confirmed(result) && sessionId && turnId) return { workspaceId, sessionId, turnId };
 }
 
-export function executionBinding(dispatch: OverviewDispatch | undefined, turns: Map<string, MainNodeExecutionTurn>): MainNodeExecutionBinding {
-  const turn = dispatch && executionTurn(dispatch);
-  if (!turn) {
-    const result = dispatch?.result;
-    const syncing = result && !rejected(result) &&
-      (result.status === 'pending_delivery' || result.deliveryState !== 'succeeded');
-    return { state: syncing ? 'syncing' : 'historical' };
-  }
+type ExecutionDispatches = { latest: OverviewDispatch; confirmedTurn?: OverviewDispatch };
+
+export function confirmedExecutionTurn(dispatches: ExecutionDispatches | undefined) {
+  const dispatch = dispatches?.confirmedTurn;
+  return dispatch && executionTurn(dispatch);
+}
+
+function executionActivity(dispatch: OverviewDispatch, turn: WorkspaceTurn, turns: Map<string, MainNodeExecutionTurn>) {
   const { status, finishedAt } = dispatch.result;
   const observation = turns.get(turnKey(turn));
   const terminal = status === 'completed' || status === 'failed' || status === 'interrupted';
-  const activity = terminal ? { ...observation, status, updatedAt: finishedAt ?? observation?.updatedAt } : observation;
-  return { state: 'turn', turnId: turn.turnId, managing: dispatch.managing !== false, activity };
+  return terminal ? { ...observation, status, updatedAt: finishedAt ?? observation?.updatedAt } : observation;
+}
+
+export function executionBinding(dispatches: ExecutionDispatches | undefined, turns: Map<string, MainNodeExecutionTurn>): MainNodeExecutionBinding {
+  if (!dispatches) return { state: 'historical' };
+  const { latest, confirmedTurn } = dispatches;
+  const turn = confirmedExecutionTurn(dispatches);
+  const activity = turn && confirmedTurn ? executionActivity(confirmedTurn, turn, turns) : undefined;
+  if (turn && latest === confirmedTurn)
+    return { state: 'turn', turnId: turn.turnId, managing: latest.managing !== false, activity };
+  const { status, deliveryState } = latest.result;
+  const syncing = status === 'pending_delivery' || deliveryState !== 'succeeded';
+  return {
+    state: syncing ? 'syncing' : 'historical',
+    delivery: deliveryState === 'succeeded' ? 'turn-unconfirmed' : deliveryState === 'queued' ? 'queued' : 'unconfirmed',
+    ...(turn && { previousTurn: { turnId: turn.turnId, activity } }),
+  };
 }
 
 export function groupExecutionDispatches(dispatches: OverviewDispatch[]) {
-  const parents = new Map<string, Map<string, OverviewDispatch>>();
+  const parents = new Map<string, Map<string, ExecutionDispatches>>();
   for (const dispatch of dispatches) {
     const { parentId, result } = dispatch;
     if (!result.sessionId || rejected(result)) continue;
-    const children = parents.get(parentId) ?? new Map<string, OverviewDispatch>();
-    children.set(executionKey([result.workspaceId, result.sessionId]), dispatch);
+    const children = parents.get(parentId) ?? new Map<string, ExecutionDispatches>();
+    const key = executionKey([result.workspaceId, result.sessionId]);
+    const confirmedTurn = executionTurn(dispatch) ? dispatch : children.get(key)?.confirmedTurn;
+    children.set(key, { latest: dispatch, confirmedTurn });
     parents.set(parentId, children);
   }
   return parents;

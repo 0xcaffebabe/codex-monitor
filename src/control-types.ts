@@ -77,9 +77,15 @@ export type MainNodeExecutionTurn = import('./types').SessionTurnActivity & {
   latestProcess?: import('./types').TimelineActivitySummary;
 };
 
+export type MainNodeExecutionDelivery = 'queued' | 'unconfirmed' | 'turn-unconfirmed';
+
 export type MainNodeExecutionBinding =
   | { state: 'turn'; turnId: string; managing: boolean; activity?: MainNodeExecutionTurn }
-  | { state: 'historical' | 'syncing' };
+  | {
+      state: 'historical' | 'syncing';
+      delivery?: MainNodeExecutionDelivery;
+      previousTurn?: { turnId: string; activity?: MainNodeExecutionTurn };
+    };
 
 export type MainNodeExecutionTarget = Pick<
   import('./types').Session,
@@ -117,7 +123,7 @@ export type MainNodeExecutions =
         requestId: string;
         originTurnId: string;
         originSessionId?: string;
-        state: 'failed' | 'cancelled' | 'offline' | 'unconfirmed';
+        state: 'failed' | 'cancelled' | 'offline' | 'queued' | 'unconfirmed';
       }[];
     }
   | MainNodeExecutionSourceUnavailable;
@@ -152,6 +158,7 @@ export type MainNodeOverviewGroup = {
   children: MainNodeOverviewChild[];
   associationsComplete: boolean;
   unconfirmedDelivery: boolean;
+  queuedDeliveries?: number;
   deliveryFailure?: 'failed' | 'cancelled';
   managedWaiting: boolean;
   active: boolean;
@@ -209,6 +216,7 @@ export type Receipt = {
   error?: string;
   goal?: SessionGoal | null;
   acceptedAt?: number;
+  queueCheckedAt?: number;
   goalObjective?: string;
   goalState?: 'pending' | 'saved' | 'failed' | 'unknown' | 'conflict';
   goalError?: string;

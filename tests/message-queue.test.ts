@@ -352,6 +352,8 @@ test('desktop messages wait for running monitor turns and handoff readiness, the
       await service.request(`/api/control/requests/${input.requestId}`)
     ).json();
     assert.equal(waiting.state, 'queued');
+    assert.equal(waiting.message, 'waiting for goal completion');
+    assert.ok(Number.isFinite(waiting.queueCheckedAt));
     assert.equal(control.sends, 0);
     ready = true;
     await until(

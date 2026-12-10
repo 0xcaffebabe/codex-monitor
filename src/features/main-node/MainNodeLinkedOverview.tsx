@@ -18,6 +18,7 @@ import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import type { RunningTask } from '../workspace/running-overview-model';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
+import { executionBindingLabel } from './execution-delivery';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
 import { isMainNodeSession } from './useMainNode';
 import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
@@ -330,12 +331,12 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   onToggle: () => void;
   onOpen: (anchor: HTMLButtonElement, eventId?: string) => void;
 }) {
-  const { parent, children, associationsComplete, unconfirmedDelivery, deliveryFailure, pendingCount } = group;
+  const { parent, children, associationsComplete, unconfirmedDelivery, queuedDeliveries, deliveryFailure, pendingCount } = group;
   const title = parent.title || '未命名会话';
   const display = mainNodeSessionPresentation(parent, parent.executionActivity);
   const links = children.length;
   const running = group.runningCount ?? 0;
-  const relation = unconfirmedDelivery ? '投递待确认' : !associationsComplete ? '执行关联同步中' :
+  const relation = unconfirmedDelivery ? '投递待确认' : !associationsComplete && !queuedDeliveries ? '执行关联同步中' :
     children.some(({ target }) => target.state === 'offline') ? '目标节点离线' :
     children.some(({ target }) => target.state !== 'available') ? '子会话状态待确认' : '';
   const failure = deliveryFailure === 'failed' ? '投递失败' : deliveryFailure === 'cancelled' ? '投递已取消' : '';
@@ -348,6 +349,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   const info = [
     links ? `${associationsComplete ? '' : '至少 '}${links} 个子会话` : associationsComplete && !failure && '无子会话',
     running ? `${running} 进行中` : '',
+    queuedDeliveries ? `${queuedDeliveries} 条消息排队中` : '',
   ].filter(Boolean);
   const locations = new Map<string, string>();
   for (const child of children) {
@@ -396,10 +398,13 @@ function ChildRow({ child, selected, onOpen }: {
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
   const activity = binding?.state === 'turn' ? binding.activity : undefined;
-  const state = binding?.state === 'historical' ? '历史关联' :
-    binding?.state === 'syncing' || !activity ? '轮次同步中' : undefined;
+  const previous = binding?.state !== 'turn' ? binding?.previousTurn?.activity : undefined;
+  const state = executionBindingLabel(binding);
+  const label = binding?.state !== 'turn' && binding?.delivery ? state : unavailable || state;
+  const previousProgress = previous && (previous.latestActivity?.text || statusProgress[previous.status]);
   const progress = blocker ? blockerReason(blocker) : activity?.latestActivity?.text ||
-    unavailable || (activity ? statusProgress[activity.status] : state ?? '等待同步会话状态');
+    unavailable || (previousProgress ? `上次确认轮次 · ${previousProgress}` :
+      activity ? statusProgress[activity.status] : state ?? '等待同步会话状态');
   const { label: location } = childLocation(child);
   return (
     <tr className="linked-overview-child" role="row" data-selected={selected}>
@@ -409,13 +414,13 @@ function ChildRow({ child, selected, onOpen }: {
             onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
         ) : <span title={title}>{title}</span>}
         <div className="linked-overview-meta">
-          {overviewStatus(blockerStatus(blocker) ?? activity?.status, blocker ? undefined : unavailable || state)}
+          {overviewStatus(blockerStatus(blocker) ?? activity?.status, blocker ? undefined : label)}
           <span className="linked-overview-location" title={location}>{location}</span>
         </div>
       </td>
       <OverviewCells progress={progress}
         process={activity?.latestProcess}
-        updatedAt={activity?.updatedAt} onOpen={onOpen} />
+        updatedAt={(activity ?? previous)?.updatedAt} onOpen={onOpen} />
     </tr>
   );
 }
@@ -443,8 +448,9 @@ function MainNodeOverviewDetail({
   const parent = workspaceId === target.workspaceId && parentId === sessionId;
   const currentBinding = group?.children.find((child) => child.workspaceId === workspaceId && child.sessionId === sessionId)?.binding;
   const savedBinding = selection.binding;
-  const binding = savedBinding?.state === 'turn' && currentBinding?.state === 'turn' && savedBinding.turnId === currentBinding.turnId
-    ? currentBinding : savedBinding;
+  const binding = savedBinding?.state === 'turn' &&
+    (currentBinding?.state !== 'turn' || savedBinding.turnId !== currentBinding.turnId)
+    ? savedBinding : currentBinding ?? savedBinding;
   const detail = useSessionDetail(sessionId, workspaceId, {
     poll: true, enabled: online && enabled, turnId: binding?.state === 'turn' ? binding.turnId : undefined,
   });

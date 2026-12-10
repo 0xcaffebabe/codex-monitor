@@ -13,7 +13,7 @@ import { projectPathKey } from './main-node-permissions.js';
 
 const waitingMessage = '消息已排队，等待上下文压缩结束后自动发送。';
 const desktopWaitingMessage = '桌面通道消息已排队，等待当前执行结束后交接桌面。';
-const nextTurnWaitingMessage = 'Lark 回复已排队，等待当前轮次结束后开始新一轮。';
+const nextTurnWaitingMessage = '消息已排队，等待当前轮次结束后开始新一轮。';
 
 /** Only queued inputs can be resumed. A dispatched input always needs a definite receipt. */
 export class MessageQueue {
@@ -207,7 +207,7 @@ export class MessageQueue {
       .prepare(
         "UPDATE control_requests SET state='queued',result_json=? WHERE id=? AND state IN ('queued','pending')",
       )
-      .run(JSON.stringify({ threadId, message }), requestId);
+      .run(JSON.stringify({ threadId, message, queueCheckedAt: Date.now() }), requestId);
   }
   private async deliver(threadId: string) {
     if (this.closed) return;
@@ -351,10 +351,16 @@ export class MessageQueue {
     // A remote client must confirm the server's current account permission before dispatch.
     // A broken connection throws and leaves an unclaimed input queued until reconnect.
     const userId = String(row.user_id);
-    const allowed = resumeProject
-      ? projectPathKey(current.cwd) === projectPathKey(resumeProject) &&
-        await this.authorizeResume?.(requestId, threadId, userId)
-      : !this.authorizeUser || await this.authorizeUser(userId);
+    let allowed: boolean | undefined;
+    try {
+      allowed = resumeProject
+        ? projectPathKey(current.cwd) === projectPathKey(resumeProject) &&
+          await this.authorizeResume?.(requestId, threadId, userId)
+        : !this.authorizeUser || await this.authorizeUser(userId);
+    } catch {
+      if (!this.closed) this.waiting(requestId, threadId, '暂时无法向 Server 复核发送授权，消息保留在队列中。');
+      return;
+    }
     if (this.closed) return;
     if (!allowed) {
       this.finish(requestId, 'failed', {

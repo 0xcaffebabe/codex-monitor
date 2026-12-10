@@ -165,6 +165,7 @@ export const receiptDetails = z.strictObject({
   state: z.enum(['queued', 'pending', 'succeeded', 'failed', 'unknown', 'cancelled']),
   mode: z.enum(['create', 'append', 'start', 'interrupt', 'compact', 'help', 'goal']).optional(),
   acceptedAt: z.number().optional(),
+  queueCheckedAt: z.number().int().nonnegative().optional(),
   goalState: z.enum(['pending', 'saved', 'unknown', 'failed', 'conflict']).optional(),
   goalError: z.string().max(500).optional(),
   message: z.string().max(500).optional(),

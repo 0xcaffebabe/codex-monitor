@@ -590,7 +590,13 @@ export class NativeDesktopControl implements DesktopControl {
           throw new ControlError('桌面发送回执无效，请检查原请求，勿重复发送。', true, 502);
         // Older App Servers can return a submission ID when steering. Confirm it
         // against that exact turn in history or a live observation.
-        return { threadId, turnCandidateId: receipt.result.turn.id };
+        const turnId = receipt.result.turn.id;
+        try {
+          if (this.options.activity(threadId)?.turnId === turnId) return { threadId, turnId };
+        } catch {
+          // The native receipt remains valid when local history cannot be read.
+        }
+        return { threadId, turnCandidateId: turnId };
       } catch (error) {
         if (!noOwner(error)) throw error;
       }
