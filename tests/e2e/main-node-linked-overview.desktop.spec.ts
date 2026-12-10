@@ -1,7 +1,10 @@
+import { randomUUID } from 'node:crypto';
+import type { MainNodeOverviewPage } from '../../src/control-types.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
-  approvalReason, exactTurn, expectOverviewWidth, overviewUI, progressText, setupLinkedOverview, titles,
+  approvalReason, exactTurn, expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth,
+  overviewUI, progressText, setupLinkedOverview, titles,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
@@ -10,6 +13,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   page, local, monitor, signedIn: _signedIn,
 }, info) => {
   test.setTimeout(60000);
+  await page.setViewportSize({ width: 1340, height: 820 });
   const fixture = await setupLinkedOverview({ page, local, monitor }, '/main-code', 102);
   const overview = overviewUI(page);
   const details: string[] = [];
@@ -29,7 +33,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(overview.filters.getByRole('button', { name: '进行中 1', exact: true })).toBeVisible();
   await expect(overview.filters.getByRole('button', { name: '已归档 103', exact: true })).toBeVisible();
   await expect(overview.list.locator('tbody').first()).toContainText(titles.parent);
-  await expect(parent).toContainText('2 个子会话');
+  await expect(parent).toContainText('4 个子会话');
   await expect(parent).toContainText('1 待处理');
   await expect(parent.getByText('进行中', { exact: true })).toBeVisible();
   await expect(parent.getByText('主轮次已结束，托管等待子会话', { exact: true })).toBeVisible();
@@ -42,7 +46,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   const parentTitle = await parent.getByRole('button', { name: titles.parent, exact: true }).boundingBox();
   const childTitle = await runner.getByRole('button', { name: titles.running, exact: true }).boundingBox();
   expect(childTitle!.x - parentTitle!.x).toBeGreaterThan(8);
-  await expect(overview.row(titles.noChildren)).toContainText('无子会话');
+  await expectLinkedLocations(overview, true);
   const pending = overview.row(titles.pendingDelivery);
   await expect(pending).toContainText('投递待确认');
   await expect(pending.getByText('已完成', { exact: true })).toHaveCount(0);
@@ -53,13 +57,25 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(overview.detail).toHaveCount(0);
   expect(details).toEqual([]);
   expect(recordsRead).toEqual([]);
-  await expectOverviewWidth(page, 1440);
-  await captureMainNodeList(page, info, 'main-node-linked-overview-1440');
+  const headers = overview.list.getByRole('columnheader');
+  const expectTableLayout = async (name: string) => {
+    await expect(headers).toHaveText(['会话', '最新进展', '最近活动']);
+    const widths = await headers.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
+    expect(widths[1]).toBeGreaterThan(widths[0]);
+    await info.attach(name, { body: JSON.stringify(widths), contentType: 'application/json' });
+    await expectOverviewRowLayout(parent);
+    await expectOverviewRowLayout(runner);
+    await expectOverviewWidth(page, 1340);
+  };
+  await expectTableLayout('full-table-column-widths');
+  await captureMainNodeList(page, info, 'main-node-linked-overview-1340');
 
   await parent.getByRole('button', { name: titles.parent, exact: true }).click();
   await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
   await expect(overview.list).toBeVisible();
   expect(details.every((entry) => entry.endsWith(`/${local.id}/sessions/${ids.modern}`))).toBe(true);
+  await parent.getByRole('button', { name: /执行过程/ }).click();
+  await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-1"]') })).toBeVisible();
   await overview.detail.getByRole('button', { name: '子会话', exact: true }).click();
   const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
   const runningRecord = records.locator('.main-node-record').filter({ hasText: titles.running });
@@ -76,9 +92,16 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(allow).toBeVisible();
   expect(details.some((entry) => entry.endsWith(`/${fixture.reviewer.id}/sessions/${ids.modern}`))).toBe(true);
   expect(details.some((entry) => entry.endsWith(`/${fixture.runner.id}/sessions/${ids.modern}`))).toBe(false);
-  await expectOverviewWidth(page, 1440);
-  await captureMainNodeList(page, info, 'main-node-linked-detail-1440');
+  await expectTableLayout('table-column-widths-with-detail');
+  await captureMainNodeList(page, info, 'main-node-linked-detail-1340');
+  await page.setViewportSize({ width: 1120, height: 820 });
+  await expectOverviewRowLayout(parent);
+  await expectOverviewRowLayout(runner);
+  await expectOverviewWidth(page, 1120);
+  await page.setViewportSize({ width: 1340, height: 820 });
   await parent.getByRole('button', { name: /^折叠/ }).click();
+  await expect(runner).toHaveCount(0);
+  await expectLinkedLocations(overview, false);
   await allow.click();
   await expect(fixture.approve).resolves.toMatchObject({ action: 'accept' });
   await fixture.runner.stop();
@@ -86,8 +109,9 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(overview.filters.getByRole('button', { name: '待处理 0', exact: true })).toBeVisible();
   await expect(parent.getByRole('button', { name: /^展开/ })).toHaveAttribute('aria-expanded', 'false');
   await parent.getByRole('button', { name: /^展开/ }).click();
-  const offline = overview.list.getByRole('row').filter({ hasText: '目标节点离线' }).filter({ hasText: 'mac-mini 构建节点' });
-  await expect(offline).toBeVisible();
+  const offline = parent.locator('..').locator('.linked-overview-child').filter({ hasText: '目标节点离线' });
+  await expect(offline.locator('.linked-overview-location')).toHaveText(Array(3).fill('mac-mini 构建节点'));
+  await expect(parent.getByText('mac-mini 构建节点', { exact: true })).toHaveCount(1);
   await fixture.runner.start();
   await expect(runner).toBeVisible();
   await overview.row(titles.failedDelivery).getByRole('button', { name: titles.failedDelivery }).click();
@@ -108,7 +132,71 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(overview.row(titles.archivedChild)).toBeVisible();
   await expect(overview.filters.getByRole('button', { name: '已归档 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(overview.search).toBeFocused();
-  await captureMainNodeList(page, info, 'main-node-linked-archive-search-1440');
+  await captureMainNodeList(page, info, 'main-node-linked-archive-search-1340');
+});
+
+test('Main Node overview sorts parents by user sends before pagination and preserves child order', async ({
+  page, local, monitor, signedIn: _signedIn,
+}) => {
+  test.setTimeout(60000);
+  local.data.state.prepare("UPDATE threads SET history_mode='paginated' WHERE id=?").run(ids.legacy);
+  const { runner, revision } = await setupLinkedOverview({ page, local, monitor }, '/main-code');
+  const overview = overviewUI(page);
+  await overview.open();
+  const parent = overview.row(titles.parent);
+  const parentTitles = overview.list.locator('.linked-overview-parent .linked-overview-title');
+  const children = parent.locator('..').locator('.linked-overview-child .linked-overview-title');
+  await expect(parentTitles.first()).toHaveText(titles.parent);
+  await expect(children).toHaveCount(4);
+  const childOrder = await children.allTextContents();
+  const other = overview.row(titles.noChildren);
+  await other.getByRole('button', { name: titles.noChildren, exact: true }).click();
+  await expect(overview.detail.getByRole('heading', { name: titles.noChildren })).toBeVisible();
+  const message = '用户确认下一步，请继续核对发布结果。';
+  await overview.detail.getByRole('textbox', { name: '发送给 Codex 的消息' }).fill(message);
+  await overview.detail.getByRole('button', { name: '发送消息', exact: true }).click();
+  await expect.poll(() => local.control.sends).toBe(1);
+  await expect(parentTitles.first()).toHaveText(titles.noChildren);
+  const parentOrder = await parentTitles.allTextContents();
+  const token = await page.evaluate(() => localStorage.getItem('codex-monitor.auth.v1') ?? sessionStorage.getItem('codex-monitor.auth.v1'));
+  const response = await page.request.get('/api/main-node/' + revision + '/overview?limit=1', {
+    headers: { Authorization: 'Bearer ' + token },
+  });
+  expect(response.ok()).toBe(true);
+  const firstPage = await response.json() as MainNodeOverviewPage;
+  expect(firstPage.groups.map(({ parent }) => parent.id)).toEqual([ids.legacy]);
+
+  const activityAt = Date.now();
+  local.data.hist.prepare('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)').run(
+    ids.modern, exactTurn, 'sort-tool', 100, activityAt,
+    JSON.stringify({ type: 'commandExecution', status: 'completed', command: 'fixture sort tool' }),
+    activityAt, activityAt,
+  );
+  local.data.hist.prepare("UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE thread_id=?").run(ids.modern);
+  local.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(activityAt, ids.modern);
+  await expect(parent.locator('time')).toHaveAttribute('datetime', new Date(activityAt).toISOString());
+  await expect(parentTitles).toHaveText(parentOrder);
+
+  const childProgress = '执行节点已重新核对报告预览。';
+  runner.data.append(childProgress);
+  await expect(overview.row(titles.running)).toContainText(childProgress);
+  await expect(parentTitles).toHaveText(parentOrder);
+  await expect(children).toHaveText(childOrder);
+
+  // Store the same notice shape as the managed queue uses for an automatic follow-up.
+  const notice = JSON.stringify({
+    type: 'codex_monitor.main_node_resume', version: 1, batchId: randomUUID(), requestId: randomUUID(),
+    reason: 'all_terminal', requests: [],
+  }) + '\n请读取本次批次。';
+  await local.control.send('', ids.modern, notice);
+  await expect(parent).toContainText('主轮次已结束，托管等待子会话');
+  await expect(parentTitles).toHaveText(parentOrder);
+  await expect(children).toHaveText(childOrder);
+  await overview.filters.getByRole('button', { name: /^待处理/ }).click();
+  await expect(parentTitles).toHaveText([titles.parent]);
+  await overview.filters.getByRole('button', { name: /^进行中/ }).click();
+  await expect(parentTitles).toHaveText([titles.parent]);
+  await expect(children).toHaveText(childOrder);
 });
 
 test('Main Node overview distinguishes loading, empty data and an unsuccessful read', async ({

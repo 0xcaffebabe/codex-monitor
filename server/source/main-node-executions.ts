@@ -9,12 +9,14 @@ import { createKeyedExecutor } from '../keyed-executor.js';
 import type { RolloutStore } from './rollouts.js';
 import { completeRolloutLines } from './rollout-lines.js';
 import type { InternalSession } from './session.js';
+import { rolloutUserMessageTime } from './user-message-time.js';
 
 const MAX_REQUESTS_PER_SESSION = 4096;
 const MAX_SESSIONS = 12;
 const MAX_COUNT_SNAPSHOTS = 1024;
 const MAX_CACHED_TARGETS_PER_SESSION = 128;
-const MAX_RECORD_BYTES = 1024 * 1024;
+const MAX_DELIVERY_RECORD_BYTES = 1024 * 1024;
+const MAX_ROLLOUT_RECORD_BYTES = 8_000_000;
 const workspaceId = z.string().regex(/^[A-Za-z0-9_-]{1,100}$/);
 const requestAddress = z.object({ workspaceId, requestId: z.uuid() });
 const receipt = requestAddress.extend({
@@ -63,6 +65,7 @@ type Snapshot = RolloutVersion & {
   offset: number;
   attempts: Map<string, Attempt>;
   limited: boolean;
+  lastUserMessageAt?: number;
 };
 type ExecutionTargets = [workspaceId: string, sessionId: string][];
 type RequestAddress = [workspaceId: string, requestId: string];
@@ -70,16 +73,24 @@ type ExecutionSummary = {
   count: MainNodeExecutionCount;
   targets?: ExecutionTargets;
   unresolved?: RequestAddress[];
+  lastUserMessageAt?: number;
 };
 
-function collect(snapshot: Snapshot, threadId: string, line: string) {
-  if (!line.includes('"item_completed"') || !line.includes('"McpToolCall"')) return;
+function collect(snapshot: Snapshot, threadId: string, line: string, withinDeliveryLimit: boolean) {
+  const delivery = withinDeliveryLimit && line.includes('"item_completed"') && line.includes('"McpToolCall"');
+  const userMessage = line.includes('"user"') || /"user_?message"/iu.test(line);
+  if (!delivery && !userMessage) return;
   let record: unknown;
   try {
     record = JSON.parse(line);
+    if (userMessage) {
+      const at = rolloutUserMessageTime(record, threadId);
+      if (at && at > (snapshot.lastUserMessageAt ?? 0)) snapshot.lastUserMessageAt = at;
+    }
   } catch {
     return;
   }
+  if (!delivery) return;
   const parsed = event.safeParse(record);
   if (!parsed.success || parsed.data.payload.thread_id !== threadId) return;
   const { item, turn_id: originTurnId } = parsed.data.payload;
@@ -150,7 +161,7 @@ function groupDeliveries(attempts: Map<string, Attempt>, includeDispatches = fal
   return [...links.values()];
 }
 
-/** Cache only validated delivery IDs and timestamps from one source rollout. */
+/** Cache validated delivery IDs and the last user message timestamp from each source rollout. */
 export class MainNodeExecutionReader {
   private cache = new Map<string, Snapshot>();
   private summaries = new Map<string, { version: RolloutVersion; summary: ExecutionSummary }>();
@@ -203,11 +214,12 @@ export class MainNodeExecutionReader {
         this.summaries.set(session.id, cached);
         return cached.summary;
       }
-      const { count, links, unresolved } = await this.readSnapshot(session.id, version, signal);
+      const { snapshot, count, links, unresolved } = await this.readSnapshot(session.id, version, signal);
       return {
         count,
         targets: includeTargets ? executionTargets(links) : undefined,
         unresolved: includeUnresolved ? unresolved : undefined,
+        lastUserMessageAt: snapshot.lastUserMessageAt,
       };
     });
   }
@@ -238,11 +250,12 @@ export class MainNodeExecutionReader {
           file,
           snapshot.offset,
           size,
-          MAX_RECORD_BYTES,
+          MAX_ROLLOUT_RECORD_BYTES,
           signal,
         )) {
-          if (!row.line && row.bytes > MAX_RECORD_BYTES) snapshot.limited = true;
-          collect(snapshot, id, row.line);
+          const withinDeliveryLimit = row.bytes <= MAX_DELIVERY_RECORD_BYTES;
+          if (!withinDeliveryLimit) snapshot.limited = true;
+          collect(snapshot, id, row.line, withinDeliveryLimit);
           snapshot.offset = row.next;
         }
       } catch (error) {
@@ -275,6 +288,7 @@ export class MainNodeExecutionReader {
         count,
         targets,
         unresolved: unresolved.length <= MAX_CACHED_TARGETS_PER_SESSION ? unresolved : undefined,
+        lastUserMessageAt: snapshot.lastUserMessageAt,
       },
     });
     return { snapshot, links, count, unresolved };

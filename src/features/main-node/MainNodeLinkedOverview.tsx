@@ -192,7 +192,7 @@ export function MainNodeLinkedOverview({
                 <table className="linked-overview-table" aria-label="任务全览会话" role="table">
                   <thead role="rowgroup">
                     <tr role="row">
-                      {['会话', '状态', '节点／项目', '最新进展', '最近活动'].map((title) =>
+                      {['会话', '最新进展', '最近活动'].map((title) =>
                         <th scope="col" role="columnheader" key={title}>{title}</th>)}
                     </tr>
                   </thead>
@@ -202,7 +202,7 @@ export function MainNodeLinkedOverview({
                     const openGroup = group.matchedChild || (expanded[id] ?? (!parent.archived && (group.active || group.pendingCount > 0)));
                     return (
                       <tbody key={id} role="rowgroup">
-                        <ParentRow group={group} node={parentName} expanded={openGroup}
+                        <ParentRow group={group} expanded={openGroup}
                           selected={selection?.parentId === id && selection?.sessionId === id &&
                             selection.workspaceId === target.workspaceId}
                           onToggle={() => setExpanded((previous) => ({ ...previous, [id]: !openGroup }))}
@@ -274,6 +274,15 @@ function overviewStatus(status: DisplayStatus | undefined, label?: string) {
   return label ? <span className="linked-overview-status">{label}</span> : status && <Status status={status} />;
 }
 
+function childLocation({ workspaceId, workspaceName, target }: MainNodeOverviewChild) {
+  const node = workspaceName ?? workspaceId;
+  const project = target.state === 'available' ? target.session.project : '';
+  return {
+    key: JSON.stringify([workspaceId, project]),
+    label: project ? `${node} · ${project}` : node,
+  };
+}
+
 function blockerStatus(blocker?: MainNodeOverviewBlocker) {
   if (blocker) return blocker.kind === 'approval' ? 'pending-approval' : 'pending-input';
 }
@@ -288,15 +297,13 @@ function RecentActivity({ value }: { value?: number }) {
     : <span aria-label="最近活动未知">—</span>;
 }
 
-function OverviewCells({ status, location, progress, process, updatedAt, onOpen }: {
-  status: ReactNode; location: string; progress: string; updatedAt?: number;
+function OverviewCells({ progress, process, updatedAt, onOpen }: {
+  progress: string; updatedAt?: number;
   process?: TimelineActivitySummary;
   onOpen: (anchor: HTMLButtonElement, eventId: string) => void;
 }) {
   return (
     <>
-      <td role="cell" className="linked-overview-state">{status}</td>
-      <td role="cell" className="linked-overview-location" title={location}><span>{location}</span></td>
       <td role="cell" className="linked-overview-progress">
         <span title={progress}>{progress}</span>
         {process && (
@@ -316,9 +323,8 @@ function OverviewCells({ status, location, progress, process, updatedAt, onOpen 
   );
 }
 
-function ParentRow({ group, node, expanded, selected, onToggle, onOpen }: {
+function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   group: MainNodeOverviewGroup;
-  node: string;
   expanded: boolean;
   selected: boolean;
   onToggle: () => void;
@@ -343,6 +349,11 @@ function ParentRow({ group, node, expanded, selected, onToggle, onOpen }: {
     links ? `${associationsComplete ? '' : '至少 '}${links} 个子会话` : associationsComplete && !failure && '无子会话',
     running ? `${running} 进行中` : '',
   ].filter(Boolean);
+  const locations = new Map<string, string>();
+  for (const child of children) {
+    const { key, label } = childLocation(child);
+    locations.set(key, label);
+  }
   return (
     <tr className="linked-overview-parent" role="row" data-selected={selected}>
       <td className="linked-overview-name" role="cell">
@@ -356,17 +367,21 @@ function ParentRow({ group, node, expanded, selected, onToggle, onOpen }: {
         <div>
           <button type="button" className="linked-overview-title" title={title}
             aria-current={selected ? 'true' : undefined} onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
-          {(!!info.length || pendingCount > 0) && (
-            <p className="linked-overview-group-meta">
-              {info.map((text, index) => <Fragment key={index}>{index > 0 && ' · '}{text}</Fragment>)}
-              {pendingCount > 0 && <strong>{info.length ? ' · ' : ''}{pendingCount} 待处理</strong>}
-            </p>
-          )}
+          <div className="linked-overview-meta">
+            {overviewStatus(group.active ? display.status : blockerStatus(group.blocker) ?? display.status, state)}
+            {(!!info.length || pendingCount > 0) && (
+              <span className="linked-overview-group-meta">
+                {info.map((text, index) => <Fragment key={index}>{index > 0 && ' · '}{text}</Fragment>)}
+                {pendingCount > 0 && <strong>{info.length ? ' · ' : ''}{pendingCount} 待处理</strong>}
+              </span>
+            )}
+            {[...locations].map(([key, label]) => (
+              <span className="linked-overview-location" title={label} key={key}>{label}</span>
+            ))}
+          </div>
         </div>
       </td>
-      <OverviewCells status={overviewStatus(group.active ? display.status : blockerStatus(group.blocker) ?? display.status, state)}
-        location={[node, parent.project].filter(Boolean).join(' · ')} progress={progress} updatedAt={display.updatedAt}
-        process={group.latestProcess} onOpen={onOpen} />
+      <OverviewCells progress={progress} updatedAt={display.updatedAt} process={group.latestProcess} onOpen={onOpen} />
     </tr>
   );
 }
@@ -376,7 +391,7 @@ function ChildRow({ child, selected, onOpen }: {
   selected: boolean;
   onOpen: (anchor: HTMLButtonElement, eventId?: string) => void;
 }) {
-  const { workspaceId, workspaceName, sessionId, target, blocker, binding } = child;
+  const { workspaceName, sessionId, target, blocker, binding } = child;
   const session = target.state === 'available' ? target.session : undefined;
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
@@ -385,6 +400,7 @@ function ChildRow({ child, selected, onOpen }: {
     binding?.state === 'syncing' || !activity ? '轮次同步中' : undefined;
   const progress = blocker ? blockerReason(blocker) : activity?.latestActivity?.text ||
     unavailable || (activity ? statusProgress[activity.status] : state ?? '等待同步会话状态');
+  const { label: location } = childLocation(child);
   return (
     <tr className="linked-overview-child" role="row" data-selected={selected}>
       <td className="linked-overview-name" role="cell">
@@ -392,11 +408,12 @@ function ChildRow({ child, selected, onOpen }: {
           <button type="button" className="linked-overview-title" title={title} aria-current={selected ? 'true' : undefined}
             onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
         ) : <span title={title}>{title}</span>}
+        <div className="linked-overview-meta">
+          {overviewStatus(blockerStatus(blocker) ?? activity?.status, blocker ? undefined : unavailable || state)}
+          <span className="linked-overview-location" title={location}>{location}</span>
+        </div>
       </td>
-      <OverviewCells status={overviewStatus(blockerStatus(blocker) ?? activity?.status,
-        blocker ? undefined : unavailable || state)}
-        location={[workspaceName ?? workspaceId, session?.project].filter(Boolean).join(' · ')}
-        progress={progress}
+      <OverviewCells progress={progress}
         process={activity?.latestProcess}
         updatedAt={activity?.updatedAt} onOpen={onOpen} />
     </tr>

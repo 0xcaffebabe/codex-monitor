@@ -45,7 +45,7 @@ export function useTimeline({
     [olderFailed, setOlderFailed] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null),
     bottomRef = useRef<HTMLDivElement>(null),
-    lastId = useRef('');
+    positionedSessionId = useRef('');
   const scrollLock = useRef(false);
   const previousScrollTop = useRef(0);
   const touchY = useRef<number | null>(null);
@@ -69,6 +69,7 @@ export function useTimeline({
     setOlderFailed(false);
     olderRequest.current = null;
     olderScroll.current = null;
+    positionedSessionId.current = '';
     scrollLock.current = false;
     previousScrollTop.current = 0;
     touchY.current = null;
@@ -113,7 +114,7 @@ export function useTimeline({
   }
   function readOlderFromInput(target: EventTarget | null) {
     const el = scrollRef.current;
-    if (!visible || !el || lastId.current !== session?.id || scrollLock.current) return;
+    if (!visible || !el || positionedSessionId.current !== session?.id || scrollLock.current) return;
     // Let a nested tool/code panel consume its own upward scroll first.
     for (
       let node = target instanceof Element ? target : null;
@@ -173,15 +174,19 @@ export function useTimeline({
   useEffect(() => {
     if (!session?.id || !visible || !focusAnchor || !onLoadAnchor || !historyEnabled) return;
     const controller = new AbortController();
+    const releaseFocus = () => {
+      scrollLock.current = false;
+      if (positionedSessionId.current !== session.id) setFollow(true);
+    };
     scrollLock.current = true;
     setFollow(false);
     void onLoadAnchor(focusAnchor, controller.signal).then((eventId) => {
       if (controller.signal.aborted) return;
       if (eventId) setJumpTarget(eventId);
-      else scrollLock.current = false;
+      else releaseFocus();
     }, (error: Error) => {
       if (controller.signal.aborted) return;
-      scrollLock.current = false;
+      releaseFocus();
       focusError.current(error.message);
     });
     return () => {
@@ -201,20 +206,22 @@ export function useTimeline({
     }
     const anchor = group ?? target;
     scroll.scrollTop += anchor.getBoundingClientRect().top - scroll.getBoundingClientRect().top;
+    positionedSessionId.current = session?.id ?? '';
+    previousScrollTop.current = scroll.scrollTop;
     setJumpTarget('');
     requestAnimationFrame(() => {
       scrollLock.current = false;
     });
-  }, [eventPrefix, jumpTarget, page]);
+  }, [eventPrefix, jumpTarget, page, session?.id]);
   useEffect(() => {
     if (visible && follow && page) {
       const frame = requestAnimationFrame(() => {
         if (scrollLock.current) return;
         scrollRef.current?.scrollTo({
           top: scrollRef.current.scrollHeight,
-          behavior: !embedded && lastId.current === session?.id ? 'smooth' : 'instant',
+          behavior: !embedded && positionedSessionId.current === session?.id ? 'smooth' : 'instant',
         });
-        lastId.current = session?.id || '';
+        positionedSessionId.current = session?.id || '';
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -238,7 +245,7 @@ export function useTimeline({
       const el = scrollRef.current;
       if (
         el &&
-        lastId.current === session.id &&
+        positionedSessionId.current === session.id &&
         !scrollLock.current &&
         el.clientHeight &&
         (el.scrollHeight <= el.clientHeight || !page.events.length || (!follow && el.scrollTop <= 80))
@@ -330,7 +337,7 @@ export function useTimeline({
         const bottomGap = el.scrollHeight - el.scrollTop - el.clientHeight;
         setFollow(!readingOlder && bottomGap < 140);
         if (
-          lastId.current === session?.id &&
+          positionedSessionId.current === session?.id &&
           nearTop &&
           (!follow || bottomGap >= 140) &&
           !olderFailed &&

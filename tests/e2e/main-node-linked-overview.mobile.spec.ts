@@ -1,5 +1,7 @@
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
-import { expectOverviewWidth, overviewUI, setupLinkedOverview, titles } from './main-node-linked-overview-fixture.js';
+import {
+  expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, overviewUI, setupLinkedOverview, titles,
+} from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 
 for (const { width, height, route } of [
@@ -19,6 +21,9 @@ for (const { width, height, route } of [
     await expect(parent.getByText('进行中', { exact: true })).toBeVisible();
     await expect(approval.getByText('待审批', { exact: true })).toBeVisible();
     await expect(overview.row(titles.running)).toBeVisible();
+    await expectLinkedLocations(overview, true);
+    await expectOverviewRowLayout(parent);
+    await expectOverviewRowLayout(approval);
     await expectOverviewWidth(page, width);
     await captureMainNodeList(page, info, `main-node-linked-overview-${width}`);
 
@@ -35,6 +40,7 @@ for (const { width, height, route } of [
     await expect(approval.getByRole('button', { name: titles.approval })).toBeFocused();
     await parent.getByRole('button', { name: /^折叠/ }).tap();
     await expect(approval).toHaveCount(0);
+    await expectLinkedLocations(overview, false);
     await overview.filters.getByRole('button', { name: /^已归档/ }).tap();
     await overview.search.fill('历史验收');
     const history = overview.row('历史验收 012').getByRole('button');

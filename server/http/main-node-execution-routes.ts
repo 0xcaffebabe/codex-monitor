@@ -55,6 +55,7 @@ const sourceCountQuery = idsQuery.extend({
   project,
   includeTargets: z.literal('1').optional(),
   includeUnresolved: z.literal('1').optional(),
+  includeLastUserMessages: z.literal('1').optional(),
 });
 const targetBatchQuery = idsQuery.extend({
   includeProject: z.literal('1').optional(),
@@ -77,7 +78,13 @@ const sourceCounts = z.strictObject({
   ),
   targets: z.record(validSessionId, z.array(address).max(4096)).optional(),
   unresolved: z.record(validSessionId, z.array(address).max(4096)).optional(),
+  lastUserMessages: z.record(validSessionId, z.number().positive().max(8.64e15)).optional(),
 });
+type BindingOptions = {
+  includeTargets?: boolean;
+  includeUnresolved?: boolean;
+  includeLastUserMessages?: boolean;
+};
 const link = z.strictObject({
   workspaceId,
   sessionId: z.uuid(),
@@ -198,7 +205,11 @@ export function installWorkspaceExecutionRoutes(
       const query = sourceCountQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行记录计数参数无效。', 400);
       return source.mainNodeExecutionBatch(
-        query.data.ids, query.data.project, signal, !!query.data.includeTargets, !!query.data.includeUnresolved,
+        query.data.ids, query.data.project, signal, {
+          includeTargets: !!query.data.includeTargets,
+          includeUnresolved: !!query.data.includeUnresolved,
+          includeLastUserMessages: !!query.data.includeLastUserMessages,
+        },
       );
     }),
   );
@@ -510,16 +521,19 @@ export function installMainNodeExecutionRoute(
     source: ReturnType<typeof sourceForRevision>,
     ids: string[],
     signal: AbortSignal,
-    includeTargets: boolean,
-    includeUnresolved = false,
-  ): Promise<ExecutionBindings> {
+    { includeTargets, includeUnresolved, includeLastUserMessages }: BindingOptions,
+  ) {
     const { saved, authorize, confirm, sourceWorkspace } = source;
     const workspace = sourceWorkspace();
     const needTargets = includeTargets;
     const counts: Record<string, MainNodeExecutionCount> = {};
     const targets: Record<string, ExecutionAddress[]> = {};
     const unresolved: Record<string, ExecutionAddress[]> = {};
-    const result = (state: ExecutionBindings['state']): ExecutionBindings => ({ state, counts, targets, unresolved });
+    const lastUserMessages: Record<string, number> = {};
+    const result = (state: ExecutionBindings['state']) => ({
+      bindings: { state, counts, targets, unresolved },
+      lastUserMessages,
+    });
     if (!workspace) return result('source-unavailable');
     if (!workspace.online) return result('source-offline');
 
@@ -527,12 +541,17 @@ export function installMainNodeExecutionRoute(
       const query = new URLSearchParams({ project: saved.projectPath, ids: batch.join(',') });
       if (includeTargets) query.set('includeTargets', '1');
       if (includeUnresolved) query.set('includeUnresolved', '1');
+      if (includeLastUserMessages) query.set('includeLastUserMessages', '1');
       const response = await gateway.requestJson(
         saved.workspaceId, authorize, 'GET', `${countRoute}?${query}`, undefined, signal,
       );
       confirm();
       if (!sourceWorkspace()?.online) return 'source-offline';
       if (response.status === 404) return 'source-upgrade';
+      if (response.status === 400 && includeLastUserMessages) {
+        includeLastUserMessages = false;
+        return read(batch);
+      }
       if (response.status === 400 && includeUnresolved) {
         includeUnresolved = false;
         return read(batch);
@@ -553,6 +572,8 @@ export function installMainNodeExecutionRoute(
         if (parsed.data.counts[id]) counts[id] = parsed.data.counts[id];
         if (parsed.data.targets?.[id]) targets[id] = parsed.data.targets[id];
         if (parsed.data.unresolved?.[id]) unresolved[id] = parsed.data.unresolved[id];
+        const lastUserMessage = parsed.data.lastUserMessages?.[id];
+        if (lastUserMessage !== undefined) lastUserMessages[id] = lastUserMessage;
       }
       return 'available';
     };
@@ -591,17 +612,21 @@ export function installMainNodeExecutionRoute(
 
   async function readManagementBindings(
     source: ReturnType<typeof sourceForRevision>, ids: string[], signal: AbortSignal,
-    ownership: MainNodeOwnership | undefined, includeTargets: boolean, includeUnresolved = false,
+    ownership: MainNodeOwnership | undefined, options: BindingOptions,
   ) {
     const transferred = ownership?.hasTransfers;
     const origins = transferred ? [...new Set(ids.flatMap((id) => ownership.origins(id)))] : ids;
-    const bindings = await readBindings(source, origins, signal, includeTargets || !!transferred, includeUnresolved);
-    const originalDispatches = (transferred || includeUnresolved || includeTargets)
+    const bindingIds = transferred && options.includeLastUserMessages ? [...origins, ...ids] : origins;
+    const { bindings, lastUserMessages } = await readBindings(source, bindingIds, signal, {
+      ...options, includeTargets: options.includeTargets || !!transferred,
+    });
+    const originalDispatches = (transferred || options.includeUnresolved || options.includeTargets)
       ? overview.dispatches(source.saved.workspaceId, origins)
       : [];
     const dispatches = transferred ? managedDispatches(ownership, originalDispatches) : originalDispatches;
     return {
       bindings: transferred ? managedBindings(ownership, ids, bindings, dispatches) : bindings,
+      lastUserMessages,
       dispatches,
       origins,
     };
@@ -616,7 +641,7 @@ export function installMainNodeExecutionRoute(
     ownership = overview.ownership?.(source.saved),
   ): Promise<MainNodeExecutionCounts> {
     const { bindings: { counts, state, targets }, dispatches } =
-      await readManagementBindings(source, ids, signal, ownership, includeActivity);
+      await readManagementBindings(source, ids, signal, ownership, { includeTargets: includeActivity });
     if (ownership?.hasTransfers) for (const id of ids) {
       const manager = ownership.managerOf(id);
       if (manager !== id) counts[id] = { count: 0, limited: false, managingSessionId: manager };
@@ -738,7 +763,9 @@ export function installMainNodeExecutionRoute(
           throw new OperationError('主会话索引暂不可读。', 503);
       }
       const ownership = overview.ownership?.(source.saved);
-      const { bindings, dispatches, origins } = await readManagementBindings(source, ids, signal, ownership, true, true);
+      const { bindings, lastUserMessages, dispatches, origins } = await readManagementBindings(source, ids, signal, ownership, {
+        includeTargets: true, includeUnresolved: true, includeLastUserMessages: true,
+      });
       const originalWaiting = overview.waiting(source.saved, origins);
       const waiting = new Map<string, Set<string>>();
       for (const [origin, children] of originalWaiting) {
@@ -749,7 +776,7 @@ export function installMainNodeExecutionRoute(
       }
       const role = source.authorize()?.user.role;
       const page = await readMainNodeOverview({
-        gateway, authorize: source.authorize, target: source.saved, parents, bindings, dispatches, waiting,
+        gateway, authorize: source.authorize, target: source.saved, parents, bindings, lastUserMessages, dispatches, waiting,
         ownership,
         query: parsed.data, signal,
         summaries: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'summary'),

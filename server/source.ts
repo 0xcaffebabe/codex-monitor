@@ -24,6 +24,7 @@ import { ComputerUseReader } from './source/computer-use.js';
 import { MainNodeExecutionReader } from './source/main-node-executions.js';
 import type { SessionScope } from './session-scope.js';
 import { historyTurnTiming } from './source/turn-timing.js';
+import { historyUserMessageTime } from './source/user-message-time.js';
 
 export { validId } from './source/session.js';
 /** Coordinates metadata, persisted history and rollout readers. */
@@ -142,25 +143,38 @@ export class CodexSource {
     ids: string[],
     project: string,
     signal: AbortSignal,
-    includeTargets = false,
-    includeUnresolved = false,
+    { includeTargets, includeUnresolved, includeLastUserMessages }: {
+      includeTargets?: boolean;
+      includeUnresolved?: boolean;
+      includeLastUserMessages?: boolean;
+    } = {},
   ) {
     const counts: Record<string, MainNodeExecutionCount> = {};
     const targets: Record<string, [string, string][]> = {};
     const unresolved: Record<string, [string, string][]> = {};
+    const lastUserMessages: Record<string, number> = {};
     for (const session of await this.getMany(ids)) {
       signal.throwIfAborted();
       if (session.cwd !== project || session.subagent) continue;
       const summary = await this.executionReader.summary(
-        session, signal, includeTargets, includeUnresolved,
+        session, signal, !!includeTargets, !!includeUnresolved,
       ).catch(() => null);
       signal.throwIfAborted();
+      if (includeLastUserMessages) {
+        const at = latestActivityTimestamp(summary?.lastUserMessageAt, historyUserMessageTime(this.databases, session));
+        if (at) lastUserMessages[session.id] = at;
+      }
       if (!summary) continue;
       counts[session.id] = summary.count;
       if (includeTargets && summary.targets) targets[session.id] = summary.targets;
       if (includeUnresolved && summary.unresolved) unresolved[session.id] = summary.unresolved;
     }
-    return { counts, targets: includeTargets ? targets : undefined, unresolved: includeUnresolved ? unresolved : undefined };
+    return {
+      counts,
+      targets: includeTargets ? targets : undefined,
+      unresolved: includeUnresolved ? unresolved : undefined,
+      lastUserMessages: includeLastUserMessages ? lastUserMessages : undefined,
+    };
   }
   usageSessions() {
     return this.index.usageSessions();

@@ -11,7 +11,7 @@ import { MonitorClient } from '../server/client/connection.js';
 import { requestGuard } from '../server/http/security.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { CodexSource } from '../server/source.js';
-import type { MainNodeExecutions, MainNodeSettings } from '../src/control-types.js';
+import type { MainNodeExecutions, MainNodeOverviewPage, MainNodeSettings } from '../src/control-types.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import {
   appendContextUsage,
@@ -167,6 +167,64 @@ async function until(check: () => boolean) {
   }
 }
 
+test('execution batches project actual user message times from SQLite and append-only rollouts', async (t) => {
+  const data = fixture();
+  const source = new CodexSource(data.home);
+  t.after(() => {
+    source.close();
+    data.close();
+    rmSync(data.root, { recursive: true, force: true });
+  });
+  const modern = executionLog(data.home);
+  const legacy = executionLog(data.home, ids.legacy);
+  const project = (await source.get(ids.modern))!.cwd;
+  data.state.prepare('UPDATE threads SET cwd=? WHERE id=?').run(project, ids.legacy);
+  await source.refresh(true);
+  const read = async () => (await source.mainNodeExecutionBatch(
+    [ids.modern, ids.legacy, ids.child], project, new AbortController().signal, { includeLastUserMessages: true },
+  )).lastUserMessages;
+  const resume = '{"type":"codex_monitor.main_node_resume","version":1}\n请读取本次批次。';
+  const environment = '<environment_context>\n<cwd>/fixture</cwd>\n</environment_context>';
+  const context = '# AGENTS.md instructions for /fixture\n<INSTRUCTIONS>\nRead project notes.\n</INSTRUCTIONS>\n' + environment;
+  const record = (at: number, type: string, payload: object) => ({
+    type, timestamp: new Date(at).toISOString(), payload,
+  });
+  const message = (at: number, content: unknown) =>
+    record(at, 'response_item', { type: 'message', role: 'user', content });
+
+  writeFileSync(modern, '');
+  writeFileSync(legacy, '');
+  appendExecutions(data.home, ids.legacy,
+    message(1000, [{ type: 'input_text', text: '真实用户消息' }]),
+    record(4000, 'event_msg', { type: 'user_message', message: resume }),
+    message(5000, [{ type: 'input_text', text: context }]),
+    record(6000, 'event_msg', { type: 'user_message', thread_id: ids.archived, message: '其他会话' }),
+    message(7000, '请继续执行本会话当前的持续目标，并在完成后按目标规则确认结果。'),
+  );
+  const item = (type: string, content: unknown) => JSON.stringify({ type, content });
+  data.hist.prepare("UPDATE thread_items SET created_at_ms=? WHERE item_id='user-1'").run(2000);
+  const live = data.hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?)');
+  live.run(ids.modern, 'live-user', 10, 3000, item('userMessage', [{ type: 'text', text: '实际追加' }]));
+  live.run(ids.modern, 'live-context', 11, 5000, item('userMessage', environment));
+  live.run(ids.modern, 'live-resume', 12, 6000, item('user_message', resume));
+  live.run(ids.modern, 'live-tool', 13, 7000, item('commandExecution', '工具输出'));
+  assert.deepEqual(await read(), { [ids.modern]: 3000, [ids.legacy]: 1000 });
+
+  // Appending a partial record must wait for its closing line. An image-only send still counts.
+  const attachment = JSON.stringify(message(8000, [
+    { type: 'input_image', image_url: 'data:image/png;base64,' + 'A'.repeat(1024 * 1024) },
+  ]));
+  appendFileSync(legacy, attachment.slice(0, -1));
+  assert.deepEqual(await read(), { [ids.modern]: 3000, [ids.legacy]: 1000 });
+  appendFileSync(legacy, attachment.slice(-1) + '\n');
+  assert.deepEqual(await read(), { [ids.modern]: 3000, [ids.legacy]: 8000 });
+
+  // A rewrite drops the old checkpoint. User text after an environment envelope counts.
+  writeFileSync(legacy, JSON.stringify(message(4000, environment + '\n请复核附件。')) + '\n');
+  data.hist.exec('DROP TABLE thread_realtime_items');
+  assert.deepEqual(await read(), { [ids.modern]: 2000, [ids.legacy]: 4000 });
+});
+
 test('Main Node execution API enforces the configured source and obtains a scoped target summary', async (t) => {
   const main = fixture(),
     worker = fixture();
@@ -178,6 +236,11 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const context = { usedTokens: 48_000, limitTokens: 120_000, percent: 40 };
   main.state.prepare('UPDATE threads SET cwd=?,updated_at_ms=? WHERE id=?')
     .run(sourceProject, parentUpdatedAt, ids.modern);
+  const fallbackCreation = Math.floor(parentUpdatedAt / 1000) - 60;
+  const fallback = main.state.prepare('UPDATE threads SET cwd=?,created_at=?,updated_at_ms=?,archived=1 WHERE id=?');
+  fallback.run(sourceProject, fallbackCreation, parentUpdatedAt - 60000, ids.archived);
+  fallback.run(sourceProject, fallbackCreation, parentUpdatedAt + 30000, ids.outside);
+  writeFileSync(executionLog(main.home, ids.archived), '');
   main.hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=?')
     .run('completed', Math.floor(parentUpdatedAt / 1000), ids.modern);
   worker.state
@@ -254,6 +317,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const counts = `/api/main-node/${target!.revision}/execution-counts?ids=${ids.modern},${ids.legacy}`;
   const activity = `${counts}&includeActivity=1`;
   const parents = prefix.slice(0, -1);
+  const overviewRoute = '/api/main-node/' + target!.revision + '/overview?limit=2';
   const summaryPath = `/api/sessions/${ids.modern}/main-node-execution-target`;
   const activityPath = `${summaryPath}?includeUpdatedAt=1`;
   const previewPath = `${activityPath}&includeLatestActivity=1&includeContext=1`;
@@ -289,6 +353,9 @@ test('Main Node execution API enforces the configured source and obtains a scope
       404,
     );
   }
+  assert.equal((await get(
+    '/api/workspaces/' + from.workspace.id + '/sessions/main-node/execution-counts?ids=' + ids.modern + '&includeLastUserMessages=1',
+  )).status, 404);
   assert.equal(
     (await get(previewPath.replace('/api/', `/api/workspaces/${to.workspace.id}/`))).status,
     404,
@@ -433,6 +500,17 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(olderList.sessions[0].updatedAt, parentUpdatedAt);
   assert.deepEqual(olderList.sessions[0].executionActivity, active);
   oldSource.mock.restore();
+
+  const currentOverview = await (await get(overviewRoute)).json() as MainNodeOverviewPage;
+  assert.deepEqual(currentOverview.groups.map(({ parent }) => parent.id), [ids.modern, ids.archived]);
+  const oldTimeSource = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[0] === from.workspace.id && args[3].includes('includeLastUserMessages=1')
+      ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  const oldOverview = await (await get(overviewRoute)).json() as MainNodeOverviewPage;
+  assert.deepEqual(oldOverview.groups.map(({ parent }) => parent.id), [ids.archived, ids.outside]);
+  assert.equal(oldOverview.counts.running, 1);
+  oldTimeSource.mock.restore();
 
   // Older Clients ignore the new option. An invalid preview or time leaves the summary usable.
   for (const body of [

@@ -93,7 +93,8 @@ flowchart TD
 | 主题、布局、新建偏好 | 对应 hook / localStorage | 用户展示偏好，不是服务器业务事实 |
 | 当前列表/详情/查询/展开 | 对应 feature hooks / React | SSE 通知失效，HTTP 重新读取，取消过期请求 |
 | 全览面板与排序 | useRunningOverview / localStorage + React | 面板为本次访问状态。只有显式重排写持久排序，Main Node 排序与布局按用户和配置版本隔离 |
-| Main Node 主子会话全览 | main-node-overview / useMainNodeOverview | Server 合并中心投递回执和来源执行绑定，按组计算筛选与分页。浏览器管理筛选、展开和手机返回位置，正文随选中的详情挂载 |
+| Main Node 主子会话全览 | main-node-overview / useMainNodeOverview | Server 合并中心投递回执和来源执行绑定，按组筛选后以主会话自身的最后用户消息时间排序并分页。浏览器管理筛选、展开和手机返回位置，正文随选中的详情挂载 |
+| Main Node 全览用户消息时间 | CodexSource / SQLite 与执行绑定的增量 JSONL 快照 | 来源 Client 按配置项目及原会话投影时间。内部执行计数批次按需返回时间，旧 Client 缺少时间时用创建时间和会话 ID |
 | Main Node 各派发轮次的进展 | main-node-execution-turns / CodexSource | 目标 Client 按原精确轮次返回状态和进展摘要。全览、列表与分屏使用同一回执绑定。历史、审批与执行分组按原地址打开 |
 | Main Node 分屏与底栏运行入口 | useMainNodeRunningSessions / MainNodeOverview | 共用配置项目的运行查询与总数。分屏复用普通全览的面板跟踪，执行明细随记录窗口挂载与取消 |
 | 工作空间运行计数 | useWorkspaceRunningSessions / useSessionList | 共用全项目运行查询。成功结果提供分空间总数，未同步、离线或读取失败的空间显示未知 |

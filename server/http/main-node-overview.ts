@@ -80,13 +80,14 @@ type ReadSummaries = (addresses: ExecutionAddress[], signal: AbortSignal) => Pro
 }>;
 
 export async function readMainNodeOverview({
-  gateway, authorize, target, parents, bindings, dispatches, waiting, query, signal, summaries, progress, ownership,
+  gateway, authorize, target, parents, bindings, lastUserMessages, dispatches, waiting, query, signal, summaries, progress, ownership,
 }: {
   gateway: ExecutionGateway;
   authorize: Grant;
   target: MainNodeTarget;
   parents: Session[];
   bindings: ExecutionBindings;
+  lastUserMessages: Record<string, number>;
   dispatches: OverviewDispatch[];
   waiting: Map<string, Set<string>>;
   ownership?: MainNodeOwnership;
@@ -230,9 +231,10 @@ export async function readMainNodeOverview({
       managedWaiting, runningCount: runningChildren.length,
     });
   }
-  groups.sort((a, b) => Number(!!b.pendingCount) - Number(!!a.pendingCount) || Number(b.active) - Number(a.active) ||
-    mainNodeSessionPresentation(b.parent, b.parent.executionActivity).updatedAt -
-    mainNodeSessionPresentation(a.parent, a.parent.executionActivity).updatedAt);
+  const userMessageTime = (session: Session) => lastUserMessages[session.id] ?? session.createdAt;
+  groups.sort(({ parent: a }, { parent: b }) =>
+    userMessageTime(b) - userMessageTime(a) || b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+  );
 
   const page = groups.slice(0, query.limit);
   const visibleAddresses: ExecutionAddress[] = page.map(({ parent }) => [target.workspaceId, parent.id]);
