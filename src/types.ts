@@ -98,6 +98,7 @@ export type TimelineActivitySummary = {
   reasoning: number;
   failed: number;
   running: boolean;
+  timeRange?: { startAt: number; endAt: number };
 };
 
 export type TimelineAnchor = { eventId?: string; turnId?: string };
@@ -119,12 +120,23 @@ export function canGroupTimelineActivity(first: TimelineEvent, next: TimelineEve
 
 export function summarizeTimelineActivity(events: readonly TimelineEvent[]): TimelineActivitySummary {
   const tools = events.filter((event) => event.kind === 'tool');
+  let startAt = Infinity;
+  let endAt = 0;
+  for (const { timestamp, lastActivityAt } of events) {
+    if (timestamp > 0 && timestamp <= 8.64e15) {
+      startAt = Math.min(startAt, timestamp);
+      endAt = Math.max(endAt, timestamp);
+    }
+    if (lastActivityAt && lastActivityAt > 0 && lastActivityAt <= 8.64e15)
+      endAt = Math.max(endAt, lastActivityAt);
+  }
   return {
     eventId: events[0].id,
     tools: tools.length,
     reasoning: events.filter((event) => event.kind === 'reasoning').length,
     failed: tools.filter((event) => event.status === 'failed').length,
     running: tools.some(isToolRunning),
+    ...(endAt > 0 && { timeRange: { startAt: Math.min(startAt, endAt), endAt } }),
   };
 }
 

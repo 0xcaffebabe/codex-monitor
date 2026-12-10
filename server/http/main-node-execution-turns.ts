@@ -1,6 +1,7 @@
 import type { Express } from 'express';
 import { z } from 'zod';
 import type { MainNodeExecutionBinding, MainNodeExecutionTurn } from '../../src/control-types.js';
+import type { TimelineActivitySummary } from '../../src/types.js';
 import type { CodexSource } from '../source.js';
 import { turnLocationSchema, type TurnWaitResult, type WorkspaceTurn } from '../turn-waits/protocol.js';
 import type { WorkspaceGateway } from '../workspaces/gateway.js';
@@ -78,14 +79,19 @@ const addressQuery = z.string().max(batchSize * 305).transform((text) => text.sp
   const [sessionId, turnId] = address.split(':');
   return { sessionId, turnId };
 })).pipe(z.array(turnLocationSchema).min(1).max(batchSize));
-const querySchema = z.strictObject({ turns: addressQuery, progress: z.literal('1').optional() });
+const querySchema = z.strictObject({
+  turns: addressQuery, progress: z.literal('1').optional(), includeProcessTime: z.literal('1').optional(),
+});
 const positiveTime = z.number().positive().max(8.64e15);
+const timeRange = z.strictObject({ startAt: positiveTime, endAt: positiveTime })
+  .refine(({ startAt, endAt }) => startAt <= endAt).optional().catch(undefined);
 export const processSummary = z.strictObject({
   eventId: z.string().min(1).max(512),
   tools: z.int().nonnegative(),
   reasoning: z.int().nonnegative(),
   failed: z.int().nonnegative(),
   running: z.boolean(),
+  timeRange,
 }).optional().catch(undefined);
 const summary = z.strictObject({
   status: z.enum(['running', 'completed', 'failed', 'interrupted']),
@@ -97,11 +103,17 @@ const summary = z.strictObject({
 });
 const responseSchema = z.object({ turns: z.record(z.string(), summary) });
 
+export function executionProcessResponse(process: TimelineActivitySummary | undefined, includeProcessTime: boolean) {
+  if (!process || includeProcessTime) return process;
+  const { timeRange: _timeRange, ...summary } = process;
+  return summary;
+}
+
 export function installWorkspaceExecutionTurns(app: Express, source: Pick<CodexSource, 'getMany' | 'mainNodeExecutionTurn'>) {
   app.get(route, sendOperation(async (req, signal) => {
     const query = querySchema.safeParse(req.query);
     if (!query.success) throw new OperationError('执行轮次查询参数无效。', 400);
-    const { turns, progress } = query.data;
+    const { turns, progress, includeProcessTime } = query.data;
     const sessions = new Map((await source.getMany([...new Set(turns.map(({ sessionId }) => sessionId))]))
       .map((session) => [session.id, session]));
     const resolved: Record<string, MainNodeExecutionTurn> = {};
@@ -110,14 +122,17 @@ export function installWorkspaceExecutionTurns(app: Express, source: Pick<CodexS
       const session = sessions.get(sessionId);
       if (!session) continue;
       const item = await source.mainNodeExecutionTurn(session, turnId, !!progress, signal);
-      if (item) resolved[`${sessionId}:${turnId}`] = item;
+      if (item) resolved[`${sessionId}:${turnId}`] = {
+        ...item, latestProcess: executionProcessResponse(item.latestProcess, !!includeProcessTime),
+      };
     }
     return { turns: resolved };
   }));
 }
 
 export async function readExecutionTurns(
-  gateway: ExecutionGateway, authorize: Grant, turns: Iterable<WorkspaceTurn>, signal: AbortSignal, progress = false,
+  gateway: ExecutionGateway, authorize: Grant, turns: Iterable<WorkspaceTurn>, signal: AbortSignal,
+  { progress = false, strict = false, includeProcessTime = false } = {},
 ) {
   const online = new Set(gateway.list(false).filter(({ online }) => online).map(({ id }) => id));
   const workspaces = new Map<string, Set<string>>();
@@ -139,10 +154,19 @@ export async function readExecutionTurns(
       try {
         const params = new URLSearchParams({ turns: addresses.join(',') });
         if (progress) params.set('progress', '1');
-        const response = await gateway.requestJson(workspaceId, authorize, 'GET', `${route}?${params}`, undefined, signal);
-        if (response.status !== 200) return;
-        const data = responseSchema.safeParse(response.body);
-        if (!data.success) return;
+        if (includeProcessTime) params.set('includeProcessTime', '1');
+        const read = () => gateway.requestJson(workspaceId, authorize, 'GET', `${route}?${params}`, undefined, signal);
+        let response = await read();
+        if (response.status === 400 && includeProcessTime) {
+          params.delete('includeProcessTime');
+          response = await read();
+        }
+        if (response.status === 404 || (progress && response.status === 400)) return;
+        const data = response.status === 200 ? responseSchema.safeParse(response.body) : undefined;
+        if (!data?.success) {
+          if (strict) throw new OperationError('暂时无法读取执行轮次。', 503);
+          return;
+        }
         for (const address of addresses) {
           const turn = data.data.turns[address];
           if (turn) resolved.set(`${workspaceId}:${address}`, turn);

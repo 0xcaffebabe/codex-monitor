@@ -1,13 +1,15 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import type { Locator, Page, TestType } from '@playwright/test';
+import type { Locator, Page, TestInfo, TestType } from '@playwright/test';
 import { McpCredentials } from '../../server/mcp/credentials.js';
+import { projectId } from '../control-fixture.js';
 import { appendExecutions, executionEvent, executionLog, originTurn } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
-import type { MainNodeSettings } from '../../src/control-types.js';
+import type { MainNodeOverviewWorkspace, MainNodeSettings } from '../../src/control-types.js';
 import type { TurnDelivery } from '../../server/turn-waits/protocol.js';
 import { expect, test } from './monitor.js';
+import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
 export const titles = {
@@ -140,6 +142,7 @@ export function overviewUI(page: Page) {
   });
   return {
     dialog, list, row,
+    childFilters: (parent: string) => list.getByRole('group', { name: `筛选 ${parent} 的子会话`, exact: true }),
     detail: dialog.getByRole('region', { name: '会话详情' }),
     search: dialog.getByRole('searchbox'),
     filters: dialog.getByRole('group', { name: '任务筛选' }),
@@ -190,4 +193,186 @@ export async function expectOverviewRowLayout(row: Locator) {
   });
   expect(layout.metadataCount).toBeGreaterThan(1);
   expect(layout).toMatchObject({ metadataBelowTitle: true, activityAtRight: true });
+}
+
+function holdWorkspace() {
+  let release!: () => void;
+  const released = new Promise<void>((resolve) => { release = resolve; });
+  const gate = { started: 0, completed: 0, aborted: 0, release, async wait(signal: AbortSignal) {
+    gate.started++;
+    let cancel!: () => void;
+    const aborted = new Promise<void>((resolve) => { cancel = resolve; });
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      if (!signal.aborted) await Promise.race([released, aborted]);
+      if (signal.aborted) gate.aborted++;
+      else gate.completed++;
+      signal.throwIfAborted();
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  } };
+  return gate;
+}
+
+export async function verifyProgressiveOverview(
+  { page, local, monitor }: Pick<Fixtures, 'page' | 'local' | 'monitor'>,
+  info: TestInfo,
+  width: 1340 | 320,
+) {
+  await page.setViewportSize({ width, height: width === 1340 ? 820 : 720 });
+  const { runner, reviewer, revision } = await setupLinkedOverview({ page, local, monitor }, width === 1340 ? '/main-code' : '/main-node', 24);
+  const overview = overviewUI(page);
+  const parent = overview.row(titles.parent);
+  const quick = overview.row(titles.running);
+  const slow = overview.row(titles.approval);
+  const stages: { event: string; elapsedMs: number }[] = [];
+  const start = performance.now();
+  const mark = (event: string) => stages.push({ event, elapsedMs: Math.round(performance.now() - start) });
+  const status = overview.list.getByRole('list', { name: '工作空间同步状态' });
+  const slowStatus = status.getByRole('listitem').filter({ hasText: '审批节点' });
+  const gateway = monitor.service.gateway;
+  const original = gateway.requestJson;
+  let gate = holdWorkspace();
+  gateway.requestJson = async (...args) => {
+    const [workspaceId, , , route, , signal] = args;
+    if (workspaceId === reviewer.id && (route.includes('includeSummary=1') ||
+      route.startsWith('/api/sessions/main-node/execution-turns?') || route === '/api/sessions/attention')) {
+      await gate.wait(signal);
+    }
+    return original.call(gateway, ...args);
+  };
+  try {
+    await overview.open();
+    await expect(parent).toBeVisible();
+    mark('parent visible');
+    await expect(slowStatus).toContainText('审批节点 · 同步中');
+    await expect(quick).toContainText(progressText);
+    await expect(quick.getByRole('button', { name: /执行过程/ })).toBeVisible();
+    expect(gate.started).toBeGreaterThan(0);
+    expect(gate.completed).toBe(0);
+    mark('fast child and exact progress visible');
+    await expect(slow).toHaveCount(0);
+    await expectOverviewWidth(page, width);
+    await captureMainNodeList(page, info, `overview-progressive-${width}-fast`);
+
+    const next = '快速节点已复核追加的项目进展。';
+    runner.data.append(next);
+    await expect(quick).toContainText(next, { timeout: 7500 });
+    expect(gate.completed).toBe(0);
+    expect(gate.aborted).toBe(0);
+    mark('fast refresh visible with slow work in flight');
+    gate.release();
+    mark('released slow workspace');
+    await expect(slow).toContainText(approvalReason);
+    await expect(slow.getByText('待审批', { exact: true })).toBeVisible();
+    await expect(overview.filters.getByRole('button', { name: '待处理 1', exact: true })).toBeVisible();
+    await expect(slowStatus).toHaveCount(0);
+    mark('slow child merged');
+    await captureMainNodeList(page, info, `overview-progressive-${width}-complete`);
+
+    if (width === 320) {
+      gate = holdWorkspace();
+      await expect(slowStatus).toContainText('审批节点 · 同步中', { timeout: 6500 });
+      await expect(slow).toContainText(approvalReason);
+      await expect(slowStatus).toContainText('工作空间读取超时。', { timeout: 16000 });
+      expect(gate.aborted).toBeGreaterThan(0);
+      await expect(quick).toContainText(next);
+      await expect(slow).toContainText(approvalReason);
+      mark('slow refresh timed out, both previous values retained');
+      await captureMainNodeList(page, info, 'overview-progressive-320-timeout');
+      gate.release();
+      await slowStatus.getByRole('button', { name: '重试 审批节点' }).tap();
+      await expect(slowStatus).toHaveCount(0);
+      mark('slow workspace retry succeeded');
+      await expectOverviewWidth(page, width);
+    }
+
+    await overview.filters.getByRole('button', { name: /^已归档/ }).click();
+    await expect(overview.list.locator('.linked-overview-parent')).toHaveCount(20);
+    await overview.list.getByRole('button', { name: '加载更多' }).click();
+    await expect(overview.list.locator('.linked-overview-parent')).toHaveCount(25);
+    await expect(overview.row(titles.archived)).toBeVisible();
+    await overview.filters.getByRole('button', { name: /^全部/ }).click();
+    gate = holdWorkspace();
+    await overview.search.fill('录制验收演示视频');
+    await expect(slowStatus).toContainText('审批节点 · 同步中');
+    await expect(parent).toHaveCount(0);
+    await expect(overview.list.getByText('没有符合条件的主会话。')).toHaveCount(0);
+    gate.release();
+    await expect(slow).toBeVisible();
+    await expect(overview.filters.getByRole('button', { name: '全部 1', exact: true })).toBeVisible();
+    mark('child title search matched after slow response');
+    await expect(overview.list.locator('.linked-overview-parent')).toHaveCount(1);
+
+    const oldTitle = '仅存在于旧查询响应的标题';
+    const oldResponse = holdWorkspace();
+    const delivered = holdWorkspace();
+    const slowRead = (url: URL) => url.pathname === `/api/main-node/${revision}/overview/workspaces/${reviewer.id}`;
+    await page.route(slowRead, async (route) => {
+      const response = await route.fetch();
+      const data = await response.json() as MainNodeOverviewWorkspace;
+      const session = data.targets[ids.modern];
+      if (session.state === 'available') session.session.title = oldTitle;
+      try {
+        await oldResponse.wait(new AbortController().signal);
+        await route.fulfill({ response, json: data }).catch(() => {});
+      } finally {
+        delivered.release();
+      }
+    }, { times: 1 });
+    try {
+      await overview.search.clear();
+      await expect.poll(() => oldResponse.started).toBe(1);
+      await overview.search.fill(oldTitle);
+      await overview.filters.getByRole('button', { name: /^待处理/ }).click();
+      await expect(overview.filters.getByRole('button', { name: '待处理 0', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      await expect(status).toHaveCount(0);
+      oldResponse.release();
+      await delivered.wait(new AbortController().signal);
+      await expect(overview.row(oldTitle)).toHaveCount(0);
+      await expect(parent).toHaveCount(0);
+      await expect(overview.filters.getByRole('button', { name: '待处理 0', exact: true })).toHaveAttribute('aria-pressed', 'true');
+      mark('obsolete response excluded after filter and query changed');
+    } finally {
+      oldResponse.release();
+    }
+
+    if (width === 1340) {
+      const priorConfiguration = holdWorkspace();
+      await page.route(slowRead, async (route) => {
+        const response = await route.fetch();
+        await priorConfiguration.wait(new AbortController().signal);
+        await route.fulfill({ response }).catch(() => {});
+      }, { times: 1 });
+      try {
+        await overview.search.clear();
+        await expect.poll(() => priorConfiguration.started).toBe(1);
+        const token = await page.evaluate(() => localStorage.getItem('codex-monitor.auth.v1') ??
+          sessionStorage.getItem('codex-monitor.auth.v1'));
+        const changed = await page.request.put('/api/main-node', {
+          data: { workspaceId: reviewer.id, projectId }, headers: { Authorization: 'Bearer ' + token },
+        });
+        expect(changed.ok()).toBe(true);
+        const settings = await changed.json() as MainNodeSettings;
+        expect(settings.target?.revision).not.toBe(revision);
+        await expect(overview.dialog).toHaveCount(0);
+        await overview.open();
+        await expect(slow).toHaveClass(/linked-overview-parent/);
+        priorConfiguration.release();
+        await expect.poll(() => priorConfiguration.completed).toBe(1);
+        await expect(parent).toHaveCount(0);
+        await expect(quick).toHaveCount(0);
+        mark('old configuration response excluded after switching projects');
+      } finally {
+        priorConfiguration.release();
+      }
+    }
+  } finally {
+    gate.release();
+    gateway.requestJson = original;
+    const timing = info.outputPath('progressive-overview-timing.json');
+    await writeFile(timing, JSON.stringify({ viewport: width, stages }, null, 2) + '\n');
+    await info.attach('progressive-overview-timing', { path: timing, contentType: 'application/json' });
+  }
 }

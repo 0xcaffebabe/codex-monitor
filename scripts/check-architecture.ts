@@ -19,6 +19,7 @@ const pureModels = new Set([
   'src/features/session/session-model.ts',
   'src/features/workspace/session-list-model.ts',
   'src/features/workspace/running-overview-model.ts',
+  'src/features/main-node/main-node-overview-model.ts',
 ]);
 const platformGlobals = new Set([
   'window',

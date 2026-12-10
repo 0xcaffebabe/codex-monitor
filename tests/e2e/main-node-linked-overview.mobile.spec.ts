@@ -1,8 +1,16 @@
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, overviewUI, setupLinkedOverview, titles,
+  verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
+
+test('Main Node retains workspace rows and retries a timed-out refresh at 320 CSS pixels', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  test.setTimeout(60000);
+  await verifyProgressiveOverview({ page, local, monitor }, info, 320);
+});
 
 for (const { width, height, route } of [
   { width: 390, height: 844, route: '/main-code' },
@@ -21,6 +29,8 @@ for (const { width, height, route } of [
     await expect(parent.getByText('进行中', { exact: true })).toBeVisible();
     await expect(approval.getByText('待审批', { exact: true })).toBeVisible();
     await expect(overview.row(titles.running)).toBeVisible();
+    await expect(overview.row(titles.archivedChild)).toHaveCount(0);
+    await overview.childFilters(titles.parent).getByRole('button', { name: '全部', exact: true }).tap();
     await expectLinkedLocations(overview, true);
     await expectOverviewRowLayout(parent);
     await expectOverviewRowLayout(approval);

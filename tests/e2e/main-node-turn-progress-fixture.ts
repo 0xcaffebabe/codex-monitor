@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { TestInfo, TestType } from '@playwright/test';
-import type { MainNodeOverviewPage, MainNodeSettings } from '../../src/control-types.js';
+import type { MainNodeOverviewBase, MainNodeSettings } from '../../src/control-types.js';
 import { appendExecutions, executionEvent, recordFixtureDispatch } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expectOverviewWidth, overviewUI } from './main-node-linked-overview-fixture.js';
@@ -107,10 +107,19 @@ export async function verifyTurnProgress(
   const aChild = childOf(parentA);
   const bChild = childOf(parentB);
   const oChild = childOf(observer);
+  await expect(overview.childFilters(parentA)).toContainText('没有进行中的子会话。');
+  await expect(aChild).toHaveCount(0);
+  await overview.childFilters(parentA).getByRole('button', { name: '已结束', exact: true }).click();
   await expect(aChild).toContainText(firstText);
-  await expect(aChild.getByText('1 项失败')).toBeVisible();
-  await expect(bChild.getByText('1 条思考摘要')).toBeVisible();
-  await expect(bChild.getByText(/次工具调用/)).toHaveCount(0);
+  const firstProcess = aChild.getByRole('button', { name: /执行过程/ });
+  const activeProcess = bChild.getByRole('button', { name: /执行过程/ });
+  const oneToolWithRange = /^执行过程 1 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u;
+  await expect(firstProcess).toHaveAccessibleName(oneToolWithRange);
+  await expect(firstProcess.locator('time').first()).toHaveAttribute('datetime', new Date(firstEnd - 14000).toISOString());
+  await expect(firstProcess.locator('time').last()).toHaveAttribute('datetime', new Date(firstEnd - 10000).toISOString());
+  await expect(activeProcess).toHaveAccessibleName(/^执行过程 0 次工具调用 /u);
+  await expect(overview.row('历史关联的目标')).toHaveCount(0);
+  await overview.childFilters(parentA).getByRole('button', { name: '全部', exact: true }).click();
   await expect(overview.row('历史关联的目标')).toContainText('历史关联');
   expect(reads).toEqual([]);
 
@@ -124,7 +133,7 @@ export async function verifyTurnProgress(
     _meta: { codex_approval_kind: 'mcp_tool_call', tool_name: 'codex_monitor_create_session' },
   }, new AbortController().signal);
   await expect(bChild.getByText('待审批', { exact: true })).toBeVisible();
-  await expect(bChild.getByText('1 项失败')).toBeVisible();
+  await expect(activeProcess).toHaveAccessibleName(oneToolWithRange);
   await expect(a).not.toContainText('待处理');
   await expect(aChild).toContainText(firstText);
   await expect(oChild.getByText('待审批', { exact: true })).toHaveCount(0);
@@ -133,9 +142,12 @@ export async function verifyTurnProgress(
   await expectOverviewWidth(page, width);
   await captureMainNodeList(page, info, `main-node-isolated-turns-${width}`);
 
-  await aChild.getByRole('button', { name: /执行过程/ }).click();
+  const firstRange = await firstProcess.locator('.activity-time').innerText();
+  await firstProcess.click();
   const opened = overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t1"]') });
   await expect(opened).toBeVisible();
+  await expect(opened.locator('.activity-time')).toHaveText(firstRange);
+  await expect(opened.locator('.activity-failed')).toHaveText('1 项失败');
   await opened.locator('.reasoning-card > summary').click();
   await expect(opened.getByText(firstThought)).toBeVisible();
   await expect(overview.detail.getByRole('button', { name: '允许本次' })).toHaveCount(0);
@@ -173,9 +185,11 @@ export async function verifyTurnProgress(
   await captureMainNodeList(page, info, `main-node-completed-turn-${width}`);
   await back.click();
   await filters.getByRole('button', { name: /^全部/ }).click();
+  await expect(overview.childFilters(parentB)).toContainText('没有进行中的子会话。');
+  await overview.childFilters(parentB).getByRole('button', { name: '已结束', exact: true }).click();
   await expect(bChild).toContainText(nextText);
   await expect(aChild).toContainText(firstText);
-  await expect(aChild.locator('time')).toHaveAttribute('datetime', new Date(firstEnd).toISOString());
+  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(firstEnd).toISOString());
   await b.getByRole('button', { name: parentB, exact: true }).click();
   await overview.detail.getByRole('button', { name: '子会话', exact: true }).click();
   const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
@@ -188,10 +202,11 @@ export async function verifyTurnProgress(
   await expect(overview.detail.getByText('请执行 T2。')).toBeInViewport();
 
   const token = await page.evaluate(() => localStorage.getItem('codex-monitor.auth.v1') ?? sessionStorage.getItem('codex-monitor.auth.v1'));
-  const response = await page.request.get(`/api/main-node/${revision}/overview?limit=1&q=${encodeURIComponent(observer)}`, {
+  const response = await page.request.get(`/api/main-node/${revision}/overview`, {
     headers: { Authorization: `Bearer ${token}` },
   });
   expect(response.ok()).toBe(true);
-  const history = await response.json() as MainNodeOverviewPage;
-  expect(history.groups[0].children[0].binding).toMatchObject({ turnId: secondTurn, managing: false });
+  const history = await response.json() as MainNodeOverviewBase;
+  expect(history.groups.find(({ parent }) => parent.title === observer)?.links[0].binding)
+    .toMatchObject({ turnId: secondTurn, managing: false });
 }

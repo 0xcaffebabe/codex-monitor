@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
 import type { Express, Request } from 'express';
 import { z } from 'zod';
 import {
   MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE,
   MAIN_NODE_EXECUTION_PAGE_SIZE,
   MAIN_NODE_EXECUTION_PREVIEW_LENGTH,
+  MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE,
   mainNodeExecutionPreview,
   mainNodeSessionPresentation,
   type MainNodeDispatchReference,
@@ -14,6 +16,7 @@ import {
   type MainNodeExecutionLink,
   type MainNodeExecutionProjects,
   type MainNodeExecutions,
+  type MainNodeOverviewBase,
   type MainNodeSession,
   type MainNodeTarget,
 } from '../../src/control-types.js';
@@ -26,11 +29,14 @@ import type { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import type { installAttentionRoute } from './attention-route.js';
 import {
-  confirmedExecutionTurn, executionBinding, executionKey, executionTurn, groupExecutionDispatches, installWorkspaceExecutionTurns,
-  processSummary, readExecutionTurns, type ExecutionGateway, type Grant, type OverviewDispatch,
+  confirmedExecutionTurn, executionBinding, executionKey, executionProcessResponse, executionTurn,
+  groupExecutionDispatches, installWorkspaceExecutionTurns, processSummary, readExecutionTurns,
+  type ExecutionGateway, type Grant, type OverviewDispatch,
 } from './main-node-execution-turns.js';
 import {
-  readMainNodeOverview,
+  mainNodeOverviewBase,
+  readOverviewProgress,
+  readOverviewWorkspace,
   type ExecutionBindings,
   type MainNodeOverviewServices,
   type TargetSummary,
@@ -62,6 +68,7 @@ const targetBatchQuery = idsQuery.extend({
   includeSummary: z.literal('1').optional(),
   includeLatestActivity: z.literal('1').optional(),
   includeLatestProcess: z.literal('1').optional(),
+  includeProcessTime: z.literal('1').optional(),
 });
 const countRoute = '/api/sessions/main-node/execution-counts';
 const targetBatchRoute = '/api/sessions/main-node/execution-targets';
@@ -156,10 +163,9 @@ const batchTarget = targetActivity.extend({
   latestProcess: processSummary,
 });
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
-const overviewQuery = z.strictObject({
-  q: z.string().max(200).default(''),
-  filter: z.enum(['all', 'pending', 'running', 'archived']).default('all'),
-  limit: z.coerce.number().int().min(1).max(100100).default(20),
+const overviewLookup = z.strictObject({ snapshot: z.uuid() });
+const overviewProgress = overviewLookup.extend({
+  parents: z.array(validSessionId).min(1).max(MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE),
 });
 const listQuery = z.strictObject({
   q: z.string().max(200).optional(),
@@ -218,7 +224,7 @@ export function installWorkspaceExecutionRoutes(
     sendOperation(async (req, signal) => {
       const query = targetBatchQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行会话查询参数无效。', 400);
-      const { ids, includeSummary, includeLatestActivity, includeLatestProcess, includeProject } = query.data;
+      const { ids, includeSummary, includeLatestActivity, includeLatestProcess, includeProject, includeProcessTime } = query.data;
       const sessions = await source.getMany(ids);
       if (includeSummary && !sessions.length && !(await source.overview()).source.available)
         throw new OperationError('目标会话索引暂不可读。', 503);
@@ -234,7 +240,7 @@ export function installWorkspaceExecutionRoutes(
               includeLatestActivity ? source.mainNodeLatestActivity(session, signal) : undefined,
               includeLatestProcess ? source.mainNodeLatestProcess(session, signal).catch(() => undefined) : undefined,
             ]);
-            activity.set(session.id, { latestActivity, latestProcess });
+            activity.set(session.id, { latestActivity, latestProcess: executionProcessResponse(latestProcess, !!includeProcessTime) });
           }));
         }
       }
@@ -367,6 +373,7 @@ async function readExecutionTargets(
   const resolved = new Map<string, TargetSummary>();
   const missing = new Set<string>();
   const upgrades = new Set<string>();
+  let unavailable = false;
   const batches = [...targets].flatMap(([workspaceId, ids]) =>
     chunks([...ids]).map((ids) => ({ workspaceId, ids })),
   );
@@ -382,13 +389,22 @@ async function readExecutionTargets(
       if (mode === 'progress') {
         query.set('includeLatestActivity', '1');
         query.set('includeLatestProcess', '1');
+        query.set('includeProcessTime', '1');
       }
       let response = await read();
+      if (mode === 'progress' && response.status === 400) {
+        query.delete('includeProcessTime');
+        response = await read();
+      }
       if (mode === 'progress' && response.status === 400) {
         query.delete('includeLatestProcess');
         response = await read();
       }
-      if (mode === 'progress' && response.status !== 200) return;
+      if (mode === 'progress' && response.status !== 200) {
+        // Older Clients can lack the batch progress route.
+        unavailable ||= response.status !== 404 && response.status !== 400;
+        return;
+      }
       if (mode === 'summary' && response.status === 400) {
         // A Client can supply the previous activity projection while titles are unavailable.
         query.delete('includeSummary');
@@ -422,13 +438,13 @@ async function readExecutionTargets(
             if (target) resolved.set(key, target);
             else missing.add(key);
           }
-        }
-      }
+        } else unavailable = true;
+      } else unavailable = true;
     }).map((request) => request.catch((error) => {
       if (!signal.aborted) throw error;
     })));
   }
-  return { resolved, missing, upgrades };
+  return { resolved, missing, upgrades, unavailable };
 }
 
 function readExecutionActivities(
@@ -503,6 +519,15 @@ export function installMainNodeExecutionRoute(
   target: () => MainNodeTarget | null,
   overview: MainNodeOverviewServices,
 ) {
+  type OverviewSnapshot = {
+    expires: number;
+    revision: string;
+    device: string;
+    role: 'admin' | 'viewer';
+    scope: ReturnType<typeof mainNodeOverviewBase>['scope'];
+  };
+  const overviewSnapshots = new Map<string, OverviewSnapshot>();
+
   function sourceForRevision(req: Request, signal: AbortSignal) {
     const saved = target();
     const changed = () => new OperationError('Main Node 配置已变更，请返回任务台。', 409);
@@ -751,10 +776,11 @@ export function installMainNodeExecutionRoute(
 
   app.get(
     '/api/main-node/:revision/overview',
-    sendOperation(async (req, signal) => {
-      const parsed = overviewQuery.safeParse(req.query);
-      if (!parsed.success) throw new OperationError('筛选参数无效。', 400);
+    sendOperation(async (req, signal): Promise<MainNodeOverviewBase> => {
+      if (Object.keys(req.query).length) throw new OperationError('请刷新页面后重新读取任务全览。', 400);
       const source = sourceForRevision(req, signal);
+      const identity = source.authorize();
+      if (!identity) throw new OperationError('登录已过期，请重新登录', 401);
       const parents = await readParents(source, signal, { archived: 'all', pendingApprovals: 'true' });
       const ids = parents.map(({ id }) => id);
       if (!ids.length) {
@@ -774,20 +800,79 @@ export function installMainNodeExecutionRoute(
         for (const child of children) combined.add(child);
         waiting.set(manager, combined);
       }
-      const role = source.authorize()?.user.role;
-      const page = await readMainNodeOverview({
-        gateway, authorize: source.authorize, target: source.saved, parents, bindings, lastUserMessages, dispatches, waiting,
-        ownership,
-        query: parsed.data, signal,
-        summaries: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'summary'),
-        progress: (addresses, deadline) => readExecutionTargets(gateway, source.authorize, addresses, deadline, 'progress'),
-      });
       source.confirm();
-      if (role !== source.authorize()?.user.role) throw new OperationError('访问权限已变更，请重新读取。', 403);
+      if (identity.user.role !== source.authorize()?.user.role) throw new OperationError('访问权限已变更，请重新读取。', 403);
       if (!source.sourceWorkspace()?.online) throw new OperationError('主节点离线。', 503);
-      return page;
+      const { base, scope } = mainNodeOverviewBase({
+        workspaces: gateway.list(false), target: source.saved, parents, bindings, lastUserMessages, dispatches,
+        waiting, ownership, admin: identity.user.role === 'admin',
+      });
+      const now = Date.now();
+      for (const [id, saved] of overviewSnapshots) {
+        if (saved.expires <= now || saved.revision !== source.saved.revision) overviewSnapshots.delete(id);
+      }
+      if (overviewSnapshots.size >= 128) overviewSnapshots.delete(overviewSnapshots.keys().next().value!);
+      const snapshot = randomUUID();
+      overviewSnapshots.set(snapshot, {
+        expires: now + 30000, revision: source.saved.revision, device: identity.sessionId, role: identity.user.role, scope,
+      });
+      return { ...base, snapshot };
     }),
   );
+
+  async function readOverviewSlice(req: Request, signal: AbortSignal, snapshotId: string, parents?: string[]) {
+    const source = sourceForRevision(req, signal);
+    const snapshot = overviewSnapshots.get(snapshotId);
+    if (!snapshot || snapshot.expires <= Date.now() || snapshot.revision !== source.saved.revision)
+      throw new OperationError('全览已更新，正在重新读取工作空间。', 410);
+    const authorize: Grant = () => {
+      const identity = source.authorize();
+      return identity?.sessionId === snapshot.device && identity.user.role === snapshot.role &&
+        target()?.revision === snapshot.revision ? identity : null;
+    };
+    const confirm = () => {
+      source.confirm();
+      if (!authorize()) throw new OperationError('访问权限已变更，请重新读取。', 403);
+    };
+    confirm();
+    const workspaceId = String(req.params.workspaceId);
+    const scope = snapshot.scope.get(workspaceId);
+    if (!scope) throw new OperationError('该工作空间不在全览范围内。', 403);
+    const online = () => gateway.list(false).some(({ id, online }) => id === workspaceId && online);
+    if (!online()) throw new OperationError('目标工作空间离线。', 503);
+    const timeout = AbortSignal.timeout(8000);
+    const operation = new AbortController();
+    const deadline = AbortSignal.any([signal, timeout, operation.signal]);
+    try {
+      const result = parents
+        ? await readOverviewProgress(gateway, authorize, workspaceId, scope, parents, deadline,
+            (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'progress'))
+        : await readOverviewWorkspace(gateway, authorize, workspaceId, scope, deadline,
+            (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'summary'));
+      if (timeout.aborted) throw timeout.reason;
+      confirm();
+      if (!online()) throw new OperationError('目标工作空间离线。', 503);
+      return result;
+    } catch (error) {
+      confirm();
+      if (timeout.aborted) throw new OperationError('工作空间读取超时。', 504);
+      throw error;
+    } finally {
+      operation.abort();
+    }
+  }
+
+  const overviewWorkspaceRoute = '/api/main-node/:revision/overview/workspaces/:workspaceId';
+  app.get(overviewWorkspaceRoute, sendOperation((req, signal) => {
+    const query = overviewLookup.safeParse(req.query);
+    if (!query.success) throw new OperationError('全览工作空间查询参数无效。', 400);
+    return readOverviewSlice(req, signal, query.data.snapshot);
+  }));
+  app.post(overviewWorkspaceRoute + '/progress', sendOperation((req, signal) => {
+    const input = overviewProgress.safeParse(req.body);
+    if (!input.success) throw new OperationError('全览进展查询参数无效。', 400);
+    return readOverviewSlice(req, signal, input.data.snapshot, input.data.parents);
+  }));
 
   app.get(
     '/api/main-node/:revision/sessions/:id/executions',
@@ -880,7 +965,7 @@ export function installMainNodeExecutionRoute(
       const turns = await readExecutionTurns(gateway, authorize, selected.flatMap((dispatch) => {
         const turn = confirmedExecutionTurn(dispatch);
         return turn ? [turn] : [];
-      }), targetSignal, true);
+      }), targetSignal, { progress: true });
       const records = await Promise.all(
         links.map(async (entry, index) => {
           const workspace = workspaces.get(entry.workspaceId);

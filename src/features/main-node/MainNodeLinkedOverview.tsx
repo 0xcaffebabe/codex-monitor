@@ -9,6 +9,7 @@ import {
   type MainNodeTarget,
 } from '../../control-types';
 import { date, relative } from '../../shared/format';
+import { ActivityTimeRange } from '../../shared/ui/ActivityTimeRange';
 import { Popover } from '../../shared/ui/Popover';
 import { Status, type DisplayStatus } from '../../shared/ui/Status';
 import type { TimelineActivitySummary, User } from '../../types';
@@ -20,6 +21,7 @@ import type { RunningTask } from '../workspace/running-overview-model';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { executionBindingLabel } from './execution-delivery';
 import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
+import { matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
 import { isMainNodeSession } from './useMainNode';
 import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } from './useMainNodeOverview';
@@ -27,7 +29,11 @@ import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } fro
 const filters: Record<MainNodeOverviewFilter, string> = {
   all: '全部', pending: '待处理', running: '进行中', archived: '已归档',
 };
+const childFilters = [
+  ['running', '进行中'], ['ended', '已结束'], ['all', '全部'],
+] as const;
 const targetStates = {
+  syncing: '工作空间同步中',
   offline: '目标节点离线',
   'missing-workspace': '目标工作空间不可用',
   'missing-session': '目标会话尚未同步',
@@ -66,7 +72,7 @@ export function MainNodeLinkedOverview({
   mobileTopbar?: (workspaceId: string, workspaceName: string) => ReactNode;
   onClose: () => void;
 }) {
-  const list = useMainNodeOverview(target.revision, !!workspace?.online, !split);
+  const list = useMainNodeOverview(target, user, !!workspace?.online, !split);
   const parentName = workspace?.name ?? target.workspaceId;
   const { select, selection, clear } = useOverviewSelection(target.revision, mobile, linkedSession ? {
     parentId: linkedSession, sessionId: linkedSession, workspaceId: target.workspaceId, workspaceName: parentName,
@@ -79,6 +85,7 @@ export function MainNodeLinkedOverview({
   const exit = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [childFiltersByParent, setChildFiltersByParent] = useState<Record<string, MainNodeChildFilter>>({});
   const groups = list.page?.groups;
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -87,16 +94,14 @@ export function MainNodeLinkedOverview({
     return () => element.close();
   }, []);
   useEffect(() => {
-    if (!groups?.some(({ parent, children }) => children.length > 0 && !(parent.id in expanded))) return;
+    if (!groups) return;
     setExpanded((previous) => {
-      const next = { ...previous };
-      for (const { parent, active, pendingCount, children } of groups) {
-        if (children.length && !(parent.id in next))
-          next[parent.id] = !parent.archived && (active || pendingCount > 0);
-      }
-      return next;
+      const active = groups.filter(({ parent, children, active, pendingCount }) =>
+        !(parent.id in previous) && children.length && !parent.archived && (active || pendingCount > 0),
+      );
+      return active.length ? { ...previous, ...Object.fromEntries(active.map(({ parent }) => [parent.id, true])) } : previous;
     });
-  }, [groups, expanded]);
+  }, [groups]);
   useLayoutEffect(() => {
     if (!selection && returnFocus.current) {
       if (scroll.current) scroll.current.scrollTop = previousTop.current;
@@ -121,6 +126,8 @@ export function MainNodeLinkedOverview({
       rowFocus.current = button ?? null;
       returnFocus.current = true;
     }
+    if (item.workspaceId !== target.workspaceId || item.sessionId !== item.parentId)
+      setExpanded((previous) => ({ ...previous, [item.parentId]: true }));
     select(item);
   }
 
@@ -183,8 +190,20 @@ export function MainNodeLinkedOverview({
                 </div>
               )}
               {list.busy && <p className="linked-overview-message" role="status">正在读取主会话…</p>}
-              {list.page?.searchIncomplete && <p className="linked-overview-message" role="status">部分子会话暂不可搜索。</p>}
-              {list.page && !groups?.length && !list.error && !list.page.searchIncomplete && (
+              {!!list.workspaceIssues.length && (
+                <ul className="linked-overview-workspaces" aria-label="工作空间同步状态" aria-live="polite">
+                  {list.workspaceIssues.map(({ id, name, online, failure, retrying }) => (
+                    <li key={id}>
+                      {name} · {failure ?? '同步中'}
+                      {online && failure && <button type="button" className="secondary" disabled={retrying}
+                        aria-label={`重试 ${name}`} onClick={() => list.retryWorkspace(id)}>{retrying ? '重试中' : '重试'}</button>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              {list.page?.searchIncomplete && !list.syncing && <p className="linked-overview-message" role="status">部分子会话暂不可搜索。</p>}
+              {list.page && !groups?.length && !list.error && !list.page.searchIncomplete &&
+                (!list.countsIncomplete || (list.filter !== 'pending' && list.filter !== 'running')) && (
                 <p className="linked-overview-message" role="status">
                   {list.search.trim() || list.filter !== 'all' ? '没有符合条件的主会话。' : '此项目暂无主会话。'}
                 </p>
@@ -201,6 +220,13 @@ export function MainNodeLinkedOverview({
                     const { parent, children } = group;
                     const id = parent.id;
                     const openGroup = group.matchedChild || (expanded[id] ?? (!parent.archived && (group.active || group.pendingCount > 0)));
+                    const childFilter = childFiltersByParent[id] ?? 'running';
+                    const isSelected = (child: MainNodeOverviewChild) => selection?.parentId === id &&
+                      selection.workspaceId === child.workspaceId && selection.sessionId === child.sessionId &&
+                      (selection.binding?.state !== 'turn' ||
+                        (child.binding.state === 'turn' && selection.binding.turnId === child.binding.turnId));
+                    const visibleChildren = openGroup ? children.filter((child) =>
+                      isSelected(child) || matchesMainNodeChildFilter(child, childFilter)) : [];
                     return (
                       <tbody key={id} role="rowgroup">
                         <ParentRow group={group} expanded={openGroup}
@@ -208,10 +234,27 @@ export function MainNodeLinkedOverview({
                             selection.workspaceId === target.workspaceId}
                           onToggle={() => setExpanded((previous) => ({ ...previous, [id]: !openGroup }))}
                           onOpen={(button, eventId) => selectParent(id, button, eventId)} />
-                        {openGroup && children.map((child) => (
+                        {openGroup && !!children.length && (
+                          <tr className="linked-overview-child-filters" role="row">
+                            <td colSpan={3} role="cell">
+                              <div className="linked-overview-filters" role="group" aria-label={`筛选 ${parent.title || '未命名会话'} 的子会话`}>
+                                {childFilters.map(([value, label]) => (
+                                  <button key={value} type="button" aria-pressed={childFilter === value}
+                                    onClick={() => setChildFiltersByParent((previous) => ({ ...previous, [id]: value }))}>
+                                    {label}
+                                  </button>
+                                ))}
+                                {!visibleChildren.length && <span className="linked-overview-child-empty">
+                                  {children.some(({ target }) => target.state === 'syncing') ? '正在同步子会话…' :
+                                    childFilter === 'running' ? '没有进行中的子会话。' : '没有已结束的子会话。'}
+                                </span>}
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                        {visibleChildren.map((child) => (
                           <ChildRow key={`${child.workspaceId}:${child.sessionId}`} child={child}
-                            selected={selection?.parentId === id && selection?.workspaceId === child.workspaceId &&
-                              selection.sessionId === child.sessionId}
+                            selected={isSelected(child)}
                             onOpen={(button, eventId) => open({
                               parentId: id, workspaceId: child.workspaceId, sessionId: child.sessionId,
                               workspaceName: child.workspaceName ?? child.workspaceId,
@@ -229,9 +272,7 @@ export function MainNodeLinkedOverview({
               {list.page && list.page.groups.length < list.page.counts[list.filter] && (
                 <footer className="linked-overview-pager">
                   <span>已显示 {list.page.groups.length} / {list.page.counts[list.filter]} 组</span>
-                  <button type="button" className="secondary" onClick={list.loadMore} disabled={list.loadingMore || !workspace?.online}>
-                    {list.loadingMore ? '正在加载…' : '加载更多'}
-                  </button>
+                  <button type="button" className="secondary" onClick={list.loadMore}>加载更多</button>
                 </footer>
               )}
             </div>
@@ -312,10 +353,11 @@ function OverviewCells({ progress, process, updatedAt, onOpen }: {
             onClick={(event) => onOpen(event.currentTarget, process.eventId)}>
             {process.running ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Activity size={13} aria-hidden="true" />}
             <span>执行过程</span>
-            {process.tools > 0 && <span>{process.tools} 次工具调用</span>}
-            {process.reasoning > 0 && <span>{process.reasoning} 条思考摘要</span>}
-            {process.failed > 0 && <strong>{process.failed} 项失败</strong>}
-            <ChevronRight size={13} aria-hidden="true" />
+            <span>{process.tools} 次工具调用</span>
+            <span className="linked-overview-process-end">
+              {process.timeRange && <ActivityTimeRange range={process.timeRange} />}
+              <ChevronRight size={13} aria-hidden="true" />
+            </span>
           </button>
         )}
       </td>
@@ -335,10 +377,10 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   const title = parent.title || '未命名会话';
   const display = mainNodeSessionPresentation(parent, parent.executionActivity);
   const links = children.length;
-  const running = group.runningCount ?? 0;
+  const running = group.runningCount;
   const relation = unconfirmedDelivery ? '投递待确认' : !associationsComplete && !queuedDeliveries ? '执行关联同步中' :
     children.some(({ target }) => target.state === 'offline') ? '目标节点离线' :
-    children.some(({ target }) => target.state !== 'available') ? '子会话状态待确认' : '';
+    children.some(({ target }) => target.state !== 'available' && target.state !== 'syncing') ? '子会话状态待确认' : '';
   const failure = deliveryFailure === 'failed' ? '投递失败' : deliveryFailure === 'cancelled' ? '投递已取消' : '';
   const state = parent.archived ? '已归档' : group.active || group.blocker ? undefined :
     failure || (display.status === 'failed' || display.status === 'interrupted' ? undefined : relation);

@@ -1,21 +1,189 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { api } from '../../api';
-import type { MainNodeOverviewFilter, MainNodeOverviewPage } from '../../control-types';
-import type { TimelineAnchor } from '../../types';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { api, ApiError } from '../../api';
+import {
+  MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE,
+  mainNodeOverviewTurnKey,
+  type MainNodeOverviewBase,
+  type MainNodeOverviewFilter,
+  type MainNodeOverviewPage,
+  type MainNodeOverviewProgress,
+  type MainNodeOverviewWorkspace,
+  type MainNodeTarget,
+} from '../../control-types';
+import type { TimelineAnchor, User } from '../../types';
+import { mainNodeOverviewPage, withMainNodeOverviewProgress } from './main-node-overview-model';
 import type { ExecutionSelection } from './useMainNodeExecutions';
 
 const pageSize = 20;
+const refreshInterval = 5000;
 
-export function useMainNodeOverview(revision: string, online: boolean, enabled: boolean) {
+type WorkspaceRequest = { key: string; parents?: string[] };
+type WorkspaceRead<T> = { value?: T; valueKey?: string; error?: string; busy?: boolean; slow?: boolean };
+type WorkspaceSlot<T> = { request: WorkspaceRequest; read: WorkspaceRead<T>; pending?: AbortController };
+
+function discardCachedData(failure: unknown) {
+  return failure instanceof ApiError && [401, 403, 409].includes(failure.status);
+}
+
+function readWorkspace(url: string, snapshot: string, _request: WorkspaceRequest, signal: AbortSignal) {
+  return api<MainNodeOverviewWorkspace>(url + '?snapshot=' + snapshot, { signal });
+}
+
+async function readProgress(url: string, snapshot: string, { parents = [] }: WorkspaceRequest, signal: AbortSignal) {
+  const result: MainNodeOverviewProgress = { parents: {}, turns: {} };
+  for (let offset = 0; offset < parents.length; offset += MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) {
+    const part = await api<MainNodeOverviewProgress>(url + '/progress', {
+      method: 'POST', signal,
+      body: JSON.stringify({ snapshot, parents: parents.slice(offset, offset + MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) }),
+    });
+    Object.assign(result.parents, part.parents);
+    Object.assign(result.turns, part.turns);
+  }
+  return result;
+}
+
+function useOverviewWorkspaceReads<T>(
+  scope: string, url: string, snapshotId: string | undefined, requests: ReadonlyMap<string, WorkspaceRequest>,
+  fetchWorkspace: (url: string, snapshot: string, request: WorkspaceRequest, signal: AbortSignal) => Promise<T>,
+) {
+  const [state, setState] = useState<{ scope: string; reads: Map<string, WorkspaceRead<T>> }>();
+  const reader = useRef<{
+    sync: (snapshot: string | undefined, requests: ReadonlyMap<string, WorkspaceRequest>) => void;
+    refresh: (workspaceId?: string) => void;
+  }>(null);
+
+  useEffect(() => {
+    const slots = new Map<string, WorkspaceSlot<T>>();
+    let snapshot: string | undefined;
+    function publish() {
+      setState({ scope, reads: new Map([...slots].map(([id, slot]) => [id, slot.read])) });
+    }
+    async function request(id: string, slot: WorkspaceSlot<T>) {
+      if (!snapshot || slot.pending) return;
+      const current = new AbortController();
+      slot.pending = current;
+      slot.read = { ...slot.read, busy: true };
+      publish();
+      const slowNotice = setTimeout(() => {
+        if (current.signal.aborted) return;
+        slot.read = { ...slot.read, slow: true };
+        publish();
+      }, 600);
+      try {
+        const signal = AbortSignal.any([current.signal, AbortSignal.timeout(10000)]);
+        const result = await fetchWorkspace(url + '/workspaces/' + encodeURIComponent(id), snapshot, slot.request, signal);
+        if (!current.signal.aborted) slot.read = { value: result, valueKey: slot.request.key };
+      } catch (failure) {
+        if (!current.signal.aborted) {
+          const error = failure as Error;
+          slot.read = {
+            ...(discardCachedData(failure) ? {} : slot.read), busy: false, slow: false,
+            error: error.name === 'TimeoutError' ? '工作空间读取超时。' : error.message,
+          };
+        }
+      } finally {
+        clearTimeout(slowNotice);
+        if (!current.signal.aborted) {
+          slot.pending = undefined;
+          publish();
+        }
+      }
+    }
+    function refresh(workspaceId?: string) {
+      for (const [id, slot] of slots) {
+        if (!workspaceId || id === workspaceId) void request(id, slot);
+      }
+    }
+    function sync(next: string | undefined, desired: ReadonlyMap<string, WorkspaceRequest>) {
+      const resumed = !snapshot && !!next;
+      snapshot = next;
+      if (!next) {
+        let changed = false;
+        for (const slot of slots.values()) {
+          if (!slot.pending) continue;
+          slot.pending.abort();
+          slot.pending = undefined;
+          slot.read = { ...slot.read, busy: false, slow: false };
+          changed = true;
+        }
+        if (changed) publish();
+        return;
+      }
+      let removed = false;
+      for (const [id, slot] of slots) {
+        if (desired.has(id)) continue;
+        slot.pending?.abort();
+        slots.delete(id);
+        removed = true;
+      }
+      if (removed) publish();
+      for (const [id, wanted] of desired) {
+        const previous = slots.get(id);
+        if (previous?.request.key === wanted.key) continue;
+        previous?.pending?.abort();
+        const slot = { request: wanted, read: { ...previous?.read, error: undefined, slow: false } };
+        slots.set(id, slot);
+        void request(id, slot);
+      }
+      if (resumed) refresh();
+    }
+    function whenVisible() {
+      if (!document.hidden) refresh();
+    }
+    reader.current = { sync, refresh };
+    const timer = setInterval(whenVisible, refreshInterval);
+    document.addEventListener('visibilitychange', whenVisible);
+    return () => {
+      for (const slot of slots.values()) slot.pending?.abort();
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', whenVisible);
+      reader.current = null;
+    };
+  }, [scope, url, fetchWorkspace]);
+
+  useEffect(() => {
+    reader.current?.sync(snapshotId, requests);
+  }, [scope, url, snapshotId, requests]);
+
+  const empty = useMemo(() => new Map<string, WorkspaceRead<T>>(), []);
+  return { reads: state?.scope === scope ? state.reads : empty, refresh: (id?: string) => reader.current?.refresh(id) };
+}
+
+function visibleProgressRequests(
+  page: MainNodeOverviewPage | undefined, source: string, workspaces: ReadonlyMap<string, WorkspaceRequest>,
+) {
+  const byWorkspace = new Map<string, { parents: Set<string>; turns: Set<string> }>();
+  function add(workspaceId: string, parentId: string, turn?: string) {
+    if (!workspaces.has(workspaceId)) return;
+    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set(), turns: new Set() };
+    entry.parents.add(parentId);
+    if (turn) entry.turns.add(turn);
+    byWorkspace.set(workspaceId, entry);
+  }
+  for (const { parent, children } of page?.groups ?? []) {
+    add(source, parent.id);
+    for (const { workspaceId, sessionId, binding } of children) {
+      const turn = binding.state === 'turn' ? binding : binding.previousTurn;
+      if (turn) add(workspaceId, parent.id, mainNodeOverviewTurnKey(sessionId, turn.turnId));
+    }
+  }
+  return new Map([...byWorkspace].map(([id, entry]) => {
+    const parents = [...entry.parents].sort();
+    return [id, { key: JSON.stringify([parents, [...entry.turns].sort()]), parents }];
+  }));
+}
+
+export function useMainNodeOverview(target: MainNodeTarget, user: User, online: boolean, enabled: boolean) {
   const [search, setSearch] = useState('');
   const [query, setQuery] = useState('');
   const [filter, setFilter] = useState<MainNodeOverviewFilter>('all');
   const [limit, setLimit] = useState(pageSize);
-  const [read, setRead] = useState<{ key: string; page?: MainNodeOverviewPage; error?: string }>();
+  const [read, setRead] = useState<{ scope: string; base?: MainNodeOverviewBase; error?: string }>();
   const refreshRef = useRef<() => void>(() => {});
-  const refresh = useCallback(() => refreshRef.current(), []);
   const term = search.trim();
-  const key = JSON.stringify([revision, query, filter]);
+  const scope = JSON.stringify([target.revision, user.id, user.role, term, filter]);
+  const url = `/api/main-node/${target.revision}/overview`;
+  const active = online && enabled && term === query;
 
   useEffect(() => {
     const timer = setTimeout(() => setQuery(term), 250);
@@ -23,48 +191,87 @@ export function useMainNodeOverview(revision: string, online: boolean, enabled: 
   }, [term]);
 
   useEffect(() => {
-    if (!online || !enabled) return;
+    if (!active) return;
     const controller = new AbortController();
-    let timer: ReturnType<typeof setTimeout>;
     let busy = false;
-    const readPage = async () => {
+    const readBase = async () => {
       if (busy) return;
       busy = true;
-      clearTimeout(timer);
       try {
-        const params = new URLSearchParams({ q: query, filter, limit: String(limit) });
-        const page = await api<MainNodeOverviewPage>(`/api/main-node/${revision}/overview?${params}`, {
+        const base = await api<MainNodeOverviewBase>(url, {
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]),
         });
-        if (!controller.signal.aborted) setRead({ key, page });
+        if (!controller.signal.aborted) setRead({ scope, base });
       } catch (failure) {
-        if (!controller.signal.aborted)
-          setRead((previous) => ({ key, page: previous?.key === key ? previous.page : undefined, error: (failure as Error).message }));
+        if (!controller.signal.aborted) setRead((previous) => ({
+          scope, base: previous?.scope === scope && !discardCachedData(failure) ? previous.base : undefined,
+          error: (failure as Error).message,
+        }));
       } finally {
         busy = false;
-        if (!controller.signal.aborted) timer = setTimeout(whenVisible, 5000);
       }
     };
     function whenVisible() {
-      if (!document.hidden) void readPage();
+      if (!document.hidden) void readBase();
     }
-    refreshRef.current = () => void readPage();
-    void readPage();
+    refreshRef.current = () => void readBase();
+    void readBase();
+    const timer = setInterval(whenVisible, refreshInterval);
     document.addEventListener('visibilitychange', whenVisible);
     return () => {
       controller.abort();
-      clearTimeout(timer);
+      clearInterval(timer);
       document.removeEventListener('visibilitychange', whenVisible);
       refreshRef.current = () => {};
     };
-  }, [enabled, online, revision, query, filter, limit, key]);
-  const current = term === query && read?.key === key ? read : undefined;
-  const page = current?.page;
-  const error = online ? current?.error : '主节点离线，暂无法更新会话。';
+  }, [active, url, scope]);
+
+  const current = read?.scope === scope ? read : undefined;
+  const base = current?.base;
+  const snapshot = active ? base?.snapshot : undefined;
+  const workspaceRequests = useMemo(() => new Map(base?.workspaces
+    .filter((node) => node.online).map(({ id, lookupKey }) => [id, { key: lookupKey }])), [base]);
+  const data = useOverviewWorkspaceReads(scope, url, snapshot, workspaceRequests, readWorkspace);
+  const rows = useMemo(() => base && mainNodeOverviewPage(base, data.reads, target, query, filter, limit),
+    [base, data.reads, target, query, filter, limit]);
+  const progressRequests = useMemo(() => visibleProgressRequests(rows, target.workspaceId, workspaceRequests),
+    [rows, target.workspaceId, workspaceRequests]);
+  const progress = useOverviewWorkspaceReads(scope, url, snapshot, progressRequests, readProgress);
+  const page = useMemo(() => rows && withMainNodeOverviewProgress(rows, progress.reads, target.workspaceId),
+    [rows, progress.reads, target.workspaceId]);
+
+  let syncing = false;
+  let countsIncomplete = false;
+  const workspaceIssues = base?.workspaces.flatMap(({ id, name, online, lookupKey }) => {
+    const summary = data.reads.get(id);
+    const details = progress.reads.get(id);
+    const failure = summary?.error ?? details?.error;
+    const summaryPending = online && !summary?.error && summary?.valueKey !== lookupKey;
+    const progressKey = progressRequests.get(id)?.key;
+    countsIncomplete ||= !online || summaryPending || !!summary?.error;
+    syncing ||= summaryPending;
+    const loading = active && (summaryPending || summary?.slow || (progressKey !== undefined &&
+      (details?.slow || (!details?.error && details?.valueKey !== progressKey))));
+    if (!online || failure || loading) return [{
+      id, name: name ?? id, online, failure: online ? failure : name ? '目标节点离线' : '目标工作空间不可用',
+      retrying: (!summary?.error || !!summary.busy) && (!details?.error || !!details.busy),
+    }];
+    return [];
+  }) ?? [];
+
   return {
-    search, filter, page, error, refresh,
-    busy: online && !current,
-    loadingMore: online && !error && !!page && page.groups.length < Math.min(limit, page.counts[filter]),
+    search, filter, page, workspaceIssues, countsIncomplete, syncing,
+    error: online ? current?.error : '主节点离线，暂无法更新会话。',
+    busy: enabled && online && !current,
+    refresh: () => {
+      refreshRef.current();
+      data.refresh();
+      progress.refresh();
+    },
+    retryWorkspace: (id: string) => {
+      if (data.reads.get(id)?.error) data.refresh(id);
+      if (progress.reads.get(id)?.error) progress.refresh(id);
+    },
     setSearch: (value: string) => {
       setSearch(value.slice(0, 200));
       setLimit(pageSize);

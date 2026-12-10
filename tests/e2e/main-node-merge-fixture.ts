@@ -2,7 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { Page, TestInfo, TestType } from '@playwright/test';
-import type { MainNodeExecutionCounts, MainNodeExecutions, MainNodeOverviewPage, MainNodeSettings } from '../../src/control-types.js';
+import { mainNodeOverviewTurnKey, type MainNodeExecutionCounts, type MainNodeExecutions, type MainNodeOverviewBase,
+  type MainNodeOverviewWorkspace, type MainNodeSettings } from '../../src/control-types.js';
 import { appendExecutions, executionEvent, originTurn } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { expect, test } from './monitor.js';
@@ -133,14 +134,18 @@ export async function runMainNodeMerge(
     expect(counts.counts[ids.legacy]).toMatchObject({ count: 1, limited: false });
     expect(counts.activities?.[ids.legacy]?.running).toBe(true);
   }
-  const overview = await overviewResponse.json() as MainNodeOverviewPage;
+  const overview = await overviewResponse.json() as MainNodeOverviewBase;
   const source = overview.groups.find(({ parent }) => parent.id === ids.modern)!;
   const receiver = overview.groups.find(({ parent }) => parent.id === ids.legacy)!;
   expect(source.parent.managingSessionId).toBe(ids.legacy);
-  expect(source.children).toEqual([]);
-  expect(receiver.children).toMatchObject([
-    { workspaceId: runner.id, sessionId: ids.modern, binding: { turnId: 'turn-1', managing: true }, blocker: { kind: 'approval' } },
+  expect(source.links).toEqual([]);
+  expect(receiver.links).toMatchObject([
+    { workspaceId: runner.id, sessionId: ids.modern, binding: { turnId: 'turn-1', managing: true } },
   ]);
+  const workspaceResponse = await page.request.get(api + '/overview/workspaces/' + runner.id + '?snapshot=' + overview.snapshot, { headers });
+  expect(workspaceResponse.ok()).toBe(true);
+  const workspace = await workspaceResponse.json() as MainNodeOverviewWorkspace;
+  expect(workspace.blockers[mainNodeOverviewTurnKey(ids.modern, 'turn-1')]).toMatchObject({ kind: 'approval' });
   const history = await historyResponse.json() as MainNodeExecutions;
   expect(history).toMatchObject({
     state: 'available', records: [{

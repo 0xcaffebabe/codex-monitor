@@ -150,21 +150,48 @@ export type MainNodeSession = import('./types').Session & {
 
 export type MainNodeOverviewFilter = 'all' | 'pending' | 'running' | 'archived';
 export type MainNodeOverviewBlocker = { kind: 'approval' | 'input'; reason?: string };
-export type MainNodeOverviewChild = Pick<MainNodeExecution, 'workspaceId' | 'sessionId' | 'workspaceName' | 'target' | 'binding'> & {
+export type MainNodeOverviewChild = Pick<MainNodeExecution, 'workspaceId' | 'sessionId' | 'workspaceName'> & {
+  target: MainNodeExecution['target'] | { state: 'syncing' };
+  binding: MainNodeExecutionBinding;
   blocker?: MainNodeOverviewBlocker;
+  matchesSearch?: boolean;
 };
-export type MainNodeOverviewGroup = {
+export type MainNodeOverviewLink = Pick<MainNodeOverviewChild, 'workspaceId' | 'sessionId' | 'binding'> & {
+  managedWaiting?: true;
+  reportedBlocker?: MainNodeOverviewBlocker;
+};
+type MainNodeOverviewParent = {
   parent: MainNodeSession;
-  children: MainNodeOverviewChild[];
   associationsComplete: boolean;
   unconfirmedDelivery: boolean;
   queuedDeliveries?: number;
   deliveryFailure?: 'failed' | 'cancelled';
+  blocker?: MainNodeOverviewBlocker;
+};
+export type MainNodeOverviewBase = {
+  snapshot: string;
+  groups: (MainNodeOverviewParent & { links: MainNodeOverviewLink[] })[];
+  workspaces: { id: string; name: string | null; online: boolean; lookupKey: string }[];
+};
+export type MainNodeOverviewWorkspace = {
+  targets: Record<string, MainNodeExecution['target']>;
+  turns: Record<string, MainNodeExecutionTurn>;
+  blockers: Record<string, MainNodeOverviewBlocker>;
+};
+export type MainNodeOverviewProgress = {
+  parents: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
+  turns: Record<string, MainNodeExecutionTurn>;
+};
+// These keys are local to one workspace response. A session can have multiple dispatch turns.
+export const mainNodeOverviewTurnKey = (sessionId: string, turnId: string) => `${sessionId}:${turnId}`;
+export const MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE = 1000;
+
+export type MainNodeOverviewGroup = MainNodeOverviewParent & {
+  children: MainNodeOverviewChild[];
   managedWaiting: boolean;
   active: boolean;
-  blocker?: MainNodeOverviewBlocker;
   pendingCount: number;
-  runningCount?: number;
+  runningCount: number;
   matchedChild: boolean;
   progress?: string;
   latestProcess?: import('./types').TimelineActivitySummary;

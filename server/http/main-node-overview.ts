@@ -1,22 +1,27 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
-  mainNodeSessionPresentation,
+  mainNodeOverviewTurnKey,
   type MainNodeExecutionCount,
   type MainNodeExecutionCounts,
   type MainNodeExecutionTarget,
+  type MainNodeExecutionTurn,
+  type MainNodeOverviewBase,
   type MainNodeOverviewBlocker,
-  type MainNodeOverviewChild,
-  type MainNodeOverviewFilter,
-  type MainNodeOverviewGroup,
-  type MainNodeOverviewPage,
+  type MainNodeOverviewLink,
+  type MainNodeOverviewProgress,
+  type MainNodeOverviewWorkspace,
   type MainNodeTarget,
 } from '../../src/control-types.js';
 import type { Session } from '../../src/types.js';
 import type { MainNodeOwnership } from '../main-node-merge.js';
+import type { WorkspaceTurn } from '../turn-waits/protocol.js';
 import {
   confirmed, confirmedExecutionTurn, executionBinding, executionKey, groupExecutionDispatches, readExecutionTurns,
   rejected, turnKey, type ExecutionAddress, type ExecutionGateway, type Grant, type OverviewDispatch,
 } from './main-node-execution-turns.js';
+import { OperationError } from './operation.js';
+
 export type TargetSummary = Pick<MainNodeExecutionTarget, 'status'> & Partial<MainNodeExecutionTarget>;
 export type ExecutionBindings = {
   state: MainNodeExecutionCounts['state'];
@@ -29,61 +34,18 @@ export type MainNodeOverviewServices = {
   waiting: (target: MainNodeTarget, sessionIds: string[]) => Map<string, Set<string>>;
   ownership?: (target: MainNodeTarget) => MainNodeOwnership;
 };
-const interactionSnapshot = z.object({
-  available: z.literal(true),
-  approvals: z.object({
-    requests: z.array(z.object({
-      threadId: z.string(), turnId: z.string().optional(), title: z.string(), reason: z.string().optional(),
-    })),
-  }),
-  questions: z.array(z.object({
-    session: z.object({ id: z.string() }), turnId: z.string().optional(), title: z.string(),
-  })).nullable(),
-});
 
-const deliveryKey = ({ workspaceId, requestId }: OverviewDispatch['result']) => executionKey([workspaceId, requestId]);
+type WorkspaceScope = {
+  parents: Set<string>;
+  sessions: Set<string>;
+  turns: Map<string, WorkspaceTurn>;
+  turnsByParent: Map<string, WorkspaceTurn[]>;
+};
 
-async function readBlockers(gateway: ExecutionGateway, authorize: Grant, nodes: string[], signal: AbortSignal) {
-  const blockers = new Map<string, MainNodeOverviewBlocker>();
-  if (authorize()?.user.role !== 'admin') return blockers;
-  for (let offset = 0; offset < nodes.length && !signal.aborted; offset += 8) {
-    await Promise.all(nodes.slice(offset, offset + 8).map(async (workspaceId) => {
-      try {
-        const response = await gateway.requestJson(
-          workspaceId, authorize, 'GET', '/api/sessions/attention', undefined, signal,
-        );
-        if (response.status !== 200 || authorize()?.user.role !== 'admin') return;
-        const snapshot = interactionSnapshot.safeParse(response.body);
-        if (!snapshot.success) return;
-        for (const { session, title, turnId } of snapshot.data.questions ?? []) {
-          const item = { kind: 'input', reason: title.slice(0, 300) } as const;
-          blockers.set(executionKey([workspaceId, session.id]), item);
-          if (turnId) blockers.set(turnKey({ workspaceId, sessionId: session.id, turnId }), item);
-        }
-        for (const { threadId, title, reason, turnId } of snapshot.data.approvals.requests) {
-          const item = { kind: 'approval', reason: (reason || title).slice(0, 300) } as const;
-          blockers.set(executionKey([workspaceId, threadId]), item);
-          if (turnId) blockers.set(turnKey({ workspaceId, sessionId: threadId, turnId }), item);
-        }
-      } catch (error) {
-        if (!signal.aborted) throw error;
-      }
-    }));
-  }
-  return blockers;
-}
-
-type ReadSummaries = (addresses: ExecutionAddress[], signal: AbortSignal) => Promise<{
-  resolved: Map<string, TargetSummary>;
-  missing: Set<string>;
-  upgrades: Set<string>;
-}>;
-
-export async function readMainNodeOverview({
-  gateway, authorize, target, parents, bindings, lastUserMessages, dispatches, waiting, query, signal, summaries, progress, ownership,
+export function mainNodeOverviewBase({
+  workspaces, target, parents, bindings, lastUserMessages, dispatches, waiting, ownership, admin,
 }: {
-  gateway: ExecutionGateway;
-  authorize: Grant;
+  workspaces: ReturnType<ExecutionGateway['list']>;
   target: MainNodeTarget;
   parents: Session[];
   bindings: ExecutionBindings;
@@ -91,98 +53,57 @@ export async function readMainNodeOverview({
   dispatches: OverviewDispatch[];
   waiting: Map<string, Set<string>>;
   ownership?: MainNodeOwnership;
-  query: { q: string; filter: MainNodeOverviewFilter; limit: number };
-  signal: AbortSignal;
-  summaries: ReadSummaries;
-  progress: ReadSummaries;
-}): Promise<MainNodeOverviewPage> {
+  admin: boolean;
+}) {
   const byParent = new Map<string, OverviewDispatch[]>();
   const grouped = groupExecutionDispatches(dispatches);
   for (const dispatch of dispatches) {
     if (!byParent.has(dispatch.parentId)) byParent.set(dispatch.parentId, []);
     byParent.get(dispatch.parentId)!.push(dispatch);
   }
-  const links = parents.map((parent) => {
-    const groupDispatches = byParent.get(parent.id) ?? [];
-    const addresses = new Map((bindings.targets[parent.id] ?? []).map((address) => [executionKey(address), address]));
+
+  const scope = new Map<string, WorkspaceScope>();
+  function scopeFor(workspaceId: string) {
+    let workspace = scope.get(workspaceId);
+    if (!workspace) {
+      workspace = { parents: new Set(), sessions: new Set(), turns: new Map(), turnsByParent: new Map() };
+      scope.set(workspaceId, workspace);
+    }
+    return workspace;
+  }
+  const noTurns = new Map<string, MainNodeExecutionTurn>();
+  const groups: MainNodeOverviewBase['groups'] = parents.map((parent) => {
+    scopeFor(target.workspaceId).parents.add(parent.id);
+    const sourceAddresses = bindings.targets[parent.id] ?? [];
+    const addresses = new Map(sourceAddresses.map((address) => [executionKey(address), address]));
     const results = grouped.get(parent.id);
     const outcomes = new Map<string, OverviewDispatch['result']>();
-    for (const { result } of groupDispatches) {
-      outcomes.set(deliveryKey(result), result);
+    for (const { result } of byParent.get(parent.id) ?? []) {
+      outcomes.set(executionKey([result.workspaceId, result.requestId]), result);
       if (!confirmed(result)) continue;
       const address: ExecutionAddress = [result.workspaceId, result.sessionId!];
       addresses.set(executionKey(address), address);
     }
     addresses.delete(executionKey([target.workspaceId, parent.id]));
-    return { parent, addresses: [...addresses.values()], results, outcomes };
-  });
-  const addresses = links.flatMap(({ addresses }) => addresses);
-  const nodes = new Set([target.workspaceId, ...addresses.map(([workspaceId]) => workspaceId)]);
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(5500)]);
-  const exactTurns = links.flatMap(({ addresses, results }) => addresses.flatMap((address) => {
-    const exact = confirmedExecutionTurn(results?.get(executionKey(address)));
-    return exact ? [exact] : [];
-  }));
-  const [{ resolved, upgrades, missing }, observedBlockers, observedTurns] = await Promise.all([
-    summaries(addresses, deadline),
-    readBlockers(gateway, authorize, gateway.list(false).filter(({ id, online }) => online && nodes.has(id)).map(({ id }) => id), deadline),
-    readExecutionTurns(gateway, authorize, exactTurns, deadline),
-  ]);
-  const admin = authorize()?.user.role === 'admin';
-  const workspaces = new Map(gateway.list(false).map((item) => [item.id, item]));
-  const matches = (values: (string | undefined)[]) =>
-    words.every((word) => values.some((value) => value?.toLowerCase().includes(word)));
-  const words = query.q.trim().toLowerCase().split(/\s+/u).filter(Boolean);
-  const counts: MainNodeOverviewPage['counts'] = { all: 0, pending: 0, running: 0, archived: 0 };
-  let searchIncomplete = false;
-  const groups: MainNodeOverviewGroup[] = [];
-  for (const { parent, addresses, results, outcomes } of links) {
-    const children = addresses.map(([workspaceId, sessionId]): MainNodeOverviewChild => {
-      const key = executionKey([workspaceId, sessionId]);
-      const workspace = workspaces.get(workspaceId);
-      const summary = resolved.get(key);
+
+    const links = [...addresses].map(([key, [workspaceId, sessionId]]): MainNodeOverviewLink => {
+      const workspace = scopeFor(workspaceId);
+      workspace.sessions.add(sessionId);
       const dispatch = results?.get(key);
-      const binding = executionBinding(dispatch, observedTurns);
-      let childTarget: MainNodeOverviewChild['target'];
-      if (!workspace) childTarget = { state: 'missing-workspace' };
-      else if (!workspace.online) childTarget = { state: 'offline' };
-      else if (upgrades.has(key) || (summary && summary.title === undefined)) childTarget = { state: 'upgrade' };
-      else if (summary?.title !== undefined) {
-        const activity = binding.state === 'turn' ? binding.activity : undefined;
-        childTarget = { state: 'available', session: {
-          title: summary.title, project: summary.project ?? '', archived: summary.archived,
-          status: activity?.status ?? 'stale', updatedAt: activity?.updatedAt,
-        } };
-      } else if (missing.has(key)) childTarget = { state: 'missing-session' };
-      else childTarget = { state: 'unavailable' };
-      const blocker = admin && workspace?.online && binding.state === 'turn' && binding.managing &&
-        binding.activity?.status === 'running' && (
-          observedBlockers.get(turnKey({ workspaceId, sessionId, turnId: binding.turnId })) ??
-          (dispatch?.latest.result.blocker && { kind: dispatch.latest.result.blocker.kind })
-        );
-      return { workspaceId, sessionId, workspaceName: workspace?.name ?? null, target: childTarget, binding, blocker: blocker || undefined };
+      const exact = confirmedExecutionTurn(dispatch);
+      if (exact) {
+        workspace.turns.set(mainNodeOverviewTurnKey(sessionId, exact.turnId), exact);
+        const turns = workspace.turnsByParent.get(parent.id) ?? [];
+        turns.push(exact);
+        workspace.turnsByParent.set(parent.id, turns);
+      }
+      return {
+        workspaceId, sessionId, binding: executionBinding(dispatch, noTurns),
+        managedWaiting: exact && waiting.get(parent.id)?.has(turnKey(exact)) ? true : undefined,
+        reportedBlocker: admin && dispatch?.latest.result.blocker ? { kind: dispatch.latest.result.blocker.kind } : undefined,
+      };
     });
-    const blocker = admin
-      ? observedBlockers.get(executionKey([target.workspaceId, parent.id])) ??
-        (parent.hasPendingApproval ? { kind: 'approval' as const } : undefined)
-      : undefined;
-    const pendingCount = children.filter((child) => !!child.blocker).length + Number(!!blocker);
-    const runningChildren = children.filter(({ binding }) =>
-      binding?.state === 'turn' && binding.managing && binding.activity?.status === 'running',
-    );
-    const running = runningChildren.length > 0;
-    const managedChildren = waiting.get(parent.id);
-    const managedWaiting = parent.status !== 'running' && parent.status !== 'waiting' &&
-      !!managedChildren && runningChildren.some(({ workspaceId, sessionId, binding }) =>
-        binding?.state === 'turn' && managedChildren.has(turnKey({ workspaceId, sessionId, turnId: binding.turnId })),
-      );
-    const newest = children.reduce((time, { binding }) =>
-      Math.max(time, binding?.state === 'turn' ? binding.activity?.updatedAt ?? 0 : 0), 0);
-    const activity = { running, updatedAt: newest || undefined };
-    const display = mainNodeSessionPresentation(parent, activity);
-    const active = !parent.archived && display.status === 'running';
     const count = bindings.counts[parent.id];
-    const sourceAddresses = bindings.targets[parent.id] ?? [];
     const unresolved = bindings.unresolved[parent.id];
     const queuedDeliveries = [...outcomes.values()].filter(({ deliveryState }) => deliveryState === 'queued').length;
     const unconfirmed = (result: OverviewDispatch['result']) =>
@@ -198,68 +119,138 @@ export async function readMainNodeOverview({
     const deliveryFailure = failures.some(({ status }) => status === 'delivery_failed')
       ? 'failed'
       : failures.length ? 'cancelled' : undefined;
-    const matchedChild = !!words.length && children.some(({ workspaceName, workspaceId, target }) =>
-      matches([
-        workspaceName ?? undefined, workspaceId, target.state === 'available' ? target.session.title : undefined,
-        target.state === 'available' ? target.session.project : undefined,
-      ]),
-    );
-    if (words.length && (!associationsComplete || children.some(({ target }) => target.state !== 'available')))
-      searchIncomplete = true;
-    if (!matchedChild && !matches([parent.title, parent.project, target.projectName, workspaces.get(target.workspaceId)?.name, target.workspaceId]))
-      continue;
-    counts.all++;
-    if (pendingCount) counts.pending++;
-    if (active) counts.running++;
-    if (parent.archived) counts.archived++;
-    if ((query.filter === 'pending' && !pendingCount) || (query.filter === 'running' && !active) ||
-        (query.filter === 'archived' && !parent.archived)) continue;
-    children.sort((a, b) =>
-      Number(!!b.blocker) - Number(!!a.blocker) ||
-      (b.binding?.state === 'turn' ? b.binding.activity?.updatedAt ?? 0 : 0) -
-      (a.binding?.state === 'turn' ? a.binding.activity?.updatedAt ?? 0 : 0),
-    );
-    groups.push({
+    return {
       parent: {
         ...parent,
         executionState: bindings.state,
-        executionCount: (associationsComplete && !deliveryFailure) || children.length
-          ? { count: children.length, limited: !associationsComplete }
+        executionCount: (associationsComplete && !deliveryFailure) || links.length
+          ? { count: links.length, limited: !associationsComplete }
           : undefined,
-        executionActivity: activity,
         managingSessionId: ownership?.origins(parent.id).length === 0 ? ownership.managerOf(parent.id) : undefined,
       },
-      children, active, blocker, pendingCount, matchedChild, associationsComplete, deliveryFailure, unconfirmedDelivery, queuedDeliveries,
-      managedWaiting, runningCount: runningChildren.length,
-    });
-  }
-  const userMessageTime = (session: Session) => lastUserMessages[session.id] ?? session.createdAt;
+      links, associationsComplete, deliveryFailure, unconfirmedDelivery, queuedDeliveries,
+      blocker: admin && parent.hasPendingApproval ? { kind: 'approval' } : undefined,
+    };
+  });
   groups.sort(({ parent: a }, { parent: b }) =>
-    userMessageTime(b) - userMessageTime(a) || b.createdAt - a.createdAt || a.id.localeCompare(b.id),
+    (lastUserMessages[b.id] ?? b.createdAt) - (lastUserMessages[a.id] ?? a.createdAt) ||
+    b.createdAt - a.createdAt || a.id.localeCompare(b.id),
   );
 
-  const page = groups.slice(0, query.limit);
-  const visibleAddresses: ExecutionAddress[] = page.map(({ parent }) => [target.workspaceId, parent.id]);
-  const visibleTurns = page.flatMap(({ children }) => children.flatMap(({ workspaceId, sessionId, binding }) => {
-    const turn = binding?.state === 'turn' ? binding : binding?.previousTurn;
-    return turn ? [{ workspaceId, sessionId, turnId: turn.turnId }] : [];
-  }));
-  const progressDeadline = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
-  const [activity, turnProgress] = await Promise.all([
-    progress(visibleAddresses, progressDeadline),
-    readExecutionTurns(gateway, authorize, visibleTurns, progressDeadline, true),
-  ]);
-  for (const group of page) {
-    const parent = activity.resolved.get(executionKey([target.workspaceId, group.parent.id]));
-    group.progress = parent?.latestActivity?.text;
-    group.latestProcess = parent?.latestProcess;
-    for (const { workspaceId, sessionId, binding } of group.children) {
-      const turn = binding?.state === 'turn' ? binding : binding?.previousTurn;
-      if (!turn) continue;
-      const observed = turnProgress.get(turnKey({ workspaceId, sessionId, turnId: turn.turnId }));
-      if (observed)
-        turn.activity = { ...observed, status: turn.activity?.status ?? observed.status, updatedAt: turn.activity?.updatedAt ?? observed.updatedAt };
+  const nodes = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  const associated = [...scope].map(([id, workspace]) => {
+    const node = nodes.get(id);
+    const lookupKey = createHash('sha256').update(JSON.stringify([
+      [...workspace.parents].sort(), [...workspace.sessions].sort(), [...workspace.turns.keys()].sort(),
+    ])).digest('base64url');
+    return { id, name: node?.name ?? null, online: !!node?.online, lookupKey };
+  });
+  return { base: { groups, workspaces: associated }, scope };
+}
+
+const interactionSnapshot = z.object({
+  available: z.literal(true),
+  approvals: z.object({
+    requests: z.array(z.object({
+      threadId: z.string(), turnId: z.string().optional(), title: z.string(), reason: z.string().optional(),
+    })),
+  }),
+  questions: z.array(z.object({
+    session: z.object({ id: z.string() }), turnId: z.string().optional(), title: z.string(),
+  })).nullable(),
+});
+
+async function readBlockers(
+  gateway: ExecutionGateway, authorize: Grant, workspaceId: string, scope: WorkspaceScope, signal: AbortSignal,
+) {
+  const blockers: MainNodeOverviewWorkspace['blockers'] = {};
+  if (authorize()?.user.role !== 'admin') return blockers;
+  const response = await gateway.requestJson(workspaceId, authorize, 'GET', '/api/sessions/attention', undefined, signal);
+  if (response.status === 404) return blockers;
+  if (response.status !== 200) throw new OperationError('暂时无法读取待处理会话。', 503);
+  const snapshot = interactionSnapshot.safeParse(response.body);
+  if (!snapshot.success || authorize()?.user.role !== 'admin') return blockers;
+  function add(sessionId: string, turnId: string | undefined, item: MainNodeOverviewBlocker) {
+    if (scope.parents.has(sessionId)) blockers[sessionId] = item;
+    if (turnId) {
+      const key = mainNodeOverviewTurnKey(sessionId, turnId);
+      if (scope.turns.has(key)) blockers[key] = item;
     }
   }
-  return { groups: page, counts, searchIncomplete };
+  for (const { session, title, turnId } of snapshot.data.questions ?? []) {
+    add(session.id, turnId, { kind: 'input', reason: title.slice(0, 300) });
+  }
+  for (const { threadId, title, reason, turnId } of snapshot.data.approvals.requests) {
+    add(threadId, turnId, { kind: 'approval', reason: (reason || title).slice(0, 300) });
+  }
+  return blockers;
+}
+
+type ReadSummaries = (addresses: ExecutionAddress[], signal: AbortSignal) => Promise<{
+  resolved: Map<string, TargetSummary>;
+  missing: Set<string>;
+  upgrades: Set<string>;
+  unavailable: boolean;
+}>;
+
+function observedTurns(
+  turns: Iterable<WorkspaceTurn>, observed: ReadonlyMap<string, MainNodeExecutionTurn>,
+): MainNodeOverviewWorkspace['turns'] {
+  const result: MainNodeOverviewWorkspace['turns'] = {};
+  for (const turn of turns) {
+    const activity = observed.get(turnKey(turn));
+    if (activity) result[mainNodeOverviewTurnKey(turn.sessionId, turn.turnId)] = activity;
+  }
+  return result;
+}
+
+export async function readOverviewWorkspace(
+  gateway: ExecutionGateway, authorize: Grant, workspaceId: string, scope: WorkspaceScope,
+  signal: AbortSignal, summaries: ReadSummaries,
+): Promise<MainNodeOverviewWorkspace> {
+  const addresses: ExecutionAddress[] = [...scope.sessions].map((id) => [workspaceId, id]);
+  const [{ resolved, missing, upgrades, unavailable }, blockers, turns] = await Promise.all([
+    summaries(addresses, signal),
+    readBlockers(gateway, authorize, workspaceId, scope, signal),
+    readExecutionTurns(gateway, authorize, scope.turns.values(), signal, { strict: true }),
+  ]);
+  if (unavailable) throw new OperationError('暂时无法读取子会话摘要。', 503);
+  const targets: MainNodeOverviewWorkspace['targets'] = {};
+  for (const address of addresses) {
+    const [, id] = address;
+    const key = executionKey(address);
+    const summary = resolved.get(key);
+    if (upgrades.has(key) || (summary && summary.title === undefined)) targets[id] = { state: 'upgrade' };
+    else if (summary?.title !== undefined) targets[id] = { state: 'available', session: {
+      title: summary.title, project: summary.project ?? '', archived: summary.archived, status: 'stale',
+    } };
+    else targets[id] = { state: missing.has(key) ? 'missing-session' : 'unavailable' };
+  }
+  return { targets, blockers, turns: observedTurns(scope.turns.values(), turns) };
+}
+
+export async function readOverviewProgress(
+  gateway: ExecutionGateway, authorize: Grant, workspaceId: string, scope: WorkspaceScope,
+  parents: string[], signal: AbortSignal, progress: ReadSummaries,
+): Promise<MainNodeOverviewProgress> {
+  const addresses: ExecutionAddress[] = [];
+  const exact = new Map<string, WorkspaceTurn>();
+  for (const id of new Set(parents)) {
+    const turns = scope.turnsByParent.get(id);
+    if (scope.parents.has(id)) addresses.push([workspaceId, id]);
+    else if (!turns) throw new OperationError('此会话不在该工作空间的全览范围内。', 403);
+    for (const turn of turns ?? []) exact.set(turnKey(turn), turn);
+  }
+  const [{ resolved, unavailable }, turns] = await Promise.all([
+    progress(addresses, signal),
+    readExecutionTurns(gateway, authorize, exact.values(), signal, { progress: true, strict: true, includeProcessTime: true }),
+  ]);
+  if (unavailable) throw new OperationError('暂时无法读取主会话进展。', 503);
+  return {
+    parents: Object.fromEntries(addresses.flatMap((address) => {
+      const parent = resolved.get(executionKey(address));
+      return parent ? [[address[1], { latestActivity: parent.latestActivity, latestProcess: parent.latestProcess }]] : [];
+    })),
+    turns: observedTurns(exact.values(), turns),
+  };
 }

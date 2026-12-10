@@ -11,7 +11,8 @@ import { MonitorClient } from '../server/client/connection.js';
 import { requestGuard } from '../server/http/security.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { CodexSource } from '../server/source.js';
-import type { MainNodeExecutions, MainNodeOverviewPage, MainNodeSettings } from '../src/control-types.js';
+import { mainNodeOverviewTurnKey, type MainNodeExecutions, type MainNodeOverviewBase,
+  type MainNodeOverviewProgress, type MainNodeOverviewWorkspace, type MainNodeSettings } from '../src/control-types.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import {
   appendContextUsage,
@@ -317,7 +318,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const counts = `/api/main-node/${target!.revision}/execution-counts?ids=${ids.modern},${ids.legacy}`;
   const activity = `${counts}&includeActivity=1`;
   const parents = prefix.slice(0, -1);
-  const overviewRoute = '/api/main-node/' + target!.revision + '/overview?limit=2';
+  const overviewRoute = '/api/main-node/' + target!.revision + '/overview';
   const summaryPath = `/api/sessions/${ids.modern}/main-node-execution-target`;
   const activityPath = `${summaryPath}?includeUpdatedAt=1`;
   const previewPath = `${activityPath}&includeLatestActivity=1&includeContext=1`;
@@ -501,15 +502,57 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.deepEqual(olderList.sessions[0].executionActivity, active);
   oldSource.mock.restore();
 
-  const currentOverview = await (await get(overviewRoute)).json() as MainNodeOverviewPage;
-  assert.deepEqual(currentOverview.groups.map(({ parent }) => parent.id), [ids.modern, ids.archived]);
+  const baseReads: string[] = [];
+  const watchBase = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
+    baseReads.push(args[0]);
+    return forward(...args);
+  });
+  const currentOverview = await (await get(overviewRoute)).json() as MainNodeOverviewBase;
+  watchBase.mock.restore();
+  assert.deepEqual(new Set(baseReads), new Set([from.workspace.id]));
+  assert.deepEqual(currentOverview.groups.slice(0, 2).map(({ parent }) => parent.id), [ids.modern, ids.archived]);
+  assert.deepEqual(currentOverview.groups[0].links.map(({ workspaceId, sessionId, binding }) => ({ workspaceId, sessionId, binding })), [
+    { workspaceId: to.workspace.id, sessionId: ids.modern, binding: { state: 'turn', turnId: 'turn-1', managing: true } },
+  ]);
+  const workspaceRoute = `${overviewRoute}/workspaces/${to.workspace.id}`;
+  const lookup = `${workspaceRoute}?snapshot=${currentOverview.snapshot}`;
+  assert.equal((await get(lookup, '')).status, 401);
+  assert.equal((await get(lookup, owner.token)).status, 403);
+  const otherDevice = monitor.auth.issue({ id: viewerId, username: 'observer', role: 'viewer' }, 'other-device');
+  assert.equal((await get(lookup, otherDevice.token)).status, 403);
+  assert.equal((await get(lookup.replace(to.workspace.id, 'unassociated'))).status, 403);
+  assert.equal((await get(lookup.replace(target!.revision, randomUUID()))).status, 409);
+  assert.equal((await get(lookup.replace(currentOverview.snapshot, randomUUID()))).status, 410);
+  const workspace = await (await get(lookup)).json() as MainNodeOverviewWorkspace;
+  assert.equal(workspace.targets[ids.modern].state, 'available');
+  assert.deepEqual(workspace.blockers, {});
+  const key = mainNodeOverviewTurnKey(ids.modern, 'turn-1');
+  assert.deepEqual(workspace.turns[key], { status: 'running', updatedAt: targetUpdatedAt });
+  const readProgress = (parents: string[]) => fetch(url + workspaceRoute + '/progress', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
+    body: JSON.stringify({ snapshot: currentOverview.snapshot, parents }),
+  });
+  assert.equal((await readProgress([ids.legacy])).status, 403);
+  const progressResponse = await readProgress([ids.modern]);
+  assert.equal(progressResponse.status, 200);
+  const progress = await progressResponse.json() as MainNodeOverviewProgress;
+  assert.deepEqual(progress.turns[key].latestActivity, latestActivity);
+  assert.equal(progress.turns[key].latestProcess?.tools, 2);
+  assert.ok(progress.turns[key].latestProcess?.timeRange);
+  assert.deepEqual(progress.parents, {});
+  const legacyTime = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[3].includes('includeProcessTime=1') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  const legacyProgress = await (await readProgress([ids.modern])).json() as MainNodeOverviewProgress;
+  assert.equal(legacyProgress.turns[key].latestProcess?.tools, 2);
+  assert.equal(legacyProgress.turns[key].latestProcess?.timeRange, undefined);
+  legacyTime.mock.restore();
   const oldTimeSource = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[0] === from.workspace.id && args[3].includes('includeLastUserMessages=1')
       ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
   );
-  const oldOverview = await (await get(overviewRoute)).json() as MainNodeOverviewPage;
-  assert.deepEqual(oldOverview.groups.map(({ parent }) => parent.id), [ids.archived, ids.outside]);
-  assert.equal(oldOverview.counts.running, 1);
+  const oldOverview = await (await get(overviewRoute)).json() as MainNodeOverviewBase;
+  assert.deepEqual(oldOverview.groups.slice(0, 2).map(({ parent }) => parent.id), [ids.archived, ids.outside]);
   oldTimeSource.mock.restore();
 
   // Older Clients ignore the new option. An invalid preview or time leaves the summary usable.

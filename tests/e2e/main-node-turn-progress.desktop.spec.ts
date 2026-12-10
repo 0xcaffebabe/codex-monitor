@@ -20,6 +20,8 @@ test('Main Node labels queued deliveries and keeps the previous confirmed turn',
   const childTitle = '保留上次轮次的子会话';
   local.data.state.prepare('UPDATE threads SET title=? WHERE id=?').run(parentTitle, ids.modern);
   const worker = await monitor.addWorkspace('子会话所在节点', childTitle);
+  const previousProgress = '上一次执行的核对已完成。';
+  worker.data.append(previousProgress);
   const origin = { workspaceId: local.id, sessionId: ids.modern, turnId: 'turn-1' };
   const target = { workspaceId: worker.id, sessionId: ids.modern };
   recordFixtureDispatch(monitor.service, origin, { ...target, turnId: 'turn-1' });
@@ -38,14 +40,15 @@ test('Main Node labels queued deliveries and keeps the previous confirmed turn',
   const overview = overviewUI(page);
   await overview.open();
   const parent = overview.row(parentTitle);
-  if (await parent.getByRole('button', { name: /^展开/ }).count()) {
-    await parent.getByRole('button', { name: /^展开/ }).click();
-  }
-  const child = overview.row(childTitle);
   await expect(parent).toContainText('1 条消息排队中');
+  const expand = parent.getByRole('button', { name: /^展开/ });
+  if (await expand.count()) await expand.click();
+  const child = overview.row(childTitle);
+  await expect(child).toHaveCount(0);
+  await overview.childFilters(parentTitle).getByRole('button', { name: '全部', exact: true }).click();
   await expect(child.getByText('消息排队中', { exact: true })).toBeVisible();
-  await expect(child).toContainText('上次确认轮次');
-  await expect(child.locator('time')).toHaveAttribute('datetime', new Date(finishedAt).toISOString());
+  await expect(child).toContainText(`上次确认轮次 · ${previousProgress}`);
+  await expect(child.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(finishedAt).toISOString());
   await expect(child).not.toContainText('轮次同步中');
 
   turnWaits!.recordDelivery(worker.id, { ...receipt, state: 'succeeded' });

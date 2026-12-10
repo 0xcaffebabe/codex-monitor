@@ -2,8 +2,32 @@ import assert from 'node:assert/strict';
 import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { CodexSource } from '../server/source.js';
+import type { MainNodeOverviewChild } from '../src/control-types.js';
+import { matchesMainNodeChildFilter } from '../src/features/main-node/main-node-overview-model.js';
 import { executionLog } from './execution-fixture.js';
 import { fixture, ids } from './fixture.js';
+
+test('overview child filters use the dispatched turn and keep search matches discoverable', () => {
+  const child: MainNodeOverviewChild = {
+    workspaceId: 'workspace', workspaceName: 'Test workspace', sessionId: ids.modern,
+    binding: { state: 'turn', turnId: 'turn-1', managing: true }, target: { state: 'syncing' },
+  };
+  for (const status of ['completed', 'failed', 'interrupted'] as const) {
+    const ended = { ...child, binding: { state: 'turn' as const, turnId: 'turn-1', managing: true, activity: { status } } };
+    assert.equal(matchesMainNodeChildFilter(ended, 'running'), false);
+    assert.equal(matchesMainNodeChildFilter(ended, 'ended'), true);
+  }
+  for (const kind of ['approval', 'input'] as const) {
+    const blocked = { ...child, blocker: { kind },
+      binding: { state: 'turn' as const, turnId: 'turn-1', managing: true, activity: { status: 'running' as const } } };
+    assert.equal(matchesMainNodeChildFilter(blocked, 'running'), true);
+    assert.equal(matchesMainNodeChildFilter(blocked, 'ended'), false);
+  }
+  assert.equal(matchesMainNodeChildFilter(child, 'running'), false);
+  assert.equal(matchesMainNodeChildFilter(child, 'ended'), false);
+  assert.equal(matchesMainNodeChildFilter(child, 'all'), true);
+  assert.equal(matchesMainNodeChildFilter({ ...child, matchesSearch: true }, 'running'), true);
+});
 
 test('a tools-only timeline block excludes earlier visible reasoning and raw tool data', async (t) => {
   const data = fixture();
@@ -14,10 +38,12 @@ test('a tools-only timeline block excludes earlier visible reasoning and raw too
   const enter = data.hist.prepare('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)');
   enter.run(ids.modern, 'turn-1', 'thought', 1, at, JSON.stringify({ type: 'reasoning', summary: ['Earlier summary'] }), null, null);
   enter.run(ids.modern, 'turn-1', 'comment', 2, at + 10, JSON.stringify({ type: 'agentMessage', text: 'Checkpoint', phase: 'commentary' }), null, null);
-  enter.run(ids.modern, 'turn-1', 'tool', 3, at + 20, JSON.stringify({ type: 'commandExecution', command: 'RAW_FIXTURE_ARGUMENT', exitCode: 2 }), null, null);
+  enter.run(ids.modern, 'turn-1', 'tool', 3, at + 20,
+    JSON.stringify({ type: 'commandExecution', command: 'RAW_FIXTURE_ARGUMENT', exitCode: 2 }), at + 20, at + 3000);
   const session = (await source.get(ids.modern))!;
   const result = await source.mainNodeExecutionTurn(session, 'turn-1', true, new AbortController().signal);
-  assert.deepEqual(result?.latestProcess, { eventId: 'tool', tools: 1, reasoning: 0, failed: 1, running: false });
+  assert.deepEqual(result?.latestProcess, { eventId: 'tool', tools: 1, reasoning: 0, failed: 1, running: false,
+    timeRange: { startAt: at + 20, endAt: at + 3000 } });
   assert.ok(!JSON.stringify(result).includes('RAW_FIXTURE_ARGUMENT'));
 });
 
