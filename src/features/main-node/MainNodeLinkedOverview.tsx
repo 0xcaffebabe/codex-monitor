@@ -416,7 +416,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
     failure || (display.status === 'failed' || display.status === 'interrupted' ? undefined : relation);
   const progress = group.managedWaiting ? '主轮次已结束，托管等待子会话' :
     group.blocker ? blockerReason(group.blocker) :
-    failure ? `有子任务${failure}，可查看执行记录` :
+    failure ? group.progress || statusProgress[display.status] :
     relation && state !== relation ? relation : group.progress || (state === relation && relation ? '等待刷新执行记录' : statusProgress[display.status]);
   const info = [
     links ? `${associationsComplete ? '' : '至少 '}${links} 个子会话` : associationsComplete && !failure && '无子会话',

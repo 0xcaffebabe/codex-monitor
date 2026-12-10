@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { appendFile } from 'node:fs/promises';
 import type { MainNodeOverviewBase } from '../../src/control-types.js';
+import { executionLog } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
@@ -61,8 +63,16 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   const pending = overview.row(titles.pendingDelivery);
   await expect(pending).toContainText('投递待确认');
   await expect(pending.getByText('已完成', { exact: true })).toHaveCount(0);
-  const failed = overview.row(titles.failedDelivery).getByText('投递失败', { exact: true });
-  await expect(failed).toBeVisible();
+  const failed = overview.row(titles.failedDelivery);
+  const failedProgress = failed.locator('.linked-overview-progress');
+  await expect(failedProgress).toHaveText('等待下一轮');
+  const failedParentProgress = '主会话已核对投递日志，正在整理结果。';
+  await appendFile(executionLog(local.data.home, fixture.failedSessionId), JSON.stringify({
+    type: 'event_msg', timestamp: new Date().toISOString(),
+    payload: { type: 'agent_message', phase: 'commentary', message: failedParentProgress },
+  }) + '\n');
+  await expect(failedProgress).toHaveText(failedParentProgress);
+  await expect(failed.locator('.linked-overview-name').getByText('投递失败', { exact: true })).toBeVisible();
   await expect(overview.row(titles.syncing).getByText('执行关联同步中', { exact: true })).toBeVisible();
   await expect(overview.list.getByText('未关联节点', { exact: true })).toHaveCount(0);
   await expect(overview.detail).toHaveCount(0);
@@ -138,9 +148,10 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await statusPanel.getByRole('button', { name: '关闭工作空间同步状态' }).click();
   await fixture.runner.start();
   await expect(runner).toBeVisible();
-  await overview.row(titles.failedDelivery).getByRole('button', { name: titles.failedDelivery }).click();
+  await failed.getByRole('button', { name: titles.failedDelivery }).click();
   await overview.detail.getByRole('button', { name: '子会话' }).click();
-  await expect(records.getByRole('list', { name: '投递状态' })).toContainText(fixture.failedRequest.requestId);
+  const failedDelivery = records.getByRole('listitem').filter({ hasText: fixture.failedRequest.requestId });
+  await expect(failedDelivery).toContainText('投递失败');
   await records.getByRole('button', { name: '关闭执行记录', exact: true }).click();
   await overview.detail.getByRole('button', { name: '关闭会话详情', exact: true }).click();
 

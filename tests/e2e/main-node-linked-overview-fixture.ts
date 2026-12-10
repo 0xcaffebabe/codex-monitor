@@ -131,7 +131,7 @@ export async function setupLinkedOverview(
   const insert = auth.db.prepare('INSERT INTO managed_turn_targets VALUES (?,?,?,?)');
   insert.run(batch, first.workspaceId, first.requestId, 0);
 
-  return { runner, reviewer, approve, first, repeat, failedRequest, childTime, revision };
+  return { runner, reviewer, approve, first, repeat, failedRequest, failedSessionId: failed, childTime, revision };
 }
 
 export function overviewUI(page: Page) {
