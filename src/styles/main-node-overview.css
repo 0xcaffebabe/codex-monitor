@@ -83,7 +83,6 @@
   white-space: nowrap;
 }
 
-.main-node-overview-workspace { max-inline-size: 50%; }
 .main-node-overview-project { color: var(--ink); font-weight: 600; }
 .main-node-overview-target .main-node-connection { flex: none; }
 .main-node-overview-back { grid-area: back; }
@@ -613,7 +612,7 @@ button.linked-overview-title:hover { text-decoration: underline; }
     gap: 2px 6px;
   }
   .main-node-overview-location { display: contents; }
-  .main-node-overview-workspace { grid-area: workspace; max-inline-size: none; }
+  .main-node-overview-workspace { grid-area: workspace; }
   .main-node-overview-separator { display: none; }
   .main-node-overview-project { grid-area: project; }
   .main-node-overview-target .main-node-connection { grid-area: status; }

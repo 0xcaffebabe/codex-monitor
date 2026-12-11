@@ -86,6 +86,11 @@ test('Main Node opens multiple parent timelines and queries only the selected pa
   await expect(archive).toHaveCount(0);
   await expect(overview.locator('.running-overview-pane')).toHaveCount(2);
   await expect(overview.getByText('2 个运行中', { exact: true })).toBeVisible();
+  const location = overview.getByRole('group', { name: 'Main Node 工作空间和项目' });
+  await expect(location.getByText('work', { exact: true })).toBeVisible();
+  const workspaceLabel = location.getByText('本机工作空间', { exact: true });
+  await expect(workspaceLabel).toBeVisible();
+  expect(await workspaceLabel.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
   for (const excluded of [remoteTitle, laterTitle, unrelated, '本节点其他项目', '内部子代理任务']) {
     await expect(overview.getByRole('heading', { name: excluded, exact: true })).toHaveCount(0);
   }
