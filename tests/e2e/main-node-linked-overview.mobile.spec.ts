@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
@@ -115,7 +116,7 @@ for (const { width, height, route } of [
   }, info) => {
     test.setTimeout(50000);
     await page.setViewportSize({ width, height });
-    await setupLinkedOverview({ page, local, monitor }, route, 24);
+    const fixture = await setupLinkedOverview({ page, local, monitor }, route, 24);
     local.data.hist.prepare('INSERT INTO thread_turns VALUES(?, ?, 1, ?, ?, NULL)')
       .run(ids.legacy, 'alternate-parent', 'inProgress', Math.floor(Date.now() / 1000));
     const safeArea = width === 390 ? { top: 47, bottom: 34 } : { top: 0, bottom: 0 };
@@ -150,6 +151,8 @@ for (const { width, height, route } of [
     const toggleParent = parent.getByRole('button', { name: /^(展开|折叠)/ });
     await toggleParent.tap();
     await expect(toggleParent).toHaveAttribute('aria-expanded', 'false');
+    const parentLocations = parent.locator('.linked-overview-location');
+    const expectedLocations = await parentLocations.allTextContents();
     await parentTitle.tap();
     const dock = overview.dialog.getByRole('navigation', { name: '任务导航' });
     const sessions = dock.getByRole('button', { name: '会话', exact: true });
@@ -157,7 +160,9 @@ for (const { width, height, route } of [
     const showChildren = dock.getByRole('button', { name: '子会话', exact: true });
     const back = overview.detail.getByRole('button', { name: '返回任务全览' });
     const editor = overview.detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
+    const detailLocations = overview.detail.locator('.detail-heading-meta .detail-summary-project');
     await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
+    await expect(detailLocations).toHaveText(expectedLocations);
     await expect(overview.detail.getByRole('button', { name: '子会话', exact: true })).toHaveCount(0);
     await expect(showChildren).toHaveAccessibleDescription('4 条执行记录');
     await expect(showRunning).toHaveAccessibleDescription('2 个运行中的会话');
@@ -177,6 +182,7 @@ for (const { width, height, route } of [
     await runner.tap();
     await expect(records).toBeHidden();
     await expect(overview.detail.getByRole('heading', { name: titles.running })).toBeVisible();
+    await expect(detailLocations).toHaveText('mac-mini 构建节点 · project');
     await expect(overview.detail.getByText(progressText, { exact: true })).toBeVisible();
     await expect(editor).toHaveValue('');
     await expectDetailDock(overview, false, safeArea);
@@ -194,6 +200,7 @@ for (const { width, height, route } of [
     await otherParent.tap();
     await expect(running).toBeHidden();
     await expect(overview.detail.getByRole('heading', { name: titles.noChildren })).toBeVisible();
+    await expect(detailLocations).toHaveText('project');
     await expect(editor).toHaveValue('');
     await expect(showChildren).toHaveAccessibleDescription('0 条执行记录');
     await showChildren.tap();
@@ -204,6 +211,7 @@ for (const { width, height, route } of [
     await expect(otherParent).toHaveAttribute('aria-current', 'page');
     await runningParent.tap();
     await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
+    await expect(detailLocations).toHaveText(expectedLocations);
     await expect(showChildren).toHaveAccessibleDescription('4 条执行记录');
     await expect(editor).toHaveValue('全览主会话草稿');
     await back.tap();
@@ -259,5 +267,24 @@ for (const { width, height, route } of [
     await overview.filters.getByRole('button', { name: /^全部/ }).tap();
     await expect(parent.getByRole('button', { name: /^展开/ })).toHaveAttribute('aria-expanded', 'false');
     await expect(approval).toHaveCount(0);
+
+    const longProject = 'GlobalDeliveryReportPreviewAttachmentVerificationAndReleaseAcceptanceForAllWorkspaces';
+    fixture.runner.data.state.prepare('UPDATE threads SET cwd=? WHERE id=?')
+      .run(path.join(fixture.runner.data.root, longProject), ids.legacy);
+    await expect(parentLocations.last()).toHaveText(`mac-mini 构建节点 · ${longProject}`);
+    const updatedLocations = await parentLocations.allTextContents();
+    await parentTitle.tap();
+    await expect(detailLocations).toHaveText(updatedLocations);
+    const longLocation = detailLocations.last();
+    await expect(longLocation).toBeInViewport({ ratio: 1 });
+    const lines = await longLocation.evaluate((element) => {
+      const range = document.createRange();
+      range.selectNodeContents(element);
+      return range.getClientRects().length;
+    });
+    expect(lines).toBeGreaterThan(1);
+    await expectOverviewWidth(page, width);
+    await expectDetailDock(overview, true, safeArea);
+    await captureMainNodeList(page, info, `main-node-linked-long-locations-${width}x${height}`);
   });
 }

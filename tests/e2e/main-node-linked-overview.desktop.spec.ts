@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
+import path from 'node:path';
 import type { MainNodeOverviewBase } from '../../src/control-types.js';
 import { executionLog } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
@@ -105,6 +106,30 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(overview.list).toBeVisible();
   await expect(overview.dialog.getByRole('navigation', { name: '任务导航' })).toHaveCount(0);
   expect(details.every((entry) => entry.endsWith(`/${local.id}/sessions/${ids.modern}`))).toBe(true);
+  const parentLocations = parent.locator('.linked-overview-location');
+  const expectedLocations = await parentLocations.allTextContents();
+  const detailLocations = overview.detail.locator('.detail-heading-meta .detail-summary-project');
+  await expect(detailLocations).toHaveText(expectedLocations);
+  await captureMainNodeList(page, info, 'main-node-linked-parent-locations-1340x820');
+  await page.setViewportSize({ width: 1120, height: 820 });
+  await expectOverviewWidth(page, 1120);
+  for (const location of await detailLocations.all()) await expect(location).toBeInViewport({ ratio: 1 });
+  await captureMainNodeList(page, info, 'main-node-linked-parent-locations-1120x820');
+  await page.setViewportSize({ width: 1340, height: 820 });
+
+  await overview.detail.getByRole('button', { name: '更多会话操作' }).click();
+  await overview.detail.getByRole('button', { name: '会话信息', exact: true }).click();
+  const sessionInfo = overview.detail.getByRole('dialog', { name: '会话信息', exact: true });
+  await expect(sessionInfo.getByText('本机工作空间', { exact: true })).toBeVisible();
+  await expect(sessionInfo.getByText(path.join(local.data.root, 'project'), { exact: true })).toBeVisible();
+  await sessionInfo.getByRole('button', { name: '关闭会话信息' }).click();
+
+  await overview.filters.getByRole('button', { name: /^已归档/ }).click();
+  await expect(overview.list.locator('.linked-overview-parent').first()).toBeVisible();
+  await expect(parent).toHaveCount(0);
+  await expect(detailLocations).toHaveText(expectedLocations);
+  await overview.filters.getByRole('button', { name: /^全部/ }).click();
+
   const parentProcess = parent.getByRole('button', { name: /执行过程/ });
   await expect(parentProcess).toHaveAccessibleName(/^执行过程 2 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u);
   const parentRange = await parentProcess.locator('.activity-time').innerText();
@@ -125,6 +150,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
 
   await reviewer.getByRole('button', { name: titles.approval, exact: true }).click();
   await expect(overview.detail.getByRole('heading', { name: titles.approval })).toBeVisible();
+  await expect(detailLocations).toHaveText('审批节点 · project');
   const allow = overview.detail.getByRole('button', { name: '允许本次', exact: true });
   await expect(allow).toBeVisible();
   expect(details.some((entry) => entry.endsWith(`/${fixture.reviewer.id}/sessions/${ids.modern}`))).toBe(true);
@@ -156,9 +182,14 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(statusPanel.getByText('mac-mini 构建节点 · 目标节点离线')).toBeVisible();
   await expect(statusPanel.getByRole('button', { name: '重试 mac-mini 构建节点' })).toHaveCount(0);
   await statusPanel.getByRole('button', { name: '关闭工作空间同步状态' }).click();
+  await parent.getByRole('button', { name: titles.parent, exact: true }).click();
+  await expect(detailLocations).toHaveText(await parentLocations.allTextContents());
   await fixture.runner.start();
   await expect(runner).toBeVisible();
+  await expect(parentLocations).toHaveCount(3);
+  await expect(detailLocations).toHaveText(await parentLocations.allTextContents());
   await failed.getByRole('button', { name: titles.failedDelivery }).click();
+  await expect(detailLocations).toHaveText('本机工作空间 · project');
   await overview.detail.getByRole('button', { name: '子会话' }).click();
   const failedDelivery = records.getByRole('listitem').filter({ hasText: fixture.failedRequest.requestId });
   await expect(failedDelivery).toContainText('投递失败');
@@ -178,6 +209,8 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(overview.filters.getByRole('button', { name: '已归档 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(overview.search).toBeFocused();
   await captureMainNodeList(page, info, 'main-node-linked-archive-search-1340');
+  await archived.getByRole('button', { name: titles.archived, exact: true }).click();
+  await expect(detailLocations).toHaveText('mac-mini 构建节点 · project');
 });
 
 test('Main Node overview sorts parents by user sends before pagination and preserves child order', async ({

@@ -43,6 +43,7 @@ export function DetailHeader({
   mobileOutline,
   workspaceName,
   showWorkspace,
+  locations,
   workspaceId,
   overview,
   actions,
@@ -67,6 +68,7 @@ export function DetailHeader({
   mobileOutline?: (closeMenu?: () => void) => ReactNode;
   workspaceName?: string;
   showWorkspace?: boolean;
+  locations?: ReadonlyMap<string, string>;
   workspaceId?: string;
   actions?: ReactNode;
   menuActions?: (close: () => void) => ReactNode;
@@ -110,11 +112,13 @@ export function DetailHeader({
             {overview ? <h3 title={title}>{title}</h3> : <h1 title={title}>{title}</h1>}
           </div>
           {!creationTitle && (session || overview) && (
-            <div className="detail-heading-meta">
+            <div className={cx('detail-heading-meta', !!locations?.size && 'with-locations')}>
               {offline ? <span>离线</span> : status && <Status status={status} />}
               {!offline && showSessionStatusWithPending && pendingStatus && <Status status={pendingStatus} />}
               {overview && displayActivity && session?.archived && <span className="detail-archived">已归档</span>}
-              {location && (
+              {locations?.size ? Array.from(locations, ([key, label]) => (
+                <span className="detail-summary-project" title={label} key={key}>{label}</span>
+              )) : location && (
                 <span className="detail-summary-project" title={session?.cwd ?? location}>
                   {location}
                 </span>

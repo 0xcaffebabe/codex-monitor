@@ -122,6 +122,11 @@ export function MainNodeLinkedOverview({
   const selectedParent = selectedGroup?.parent ?? (detailOnly && !split
     ? runningList.sessions.find(({ id }) => id === selection.parentId) ?? list.findParent(selection.parentId)
     : undefined);
+  const selectedParentId = selection?.workspaceId === target.workspaceId && selection.sessionId === selection.parentId
+    ? selection.parentId : undefined;
+  const headerLocations = selectedParentId
+    ? parentLocations(selectedGroup?.children ?? list.findParentChildren(selectedParentId) ?? [])
+    : undefined;
   const selectedWorkspace = selection?.workspaceId === target.workspaceId
     ? workspace
     : workspaces.find(({ id }) => id === selection?.workspaceId);
@@ -232,8 +237,7 @@ export function MainNodeLinkedOverview({
                     return (
                       <tbody key={id} role="rowgroup">
                         <ParentRow group={group} expanded={openGroup}
-                          selected={selection?.parentId === id && selection?.sessionId === id &&
-                            selection.workspaceId === target.workspaceId}
+                          selected={selectedParentId === id}
                           onToggle={() => setExpanded((previous) => ({ ...previous, [id]: !openGroup }))}
                           onOpen={(button, eventId) => selectParent(id, button, eventId)} />
                         {openGroup && !!children.length && (
@@ -285,7 +289,9 @@ export function MainNodeLinkedOverview({
               selection={selection}
               target={target}
               group={selectedGroup}
+              parent={!!selectedParentId}
               parentSummary={selectedParent}
+              headerLocations={headerLocations}
               online={!!selectedWorkspace?.online}
               enabled={!split}
               user={user}
@@ -368,6 +374,15 @@ function childLocation({ workspaceId, workspaceName, target }: MainNodeOverviewC
   };
 }
 
+function parentLocations(children: MainNodeOverviewChild[]) {
+  const locations = new Map<string, string>();
+  for (const child of children) {
+    const { key, label } = childLocation(child);
+    locations.set(key, label);
+  }
+  return locations;
+}
+
 function blockerStatus(blocker?: MainNodeOverviewBlocker) {
   if (blocker) return blocker.kind === 'approval' ? 'pending-approval' : 'pending-input';
 }
@@ -440,11 +455,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
     running ? `${running} 进行中` : '',
     queuedDeliveries ? `${queuedDeliveries} 条消息排队中` : '',
   ].filter(Boolean);
-  const locations = new Map<string, string>();
-  for (const child of children) {
-    const { key, label } = childLocation(child);
-    locations.set(key, label);
-  }
+  const locations = parentLocations(children);
   return (
     <tr className="linked-overview-parent" role="row" data-selected={selected}>
       <td className="linked-overview-name" role="cell">
@@ -512,13 +523,15 @@ function ChildRow({ child, selected, onOpen }: {
 }
 
 function MainNodeOverviewDetail({
-  selection, target, group, parentSummary, online, enabled, mobile, topbar, mobileNavigation, user, canSend, composeUrl,
-  taskWatches, onClose, onRefresh, onOpenChild,
+  selection, target, group, parent, parentSummary, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
+  user, canSend, composeUrl, taskWatches, onClose, onRefresh, onOpenChild,
 }: {
   selection: OverviewSelection;
   target: MainNodeTarget;
   group?: MainNodeOverviewGroup;
+  parent: boolean;
   parentSummary?: MainNodeSession;
+  headerLocations?: ReadonlyMap<string, string>;
   online: boolean;
   enabled: boolean;
   mobile: boolean;
@@ -532,8 +545,7 @@ function MainNodeOverviewDetail({
   onRefresh: () => void;
   onOpenChild: (child: ExecutionSelection) => void;
 }) {
-  const { parentId, workspaceId, sessionId, workspaceName } = selection;
-  const parent = workspaceId === target.workspaceId && parentId === sessionId;
+  const { workspaceId, sessionId, workspaceName } = selection;
   const currentBinding = group?.children.find((child) => child.workspaceId === workspaceId && child.sessionId === sessionId)?.binding;
   const savedBinding = selection.binding;
   const binding = savedBinding?.state === 'turn' &&
@@ -568,6 +580,7 @@ function MainNodeOverviewDetail({
         workspaceId={workspaceId}
         workspaceName={workspaceName}
         showWorkspaceInHeader={!parent}
+        headerLocations={headerLocations}
         pendingInteraction={interaction}
         showSessionStatusWithPending
         displayActivity={parent && page ? mainNodeSessionPresentation(page.session, parentSummary?.executionActivity) :

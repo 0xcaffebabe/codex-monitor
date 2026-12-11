@@ -92,6 +92,7 @@ export function Detail(
     draftKey?: string;
     backLabel?: string;
     showWorkspaceInHeader?: boolean;
+    headerLocations?: ReadonlyMap<string, string>;
     displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
     showSessionStatusWithPending?: boolean;
     headerActions?: ReactNode;
@@ -179,6 +180,7 @@ export function Detail(
         menuActions={props.menuActions}
         workspaceName={props.workspaceName}
         showWorkspace={props.showWorkspaceInHeader}
+        locations={props.headerLocations}
         onOpenOverview={props.onOpenOverview}
         workspaceId={workspaceId}
         overview={overview && {

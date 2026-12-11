@@ -252,6 +252,12 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
   return {
     search, filter, page, workspaceIssues, countsIncomplete, syncing,
     findParent: (id: string) => base?.groups.find(({ parent }) => parent.id === id)?.parent,
+    findParentChildren: (id: string) => {
+      const entry = base?.groups.find(({ parent }) => parent.id === id);
+      if (!base || !entry) return;
+      const { groups } = mainNodeOverviewPage({ ...base, groups: [entry] }, data.reads, target, '', 'all', 1);
+      return groups[0]?.children;
+    },
     error: online ? current?.error : '主节点离线，暂无法更新会话。',
     busy: enabled && online && !current,
     refresh: () => {

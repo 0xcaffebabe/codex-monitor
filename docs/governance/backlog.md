@@ -97,6 +97,7 @@
 | A92 | 中 / 本地验证 | G92 Main Code／Main Node 手机全览详情底栏 | 隔离 Chromium 覆盖 320、390 CSS 像素、带安全区的底栏、列表状态恢复和跨工作空间切换，桌面与分屏回归通过。生产和手机真机待验证 |
 | A93 | 低 / 本地验证 | G93 Main Code／Main Node 全览进展两行预览 | 隔离 Chromium 核对四种视口的正文盒高、入口位置和时间线定位。接口覆盖 Markdown 原文和旧 Client 回退。生产多节点、Safari 和手机真机待验证 |
 | A94 | 中 / 本地验证 | G94 Main Node 全览目标管理弹窗 | 隔离 Chromium 覆盖全览、分屏、手机和普通详情的弹窗位置、滚动、焦点与 fixture 保存。Safari、手机真机及生产部署待验证 |
+| A95 | 低 / 本地验证 | G95 Main Code／Main Node 全览主会话标题栏显示子会话位置 | 隔离 Chromium 核对主行与标题栏的顺序、去重、缺失值、切换及窄屏换行。生产环境、Safari 和手机真机待验证 |
 
 ## 待确认
 

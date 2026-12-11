@@ -60,6 +60,15 @@
 .detail-summary-project {
   min-width: 0;
 }
+.detail-heading-meta.with-locations {
+  flex-wrap: wrap;
+  row-gap: 2px;
+}
+.detail-heading-meta.with-locations .detail-summary-project {
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .detail-desktop-owner {
   display: inline-flex;
   align-items: center;
