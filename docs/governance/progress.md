@@ -673,6 +673,14 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 草稿及附件沿用原会话范围，提交及待回执期间沿用编辑区锁。隔离 fixture 核对「发送消息」和「追加消息」的实际请求正文，包括用户修改后的引用和原有附件。
 - mac-mini 定向 `npm run check:quick` 通过生产构建、339 模块架构检查、17 项单元及接口和 16 项 Chromium。浏览器覆盖 1340×820 全览、桌面分屏和普通详情，以及 390×844、320×720 的两种详情触屏路径。首轮构建遇到同一检出中全览滚动用例的临时 UUID 类型错误，修正后通过。Safari、手机真机、生产环境和本批全量回归待验证。
 
+## G99 Ubuntu Chromium 夹具时序
+
+- `254f887` 在 Ubuntu 通过构建和全部单元及接口，浏览器在 15 分钟内跑完全量。剪贴板上传和子会话历史用例在共享 context 的 `route.continue` 遇到重复处理。进程清理用例在 context 关闭期间仍读取 `route.fetch` 的响应。[浏览器失败日志](https://github.com/0xcaffebabe/codex-monitor/actions/runs/48712339275/job/149738478695)
+- `c447415` 和 `bef1418` 的全览用例在快节点显示更新时已达到慢节点首次读取的 8 秒期限。fixture 用页面可见事件触发同一刷新路径，在截图前验证快节点更新时慢节点仍挂起，之后继续验证后台轮询、超时、缓存和重试。[最新基线](https://github.com/0xcaffebabe/codex-monitor/actions/runs/48713374179/job/149741894646)
+- 共享 context 路由只匹配并拦截 fixture 地址之外的请求。本地请求由各用例的页面路由处理。进程清理用例在关闭 context 前等待页面路由完成。
+- mac-mini 用 Node 24.22.3、`CI=true` 和两个 Chromium worker 跑定向 `npm run check:quick`。构建、339 模块架构检查、7 项单元及接口和 7 项 Chromium 通过。三个全览尺寸在 185 至 323 毫秒看到快节点更新，均验证慢节点随后可超时并单独重试。
+- mac-mini 的 `npm run check` 在 400.6 秒内通过构建和全量回归。单元及接口 393 项通过、4 项按条件跳过，桌面及手机 Chromium 161 项通过、1 项按平台跳过。Windows、Safari、手机真机和生产环境待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

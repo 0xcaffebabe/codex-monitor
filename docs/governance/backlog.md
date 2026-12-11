@@ -101,6 +101,7 @@
 | A96 | 高 / 本地验证 | G96 Main Node 执行活动与 Browser E2E | 隔离加密 Client 覆盖终态上报前后的离线活动。Ubuntu 双 worker 跑原 Chromium 全量清单，见 [验证记录](progress.md#g96-main-node-执行活动与-browser-e2e) |
 | A97 | 中 / 本地验证 | G97 Main Code／Main Node 全览列表滚动 | 隔离 Chromium 验证轮询各阶段贴底、主动离底、分页、筛选与手机返回。Safari、手机真机和生产环境待验证 |
 | A98 | 中 / 本地验证 | G98 会话详情引用消息 | 隔离 Chromium 覆盖桌面全览／分屏、普通详情及两种手机尺寸。验证引用格式、键盘与触控、草稿和附件归属及实际发送。Safari、手机真机和生产环境待验证 |
+| A99 | 高 / 本地验证 | G99 Ubuntu Chromium 夹具时序 | 隔离 Chromium 核对快慢节点刷新、上传、历史分页和进程清理。见 [验证记录](progress.md#g99-ubuntu-chromium-夹具时序) |
 
 ## 待确认
 

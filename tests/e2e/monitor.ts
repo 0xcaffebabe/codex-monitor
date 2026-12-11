@@ -133,9 +133,10 @@ export const test = base.extend<{
   },
   baseURL: async ({ monitor }, use) => use(monitor.url),
   context: async ({ context, monitor }, use) => {
-    await context.route('**/*', (route) =>
-      new URL(route.request().url()).origin === monitor.url ? route.continue() : route.abort(),
-    );
+    // Let page routes handle local requests without a second matching interceptor.
+    const origin = monitor.url.replace(/[.*+?^$(){}|[\]\\]/g, '\\$&');
+    const external = new RegExp('^(?!' + origin + '(?:[/?#]|$))');
+    await context.route(external, (route) => route.abort());
     await use(context);
   },
   local: async ({ monitor }, use) =>

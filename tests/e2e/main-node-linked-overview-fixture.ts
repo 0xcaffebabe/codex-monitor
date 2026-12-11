@@ -480,6 +480,15 @@ export async function verifyProgressiveOverview(
     expect(gate.completed).toBe(0);
     mark('fast child and session progress visible');
     await expect(slow).toHaveCount(0);
+
+    const next = '快速节点已复核追加的项目进展。';
+    runner.data.append(next);
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await expect(quick).toContainText(next, { timeout: 7500 });
+    expect(gate.completed).toBe(0);
+    expect(gate.aborted).toBe(0);
+    mark('fast refresh visible with slow work in flight');
+
     await expectOverviewWidth(page, width);
     await measure('initial slow workspace');
     await statusButton.click();
@@ -488,12 +497,6 @@ export async function verifyProgressiveOverview(
     await closeStatus();
     await captureMainNodeList(page, info, `overview-progressive-${width}-fast`);
 
-    const next = '快速节点已复核追加的项目进展。';
-    runner.data.append(next);
-    await expect(quick).toContainText(next, { timeout: 7500 });
-    expect(gate.completed).toBe(0);
-    expect(gate.aborted).toBe(0);
-    mark('fast refresh visible with slow work in flight');
     gate.release();
     mark('released slow workspace');
     await expect(slow.getByTitle(approvalReason, { exact: true })).toBeVisible();

@@ -22,18 +22,22 @@ test('session process cleanup confirms the selected processes on the session wor
       return route.fulfill({ json: { revision, processes: [first, second] } });
     await route.fulfill({ json: { results: [{ pid: first.pid, status: 'stopped' }] } });
   });
-  await session.open(local.id, ids.modern);
-  await session.detail.getByRole('button', { name: '更多会话操作' }).click();
-  await session.detail.getByRole('button', { name: '清理残留进程' }).click();
-  const dialog = browserPage.getByRole('dialog', { name: '清理残留进程' });
-  await expect(dialog.getByRole('checkbox', { name: /node\.exe.*4310/ })).toBeChecked();
-  await dialog.getByRole('checkbox', { name: /python\.exe.*4312/ }).uncheck();
-  const request = browserPage.waitForRequest(
-    (candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === base + '/processes',
-  );
-  await dialog.getByRole('button', { name: '终止所选（1）' }).click();
-  expect((await request).postDataJSON()).toEqual({ revision, processes: [{ pid: first.pid, token: first.token }] });
-  await expect(dialog.getByRole('status')).toHaveText('已终止 1 个进程。');
+  try {
+    await session.open(local.id, ids.modern);
+    await session.detail.getByRole('button', { name: '更多会话操作' }).click();
+    await session.detail.getByRole('button', { name: '清理残留进程' }).click();
+    const dialog = browserPage.getByRole('dialog', { name: '清理残留进程' });
+    await expect(dialog.getByRole('checkbox', { name: /node\.exe.*4310/ })).toBeChecked();
+    await dialog.getByRole('checkbox', { name: /python\.exe.*4312/ }).uncheck();
+    const request = browserPage.waitForRequest(
+      (candidate) => candidate.method() === 'POST' && new URL(candidate.url()).pathname === base + '/processes',
+    );
+    await dialog.getByRole('button', { name: '终止所选（1）' }).click();
+    expect((await request).postDataJSON()).toEqual({ revision, processes: [{ pid: first.pid, token: first.token }] });
+    await expect(dialog.getByRole('status')).toHaveText('已终止 1 个进程。');
+  } finally {
+    await browserPage.unrouteAll({ behavior: 'wait' });
+  }
 });
 
 test('the conversation outline leaves space before messages in desktop layouts', async ({
