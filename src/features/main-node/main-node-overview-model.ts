@@ -114,6 +114,11 @@ export function matchesMainNodeChildFilter(child: MainNodeOverviewChild, filter:
     status === 'completed' || status === 'failed' || status === 'interrupted';
 }
 
+function overviewToolCall(summary?: MainNodeOverviewProgress['parents'][string]) {
+  const legacy = summary?.latestProcess;
+  return summary?.latestToolCall ?? (legacy?.tools ? { eventId: legacy.eventId } : undefined);
+}
+
 export function withMainNodeOverviewProgress(
   page: MainNodeOverviewPage,
   progress: WorkspaceData<MainNodeOverviewProgress>,
@@ -122,12 +127,14 @@ export function withMainNodeOverviewProgress(
   return { ...page, groups: page.groups.map((group) => {
     const parent = progress.get(source)?.value?.parents[group.parent.id];
     return {
-      ...group, progress: parent?.latestActivity, latestProcess: parent?.latestProcess,
+      ...group, progress: parent?.latestActivity, latestToolCall: overviewToolCall(parent),
       children: group.children.map((child) => {
         const { workspaceId, sessionId, target } = child;
         const sessionProgress = progress.get(workspaceId)?.value?.sessions?.[sessionId];
         return target.state === 'available' && sessionProgress
-          ? { ...child, target: { ...target, session: { ...target.session, ...sessionProgress } } }
+          ? { ...child, target: { ...target, session: {
+            ...target.session, ...sessionProgress, latestToolCall: overviewToolCall(sessionProgress),
+          } } }
           : child;
       }),
     };

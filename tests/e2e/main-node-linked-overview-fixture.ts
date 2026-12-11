@@ -299,7 +299,7 @@ export async function setupScrollableOverview(
           const params = new URL(route, 'http://localhost').searchParams;
           if (params.get('ids')?.split(',').includes(added.id)) {
             if (params.has('includeSummary')) await summary.wait(signal);
-            if (params.has('includeLatestProcess')) await progress.wait(signal);
+            if (params.has('includeLatestToolCall')) await progress.wait(signal);
           }
         }
         return original.call(gateway, ...args);
@@ -372,12 +372,15 @@ export async function expectOverviewRowLayout(row: Locator) {
 export async function verifyOverviewProgress(
   { page, local, monitor }: Pick<Fixtures, 'page' | 'local' | 'monitor'>,
   info: TestInfo,
-  width: 1340 | 1120 | 390 | 320,
+  width: 1873 | 1340 | 1120 | 390 | 320,
 ) {
-  const sideBySide = width === 1120;
-  const height = width === 390 ? 844 : width === 320 ? 720 : 820;
+  const sideBySide = width === 1120 || width === 1873;
+  const dark = width === 1873 || width === 320;
+  const height = width === 1873 ? 869 : width === 390 ? 844 : width === 320 ? 720 : 820;
   await page.setViewportSize({ width, height });
-  const { runner } = await setupLinkedOverview({ page, local, monitor }, width === 1340 || width === 390 ? '/main-code' : '/main-node');
+  if (dark) await page.addInitScript(() => localStorage.setItem('codex-monitor.theme', 'dark'));
+  const route = width === 1120 || width === 320 ? '/main-node' : '/main-code';
+  const { runner } = await setupLinkedOverview({ page, local, monitor }, route);
   local.data.hist.prepare("UPDATE thread_turns SET status='inProgress', completed_at=NULL WHERE thread_id=?").run(ids.modern);
   for (const { data } of [local, runner]) {
     data.hist.prepare("DELETE FROM thread_items WHERE thread_id=? AND json_extract(item_json,'$.type')='agentMessage'").run(ids.modern);
@@ -389,24 +392,38 @@ export async function verifyOverviewProgress(
   ].map((session) => ({
     ...session,
     body: session.row.locator('.linked-overview-progress-text'),
-    process: session.row.getByRole('button', { name: /^执行过程/ }),
+    tool: session.row.locator('.linked-overview-meta').getByRole('button', { name: /^执行过程/ }),
   }));
   await overview.open();
+  await expect(page.locator('html')).toHaveAttribute('data-theme', dark ? 'dark' : 'light');
   if (sideBySide) {
-    await sessions[0].row.getByRole('button', { name: titles.parent, exact: true }).click();
-    await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
-    await expect(overview.list.getByRole('columnheader')).toHaveCount(0);
+    const { row, title } = sessions[width === 1873 ? 1 : 0];
+    await row.getByRole('button', { name: title, exact: true }).click();
+    await expect(overview.detail.getByRole('heading', { name: title })).toBeVisible();
+    await expect(row).toHaveAttribute('data-selected', 'true');
+    await expect(row).toHaveCSS('outline-style', 'solid');
+    await expect(overview.list.getByRole('columnheader')).toHaveCount(width === 1120 ? 0 : 3);
   }
-  for (const { body, process, row } of sessions) {
+  for (const { body, tool, row, data } of sessions) {
     await expect(body).toHaveText('会话仍在执行');
-    await expect(process).toBeVisible();
+    await expect(body.locator('time')).toHaveCount(0);
+    await expect(row).toHaveAttribute('data-row-status', 'running');
+    await expect(row).toHaveCSS('background-color', await row.locator('.status.running').evaluate((badge) =>
+      getComputedStyle(badge).backgroundColor));
+    await expect(tool).toHaveAccessibleName(/^执行过程，最后一次工具调用 /u);
+    await expect(tool).toHaveText(/^\d{2}:\d{2}:\d{2}$/u);
+    const recorded = data.hist.prepare("SELECT started_at_ms FROM thread_items WHERE thread_id=? AND item_id='tool-fail'").get(ids.modern)!;
+    await expect(tool.locator('time')).toHaveAttribute('datetime', new Date(Number(recorded.started_at_ms)).toISOString());
+    await expect(row.locator('.linked-overview-progress button')).toHaveCount(0);
     await expect(row.locator('.linked-overview-time')).toContainText('分钟前');
   }
 
   const measure = () => Promise.all(sessions.map(({ body }) => body.evaluate((element) => {
     const rect = element.getBoundingClientRect();
-    const row = element.closest('tr')!.getBoundingClientRect();
-    const process = element.parentElement!.querySelector('.linked-overview-process')!.getBoundingClientRect();
+    const row = element.closest('tr')!;
+    const tool = row.querySelector('.linked-overview-tool-call')!.getBoundingClientRect();
+    const rowBounds = row.getBoundingClientRect();
+    const time = element.querySelector('time')?.getBoundingClientRect();
     const style = getComputedStyle(element);
     const lineHeight = parseFloat(style.lineHeight);
     const range = document.createRange();
@@ -416,19 +433,22 @@ export async function verifyOverviewProgress(
       .map(({ top, height }) => Math.floor((top + height / 2 - rect.top) / lineHeight)));
     return {
       box: {
-        width: rect.width, height: rect.height, lineHeight, rowHeight: row.height,
-        processTop: process.top - row.top, processGap: process.top - rect.bottom,
+        width: rect.width, height: rect.height, lineHeight, rowHeight: rowBounds.height,
+        toolTop: tool.top - rowBounds.top,
       },
       lineClamp: style.getPropertyValue('-webkit-line-clamp'),
-      visibleLines: [...lines].filter((line) => line >= 0 && line < 2).length,
-      clipped: [...lines].some((line) => line >= 2),
+      timeOnFirstLine: time && time.top >= rect.top && time.bottom <= rect.top + lineHeight,
+      visibleLines: [...lines].filter((line) => line >= 0 && line < 3).length,
+      clipped: [...lines].some((line) => line >= 3),
     };
   })));
 
   const fallback = await measure();
   for (const { data, label } of sessions) data.append(`${label}已检查。`);
-  for (const { body, label, row } of sessions) {
-    await expect(body).toHaveText(`${label}已检查。`);
+  for (const { body, data, label, row } of sessions) {
+    await expect(body).toContainText(`${label}已检查。`);
+    const recorded = data.hist.prepare('SELECT created_at_ms FROM thread_items WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1').get(ids.modern)!;
+    await expect(body.locator('time')).toHaveAttribute('datetime', new Date(Number(recorded.created_at_ms)).toISOString());
     await expect(row.locator('.linked-overview-time')).toHaveText('刚刚');
   }
   const short = await measure();
@@ -455,22 +475,22 @@ export async function verifyOverviewProgress(
   }
   const long = await measure();
   for (const [index, { box }] of fallback.entries()) {
-    expect(box.height).toBeCloseTo(box.lineHeight * 2, 1);
+    expect(box.height).toBeCloseTo(box.lineHeight * 3, 1);
     expect(fallback[index]).toMatchObject({ visibleLines: 1, clipped: false });
-    expect(short[index]).toMatchObject({ box, visibleLines: 1, clipped: false });
-    expect(long[index]).toMatchObject({ box, lineClamp: '2', visibleLines: 2, clipped: true });
+    expect(short[index]).toMatchObject({ box, timeOnFirstLine: true, visibleLines: 1, clipped: false });
+    expect(long[index]).toMatchObject({ box, timeOnFirstLine: true, lineClamp: '3', visibleLines: 3, clipped: true });
   }
   await expectOverviewWidth(page, width);
   const listWidth = (await overview.list.boundingBox())!.width;
   const measurements = info.outputPath('progress-measurements.json');
   await writeFile(measurements, JSON.stringify({ viewport: { width, height }, listWidth, fallback, short, long }, null, 2) + '\n');
   await info.attach('progress-measurements', { path: measurements, contentType: 'application/json' });
-  await captureMainNodeList(page, info, `main-node-progress-${width}`);
+  await captureMainNodeList(page, info, `main-node-progress-${width}x${height}-${dark ? 'dark' : 'light'}`);
 
-  for (const { process, title } of sessions) {
-    await process.click();
+  for (const { tool, title } of sessions) {
+    await tool.click();
     await expect(overview.detail.getByRole('heading', { name: title })).toBeVisible();
-    await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-1"]') })).toBeVisible();
+    await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-fail"]') })).toBeVisible();
     if (width < 761) await overview.detail.getByRole('button', { name: '返回任务全览' }).tap();
   }
 }
@@ -534,7 +554,7 @@ export async function verifyProgressiveOverview(
   let gate = holdWorkspace();
   gateway.requestJson = async (...args) => {
     const [workspaceId, , , route, , signal] = args;
-    if (workspaceId === reviewer.id && (route.includes('includeSummary=1') || route.includes('includeLatestProcess=1') ||
+    if (workspaceId === reviewer.id && (route.includes('includeSummary=1') || route.includes('includeLatestToolCall=1') ||
       route.startsWith('/api/sessions/main-node/execution-turns?') || route === '/api/sessions/attention')) {
       await gate.wait(signal);
     }

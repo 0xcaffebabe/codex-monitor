@@ -1,8 +1,5 @@
 import type { TimelineActivitySummary } from '../../types';
-
-const toolTime = new Intl.DateTimeFormat('zh-CN', {
-  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
-});
+import { timeWithSeconds } from '../format';
 
 export function ActivityTimeRange({ range: { startAt, endAt } }: {
   range: NonNullable<TimelineActivitySummary['timeRange']>;
@@ -11,12 +8,12 @@ export function ActivityTimeRange({ range: { startAt, endAt } }: {
     <span className="activity-time">
       <time dateTime={new Date(startAt).toISOString()}
         title={`最早活动：${new Date(startAt).toLocaleString('zh-CN', { hourCycle: 'h23' })}`}>
-        {toolTime.format(startAt)}
+        {timeWithSeconds(startAt)}
       </time>
       {' ~ '}
       <time dateTime={new Date(endAt).toISOString()}
         title={`最新活动：${new Date(endAt).toLocaleString('zh-CN', { hourCycle: 'h23' })}`}>
-        {toolTime.format(endAt)}
+        {timeWithSeconds(endAt)}
       </time>
     </span>
   );

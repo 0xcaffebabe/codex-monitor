@@ -69,6 +69,7 @@ const targetBatchQuery = idsQuery.extend({
   includeProject: z.literal('1').optional(),
   includeSummary: z.literal('1').optional(),
   includeLatestActivity: z.enum(['1', 'markdown']).optional(),
+  includeLatestToolCall: z.literal('1').optional(),
   includeLatestProcess: z.literal('1').optional(),
   includeProcessTime: z.literal('1').optional(),
 });
@@ -135,6 +136,9 @@ const sessionStatus = z.enum([
 ]) satisfies z.ZodType<SessionStatus>;
 const targetUpdatedAt = z.number().positive().max(8.64e15).optional().catch(undefined);
 const targetActivity = z.strictObject({ status: sessionStatus, updatedAt: targetUpdatedAt });
+const overviewToolCall = z.strictObject({
+  eventId: z.string().min(1).max(512), occurredAt: targetUpdatedAt,
+}).optional().catch(undefined);
 const projectName = z.string().max(1000);
 const activitySummary = z.strictObject({
   text: z.string().trim().min(1).max(2 * MAIN_NODE_EXECUTION_PREVIEW_LENGTH).transform(mainNodeExecutionPreview),
@@ -168,6 +172,7 @@ const batchTarget = targetActivity.extend({
   latestActivity: activitySummary.extend({
     markdown: z.string().max(MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT).refine((text) => /\S/u.test(text)).optional().catch(undefined),
   }).optional().catch(undefined),
+  latestToolCall: overviewToolCall,
   latestProcess: processSummary,
 });
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
@@ -209,7 +214,7 @@ const sourceList = z.object({
 export function installWorkspaceExecutionRoutes(
   app: Express,
   source: Pick<CodexSource, 'getMany' | 'overview' | 'mainNodeExecutions' | 'mainNodeExecutionBatch' |
-    'mainNodeExecutionTarget' | 'mainNodeLatestActivity' | 'mainNodeLatestProcess' | 'mainNodeExecutionTurn'>,
+    'mainNodeExecutionTarget' | 'mainNodeLatestActivity' | 'mainNodeLatestToolCall' | 'mainNodeLatestProcess' | 'mainNodeExecutionTurn'>,
   readSessionInteraction: ReturnType<typeof installAttentionRoute>,
 ) {
   installWorkspaceExecutionTurns(app, source);
@@ -232,23 +237,27 @@ export function installWorkspaceExecutionRoutes(
     sendOperation(async (req, signal) => {
       const query = targetBatchQuery.safeParse(req.query);
       if (!query.success) throw new OperationError('执行会话查询参数无效。', 400);
-      const { ids, includeSummary, includeLatestActivity, includeLatestProcess, includeProject, includeProcessTime } = query.data;
+      const { ids, includeSummary, includeLatestActivity, includeLatestToolCall, includeLatestProcess, includeProject, includeProcessTime } = query.data;
       const sessions = await source.getMany(ids);
       if (includeSummary && !sessions.length && !(await source.overview()).source.available)
         throw new OperationError('目标会话索引暂不可读。', 503);
       const activity = new Map<string, {
         latestActivity?: z.infer<typeof latestActivity>;
+        latestToolCall?: z.infer<typeof overviewToolCall>;
         latestProcess?: z.infer<typeof processSummary>;
       }>();
-      if (includeLatestActivity || includeLatestProcess) {
+      if (includeLatestActivity || includeLatestToolCall || includeLatestProcess) {
         for (const batch of chunks(sessions, 8)) {
           signal.throwIfAborted();
           await Promise.all(batch.map(async (session) => {
-            const [latestActivity, latestProcess] = await Promise.all([
+            const [latestActivity, latestToolCall, latestProcess] = await Promise.all([
               includeLatestActivity ? source.mainNodeLatestActivity(session, signal, includeLatestActivity === 'markdown') : undefined,
+              includeLatestToolCall ? source.mainNodeLatestToolCall(session, signal).catch(() => undefined) : undefined,
               includeLatestProcess ? source.mainNodeLatestProcess(session, signal).catch(() => undefined) : undefined,
             ]);
-            activity.set(session.id, { latestActivity, latestProcess: executionProcessResponse(latestProcess, !!includeProcessTime) });
+            activity.set(session.id, {
+              latestActivity, latestToolCall, latestProcess: executionProcessResponse(latestProcess, !!includeProcessTime),
+            });
           }));
         }
       }
@@ -396,10 +405,15 @@ async function readExecutionTargets(
       if (mode === 'summary') query.set('includeSummary', '1');
       if (mode === 'progress') {
         query.set('includeLatestActivity', 'markdown');
-        query.set('includeLatestProcess', '1');
-        query.set('includeProcessTime', '1');
+        query.set('includeLatestToolCall', '1');
       }
       let response = await read();
+      if (mode === 'progress' && response.status === 400) {
+        query.delete('includeLatestToolCall');
+        query.set('includeLatestProcess', '1');
+        query.set('includeProcessTime', '1');
+        response = await read();
+      }
       if (mode === 'progress' && response.status === 400) {
         query.set('includeLatestActivity', '1');
         response = await read();

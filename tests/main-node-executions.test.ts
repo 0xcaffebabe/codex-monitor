@@ -572,7 +572,11 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(sessionProgress.status, 200);
   const sessionProgressData = await sessionProgress.json() as MainNodeOverviewProgress;
   assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestActivity, overviewActivity);
-  assert.equal(sessionProgressData.sessions?.[ids.modern]?.latestProcess?.tools, 2);
+  const { started_at_ms: lastToolAt } = worker.hist.prepare(
+    "SELECT started_at_ms FROM thread_items WHERE thread_id=? AND item_id='tool-fail'",
+  ).get(ids.modern)!;
+  const latestToolCall = { eventId: 'tool-fail', occurredAt: lastToolAt };
+  assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestToolCall, latestToolCall);
   assert.equal((await get(`/api/workspaces/${to.workspace.id}/sessions/main-node/execution-turns?turns=${ids.modern}:turn-1`)).status, 404);
   const dispatchedTurn = { workspaceId: to.workspace.id, sessionId: ids.modern, turnId: 'turn-1' };
   recordFixtureDispatch(monitor,
@@ -693,21 +697,29 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(progressResponse.status, 200);
   const progress = await progressResponse.json() as MainNodeOverviewProgress;
   assert.deepEqual(progressReads, [
-    `/api/sessions/main-node/execution-targets?ids=${ids.modern}&includeLatestActivity=markdown&includeLatestProcess=1&includeProcessTime=1`,
+    `/api/sessions/main-node/execution-targets?ids=${ids.modern}&includeLatestActivity=markdown&includeLatestToolCall=1`,
   ]);
   assert.deepEqual(progress.sessions?.[ids.modern]?.latestActivity, overviewActivity);
-  assert.equal(progress.sessions?.[ids.modern]?.latestProcess?.tools, 2);
-  assert.ok(progress.sessions?.[ids.modern]?.latestProcess?.timeRange);
+  assert.deepEqual(progress.sessions?.[ids.modern]?.latestToolCall, latestToolCall);
   assert.deepEqual(progress.parents, {});
+  const legacyToolCall = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[3].includes('includeLatestToolCall=1') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  const legacyCallProgress = await (await readProgress([ids.modern])).json() as MainNodeOverviewProgress;
+  legacyToolCall.mock.restore();
+  assert.deepEqual(legacyCallProgress.sessions?.[ids.modern]?.latestActivity, overviewActivity);
+  assert.equal(legacyCallProgress.sessions?.[ids.modern]?.latestToolCall, undefined);
+  assert.equal(legacyCallProgress.sessions?.[ids.modern]?.latestProcess?.tools, 2);
+  assert.ok(legacyCallProgress.sessions?.[ids.modern]?.latestProcess?.timeRange);
   const legacyMarkdown = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[3].includes('includeLatestActivity=markdown') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
   );
   const plainProgress = await (await readProgress([ids.modern])).json() as MainNodeOverviewProgress;
   legacyMarkdown.mock.restore();
   assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestActivity, latestActivity);
-  assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestProcess, progress.sessions?.[ids.modern]?.latestProcess);
+  assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestProcess, legacyCallProgress.sessions?.[ids.modern]?.latestProcess);
   const legacyTime = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
-    args[3].includes('includeProcessTime=1') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+    /include(LatestToolCall|ProcessTime)=1/.test(args[3]) ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
   );
   const legacyProgress = await (await readProgress([ids.modern])).json() as MainNodeOverviewProgress;
   assert.equal(legacyProgress.sessions?.[ids.modern]?.latestProcess?.tools, 2);

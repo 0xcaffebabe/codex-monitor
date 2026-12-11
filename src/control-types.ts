@@ -72,6 +72,7 @@ export type MainNodeDispatchReference = {
 };
 
 export type MainNodeLatestActivity = { text: string; occurredAt: number; markdown?: string };
+export type MainNodeOverviewToolCall = { eventId: string; occurredAt?: number };
 
 export type MainNodeExecutionTurn = import('./types').SessionTurnActivity & {
   latestActivity?: MainNodeLatestActivity;
@@ -100,6 +101,7 @@ export type MainNodeExecutionTarget = Pick<
   updatedAt?: number;
   latestActivity?: MainNodeLatestActivity;
   latestProcess?: import('./types').TimelineActivitySummary;
+  latestToolCall?: MainNodeOverviewToolCall;
   context?: import('./types').SessionContext;
   interaction?: import('./attention-types').PendingSessionInteraction;
   latestTurn?: string;
@@ -184,9 +186,10 @@ export type MainNodeOverviewWorkspace = {
   turns: Record<string, MainNodeExecutionTurn>;
   blockers: Record<string, MainNodeOverviewBlocker>;
 };
+type MainNodeOverviewProgressSummary = Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess' | 'latestToolCall'>;
 export type MainNodeOverviewProgress = {
-  parents: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
-  sessions?: Record<string, Pick<MainNodeExecutionTarget, 'latestActivity' | 'latestProcess'>>;
+  parents: Record<string, MainNodeOverviewProgressSummary>;
+  sessions?: Record<string, MainNodeOverviewProgressSummary>;
 };
 // These keys are local to one workspace response. A session can have multiple dispatch turns.
 export const mainNodeOverviewTurnKey = (sessionId: string, turnId: string) => `${sessionId}:${turnId}`;
@@ -200,7 +203,7 @@ export type MainNodeOverviewGroup = MainNodeOverviewParent & {
   runningCount: number;
   matchedChild: boolean;
   progress?: MainNodeLatestActivity;
-  latestProcess?: import('./types').TimelineActivitySummary;
+  latestToolCall?: MainNodeOverviewToolCall;
 };
 export type MainNodeOverviewPage = {
   groups: MainNodeOverviewGroup[];

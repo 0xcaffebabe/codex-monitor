@@ -1,6 +1,15 @@
-import type { TimelineEvent } from '../src/types.js';
 import path from 'node:path';
+import type { MainNodeOverviewToolCall } from '../src/control-types.js';
+import { isTimelineActivity, type TimelineEvent } from '../src/types.js';
 import { isComputerUseCall } from './source/computer-use-parser.js';
+
+export type TimelineRecord = TimelineEvent & { toolCallAt?: number };
+
+export function latestTimelineToolCall(events: readonly TimelineRecord[]): MainNodeOverviewToolCall | undefined {
+  const call = events.findLast((event) => event.kind === 'tool' && isTimelineActivity(event));
+  return call && { eventId: call.id, occurredAt: call.toolCallAt };
+}
+
 const LIMIT = 100_000;
 export function latestActivityTimestamp(...timestamps: unknown[]) {
   const valid = timestamps.map(Number).filter((time) => time > 0 && time <= 8.64e15);
@@ -102,7 +111,7 @@ export function normalizeItem(
   id: string,
   timestamp: number,
   turnId?: string,
-): TimelineEvent | null {
+): TimelineRecord | null {
   const type = String(item.type || '')
     .replaceAll('_', '')
     .toLowerCase();
@@ -177,7 +186,7 @@ export function normalizeItem(
     computerUse: isComputerUseCall(item) || undefined,
   };
 }
-export function normalizeRecord(record: any, ordinal: number): TimelineEvent | null {
+export function normalizeRecord(record: any, ordinal: number): TimelineRecord | null {
   const p = record.payload ?? {},
     timestamp = Date.parse(record.timestamp) || 0,
     id = String(p.id ?? `line-${ordinal}`);
@@ -208,6 +217,7 @@ export function normalizeRecord(record: any, ordinal: number): TimelineEvent | n
         title: toolTitleOf(args),
         text: imagePath ?? toolTextOf(args),
         timestamp,
+        toolCallAt: latestActivityTimestamp(timestamp),
         status: 'inProgress',
         callId: p.call_id,
         computerUse: isComputerUseCall(p) || undefined,
@@ -223,6 +233,7 @@ export function normalizeRecord(record: any, ordinal: number): TimelineEvent | n
   }
   if (record.type === 'event_msg' && p.type === 'item_completed') {
     const event = normalizeItem(p.item, p.item.id ?? id, timestamp, p.turn_id);
+    if (event?.kind === 'tool') event.toolCallAt = latestActivityTimestamp(p.started_at_ms);
     if (event && (event.kind === 'tool' || event.kind === 'reasoning'))
       event.lastActivityAt = latestActivityTimestamp(timestamp, p.completed_at_ms, p.updated_at_ms);
     return event;

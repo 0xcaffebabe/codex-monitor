@@ -104,7 +104,7 @@ async function expectDetailDock(
 }
 
 for (const width of [320, 390] as const) {
-  test(`overview progress keeps two lines through refresh at ${width} CSS pixels`, async ({
+  test(`overview progress keeps three lines through refresh at ${width} CSS pixels`, async ({
     page, local, monitor, signedIn: _signedIn,
   }, info) => {
     test.setTimeout(50000);

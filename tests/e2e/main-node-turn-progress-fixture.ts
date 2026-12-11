@@ -30,6 +30,7 @@ export async function verifyTurnProgress(
   const start2 = Math.floor((now - 30000) / 1000);
   const firstText = 'T1 最终进展 · 历史轮次校验已完成。';
   const secondText = 'T2 最新进展 · 正在处理新的资料。';
+  const secondProgressAt = start2 * 1000 + 1000;
   const nextText = 'T2 最终进展 · 本次核对完成。';
   const thirdText = 'T3 最新进展 · 新一轮的记录已同步。';
   const firstThought = 'T1 已展示的思考摘要。';
@@ -59,13 +60,14 @@ export async function verifyTurnProgress(
   modernItem(firstTurn, 'final-t1', 6, firstEnd - 1000, { type: 'agentMessage', phase: 'final_answer', text: firstText });
   hist.prepare('INSERT INTO thread_turns VALUES(?,?,2,?,?,NULL)').run(ids.modern, secondTurn, 'inProgress', start2);
   modernItem(secondTurn, 'question-t2', 7, start2 * 1000, { type: 'userMessage', content: '请执行 T2。' });
-  modernItem(secondTurn, 'update-t2', 8, start2 * 1000 + 1000, { type: 'agentMessage', phase: 'commentary', text: secondText });
+  modernItem(secondTurn, 'update-t2', 8, secondProgressAt, { type: 'agentMessage', phase: 'commentary', text: secondText });
   modernItem(secondTurn, 'thought-t2', 9, start2 * 1000 + 2000, { type: 'reasoning', summary: [secondThought] });
   modernItem(secondTurn, 'no-visible-thought', 10, start2 * 1000 + 2100, { type: 'reasoning', summary: [], encrypted_content: 'PRIVATE' });
   const updateWorkerTime = worker.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?');
   const secondUpdatedAt = start2 * 1000 + 2100;
   updateWorkerTime.run(secondUpdatedAt, ids.modern);
   hist.exec('ALTER TABLE thread_realtime_items ADD COLUMN turn_id TEXT');
+  hist.exec('ALTER TABLE thread_realtime_items ADD COLUMN updated_at_ms INTEGER');
   await worker.stop();
   await worker.start();
 
@@ -130,21 +132,29 @@ export async function verifyTurnProgress(
   await overview.childFilters(parentA).getByRole('button', { name: '全部', exact: true }).click();
   await expect(aChild).toContainText(secondText);
   await expect(aChild).not.toContainText(firstText);
-  const latestProcess = aChild.getByRole('button', { name: /执行过程/ });
-  const activeProcess = bChild.getByRole('button', { name: /执行过程/ });
-  await expect(latestProcess).toHaveAccessibleName(/^执行过程 0 次工具调用 /u);
+  const latestTool = aChild.locator('.linked-overview-meta').getByRole('button', { name: /^执行过程/ });
+  const activeTool = bChild.locator('.linked-overview-meta').getByRole('button', { name: /^执行过程/ });
+  await expect(latestTool.locator('time')).toHaveAttribute('datetime', new Date(firstEnd - 10000).toISOString());
+  await expect(aChild.locator('.linked-overview-progress time')).toHaveAttribute('datetime', new Date(secondProgressAt).toISOString());
   await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(secondUpdatedAt).toISOString());
   await expect(fallbackRow.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(fallbackUpdatedAt).toISOString());
   await expect(groupOf(parentA).locator('.linked-overview-child .linked-overview-title')).toHaveText([child, fallbackTitle]);
   expect(reads).toEqual([]);
+  const back = overview.detail.getByRole('button', { name: width === 320 ? '返回任务全览' : '关闭会话详情' });
+  await latestTool.click();
+  await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t1"]') })).toBeVisible();
+  await back.click();
 
   const tool = { id: 'tool-t2', type: 'commandExecution', status: 'failed', command: 'T2_PRIVATE_TOOL_ARGUMENT', exitCode: 1 };
   const extraTool = { ...tool, id: 'extra-tool-t2', status: 'completed', exitCode: 0 };
-  const liveTool = hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?,?)');
+  const liveTool = hist.prepare('INSERT INTO thread_realtime_items VALUES(?,?,?,?,?,?,?)');
   const lastToolAt = start2 * 1000 + 4500;
-  liveTool.run(ids.modern, tool.id, 11, lastToolAt - 1000, JSON.stringify(tool), secondTurn);
-  liveTool.run(ids.modern, extraTool.id, 12, lastToolAt, JSON.stringify(extraTool), secondTurn);
-  updateWorkerTime.run(lastToolAt, ids.modern);
+  const toolUpdatedAt = lastToolAt + 2000;
+  const sessionUpdatedAt = toolUpdatedAt + 3000;
+  liveTool.run(ids.modern, tool.id, 11, lastToolAt - 1000, JSON.stringify(tool), secondTurn, lastToolAt);
+  liveTool.run(ids.modern, extraTool.id, 12, lastToolAt, JSON.stringify(extraTool), secondTurn, toolUpdatedAt);
+  modernItem(secondTurn, 'extra-reasoning-t2', 13, lastToolAt + 1000, { type: 'reasoning', summary: ['工具调用后的思考摘要。'] });
+  updateWorkerTime.run(sessionUpdatedAt, ids.modern);
   const decision = worker.control.approvals.request('mcpServer/elicitation/request', {
     threadId: ids.modern, turnId: secondTurn, itemId: 't2-approval', mode: 'form',
     serverName: 'codex-monitor', message: 'T2 需要确认新的操作',
@@ -153,12 +163,11 @@ export async function verifyTurnProgress(
   }, new AbortController().signal);
   await expect(bChild.getByText('待审批', { exact: true })).toBeVisible();
   await expect(bChild.getByText('进行中', { exact: true })).toBeVisible();
-  const twoToolsWithRange = /^执行过程 2 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u;
-  await expect(latestProcess).toHaveAccessibleName(twoToolsWithRange);
-  await expect(activeProcess).toHaveAccessibleName(twoToolsWithRange);
-  await expect(latestProcess.locator('time').first()).toHaveAttribute('datetime', new Date(start2 * 1000 + 2000).toISOString());
-  await expect(latestProcess.locator('time').last()).toHaveAttribute('datetime', new Date(lastToolAt).toISOString());
-  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(lastToolAt).toISOString());
+  for (const button of [latestTool, activeTool]) {
+    await expect(button).toHaveAccessibleName(/^执行过程，最后一次工具调用 /u);
+    await expect(button.locator('time')).toHaveAttribute('datetime', new Date(lastToolAt).toISOString());
+  }
+  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(sessionUpdatedAt).toISOString());
   await expect(a).not.toContainText('待处理');
   await expect(aChild).toContainText(secondText);
   await expect(bChild).toContainText(secondText);
@@ -168,18 +177,16 @@ export async function verifyTurnProgress(
   await expectOverviewWidth(page, width);
   await captureMainNodeList(page, info, `main-node-isolated-turns-${width}`);
 
-  const latestRange = await latestProcess.locator('.activity-time').innerText();
-  await latestProcess.click();
+  await latestTool.click();
   const opened = overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="thought-t2"]') });
   await expect(opened).toBeVisible();
-  await expect(opened.locator('.activity-time')).toHaveText(latestRange);
+  await expect(opened.locator('.activity-time time').last()).toHaveAttribute('datetime', new Date(toolUpdatedAt).toISOString());
   await expect(opened.locator('.activity-failed')).toHaveText('1 项失败');
-  await opened.locator('.reasoning-card > summary').click();
+  await opened.locator('[id$="-thought-t2"] > summary').click();
   await expect(opened.getByText(secondThought)).toBeVisible();
   const detailMeta = overview.detail.locator('.detail-heading-meta');
   await expect(detailMeta.getByText('进行中', { exact: true })).toBeVisible();
   await expect(overview.detail.getByRole('button', { name: '允许本次' })).toHaveCount(0);
-  const back = overview.detail.getByRole('button', { name: width === 320 ? '返回任务全览' : '关闭会话详情' });
   await back.click();
   await bChild.getByRole('button', { name: child, exact: true }).click();
   await expect(overview.detail.getByText('请执行 T2。')).toBeVisible();
@@ -202,9 +209,9 @@ export async function verifyTurnProgress(
   hist.prepare('INSERT INTO thread_turns VALUES(?,?,3,?,?,?)')
     .run(ids.modern, thirdTurn, 'completed', end2 + 1, end2 + 3);
   const thirdUpdatedAt = (end2 + 3) * 1000;
-  modernItem(thirdTurn, 'question-t3', 14, (end2 + 1) * 1000, { type: 'userMessage', content: '请执行 T3。' });
-  modernItem(thirdTurn, 'progress-t3', 15, (end2 + 2) * 1000, { type: 'agentMessage', phase: 'commentary', text: thirdText });
-  modernItem(thirdTurn, 'tool-t3', 16, thirdUpdatedAt, { ...extraTool, id: 'tool-t3' });
+  modernItem(thirdTurn, 'question-t3', 15, (end2 + 1) * 1000, { type: 'userMessage', content: '请执行 T3。' });
+  modernItem(thirdTurn, 'progress-t3', 16, (end2 + 2) * 1000, { type: 'agentMessage', phase: 'commentary', text: thirdText });
+  modernItem(thirdTurn, 'tool-t3', 17, thirdUpdatedAt, { ...extraTool, id: 'tool-t3' });
   updateWorkerTime.run(thirdUpdatedAt, ids.modern);
   await expect(detailMeta.getByText('已完成', { exact: true })).toBeVisible();
   if (width === 1440) await expect(b).toHaveCount(0);
@@ -216,16 +223,15 @@ export async function verifyTurnProgress(
   await expect(bChild.getByText('已完成', { exact: true })).toBeVisible();
   await expect(bChild).toContainText(thirdText);
   await expect(bChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
-  await expect(activeProcess).toHaveAccessibleName(/^执行过程 1 次工具调用 /u);
-  await expect(activeProcess.locator('time').last()).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
-  await activeProcess.click();
+  await expect(activeTool.locator('time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
+  await activeTool.click();
   await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t3"]') })).toBeVisible();
   await back.click();
 
   hist.prepare('DELETE FROM thread_realtime_items WHERE thread_id=?').run(ids.modern);
   modernItem(secondTurn, tool.id, 11, lastToolAt - 1000, tool);
   modernItem(secondTurn, extraTool.id, 12, lastToolAt, extraTool);
-  modernItem(secondTurn, 'final-t2', 13, end2 * 1000, { type: 'agentMessage', phase: 'final_answer', text: nextText });
+  modernItem(secondTurn, 'final-t2', 14, end2 * 1000, { type: 'agentMessage', phase: 'final_answer', text: nextText });
   hist.prepare("UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=? AND turn_id=?")
     .run(end2, ids.modern, secondTurn);
   hist.prepare("UPDATE thread_turns SET status='inProgress',started_at=?,completed_at=NULL WHERE thread_id=? AND turn_id=?")

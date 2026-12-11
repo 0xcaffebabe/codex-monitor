@@ -24,6 +24,9 @@ export const time = (n: number) =>
   new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false }).format(
     n || Date.now(),
   );
+export const timeWithSeconds = new Intl.DateTimeFormat('zh-CN', {
+  hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+}).format;
 export const date = (n: number) =>
   new Intl.DateTimeFormat('zh-CN', { month: 'short', day: 'numeric' }).format(n || Date.now());
 export function relative(

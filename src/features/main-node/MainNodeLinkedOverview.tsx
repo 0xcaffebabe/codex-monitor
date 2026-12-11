@@ -1,4 +1,4 @@
-import { Activity, ChevronDown, ChevronRight, CircleAlert, Columns2, LoaderCircle, Server, X } from 'lucide-react';
+import { ChevronDown, ChevronRight, CircleAlert, Columns2, LoaderCircle, Server, Wrench, X } from 'lucide-react';
 import { Component, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   mainNodeSessionPresentation,
@@ -8,15 +8,15 @@ import {
   type MainNodeOverviewFilter,
   type MainNodeOverviewGroup,
   type MainNodeOverviewPage,
+  type MainNodeOverviewToolCall,
   type MainNodeSession,
   type MainNodeTarget,
 } from '../../control-types';
-import { date, relative } from '../../shared/format';
-import { ActivityTimeRange } from '../../shared/ui/ActivityTimeRange';
+import { date, relative, time, timeWithSeconds } from '../../shared/format';
 import { MarkdownPreview } from '../../shared/ui/Markdown';
 import { Popover } from '../../shared/ui/Popover';
 import { Status, type DisplayStatus } from '../../shared/ui/Status';
-import type { TimelineActivitySummary, User } from '../../types';
+import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import { openWorkspaceSession } from '../../workspace-scope';
 import type { useTaskWatches } from '../attention/useTaskWatches';
@@ -447,31 +447,39 @@ function RecentActivity({ value }: { value?: number }) {
     : <span aria-label="最近活动未知">—</span>;
 }
 
-function OverviewCells({ progress, process, updatedAt, onOpen }: {
-  progress: MainNodeLatestActivity | string; updatedAt?: number;
-  process?: TimelineActivitySummary;
+function ToolCallButton({ call, onOpen }: {
+  call?: MainNodeOverviewToolCall;
   onOpen: (anchor: HTMLButtonElement, eventId: string) => void;
 }) {
-  const text = typeof progress === 'string' ? progress : progress.text;
-  const markdown = typeof progress === 'string' ? undefined : progress.markdown;
+  if (!call) return null;
+  const { eventId, occurredAt } = call;
+  const when = occurredAt ? new Date(occurredAt) : undefined;
+  const label = when ? `执行过程，最后一次工具调用 ${when.toLocaleString('zh-CN', { hourCycle: 'h23' })}` : '执行过程';
+  return (
+    <button type="button" className="linked-overview-tool-call" aria-label={label} title={label}
+      onClick={(event) => onOpen(event.currentTarget, eventId)}>
+      <Wrench size={13} aria-hidden="true" />
+      {when && <time dateTime={when.toISOString()}>{timeWithSeconds(when)}</time>}
+    </button>
+  );
+}
+
+function OverviewCells({ progress, updatedAt }: {
+  progress: MainNodeLatestActivity | string; updatedAt?: number;
+}) {
+  const { text, markdown, occurredAt } = typeof progress === 'string' ? { text: progress } : progress;
   return (
     <>
       <td role="cell" className="linked-overview-progress">
         <div className="linked-overview-progress-text" title={text}>
+          {!!occurredAt && (
+            <>
+              <time className="linked-overview-progress-at" dateTime={new Date(occurredAt).toISOString()}
+                title={new Date(occurredAt).toLocaleString('zh-CN', { hourCycle: 'h23' })}>{time(occurredAt)}</time>{' '}
+            </>
+          )}
           {markdown ? <MarkdownPreview text={markdown} /> : text}
         </div>
-        {process && (
-          <button type="button" className="linked-overview-process"
-            onClick={(event) => onOpen(event.currentTarget, process.eventId)}>
-            {process.running ? <LoaderCircle size={13} className="spin" aria-hidden="true" /> : <Activity size={13} aria-hidden="true" />}
-            <span>执行过程</span>
-            <span>{process.tools} 次工具调用</span>
-            <span className="linked-overview-process-end">
-              {process.timeRange && <ActivityTimeRange range={process.timeRange} />}
-              <ChevronRight size={13} aria-hidden="true" />
-            </span>
-          </button>
-        )}
       </td>
       <td role="cell" className="linked-overview-time"><RecentActivity value={updatedAt} /></td>
     </>
@@ -532,6 +540,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
             {deliveries.filter((delivery) => delivery !== state).map(({ label }) => (
               <span key={label} className="linked-overview-status">{label}</span>
             ))}
+            <ToolCallButton call={group.latestToolCall} onOpen={onOpen} />
             {(!!info.length || pendingCount > 0) && (
               <span className="linked-overview-group-meta">
                 {info.map((text, index) => <Fragment key={index}>{index > 0 && ' · '}{text}</Fragment>)}
@@ -544,7 +553,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
           </div>
         </div>
       </td>
-      <OverviewCells progress={progress} updatedAt={display.updatedAt} process={group.latestProcess} onOpen={onOpen} />
+      <OverviewCells progress={progress} updatedAt={display.updatedAt} />
     </tr>
   );
 }
@@ -579,12 +588,11 @@ function ChildRow({ child, selected, onOpen }: {
           {overviewStatus(status, unavailable)}
           {blocker && <span title={blockerReason(blocker)}>{overviewStatus(pending)}</span>}
           {delivery && overviewStatus(undefined, delivery)}
+          <ToolCallButton call={session?.latestToolCall} onOpen={onOpen} />
           <span className="linked-overview-location" title={location}>{location}</span>
         </div>
       </td>
-      <OverviewCells progress={progress}
-        process={session?.latestProcess}
-        updatedAt={session?.updatedAt} onOpen={onOpen} />
+      <OverviewCells progress={progress} updatedAt={session?.updatedAt} />
     </tr>
   );
 }

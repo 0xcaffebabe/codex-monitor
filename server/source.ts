@@ -7,7 +7,7 @@ import {
 } from '../src/types.js';
 import { metadataFromRollout } from './context.js';
 import { localImage, normalizeImagePath } from './media.js';
-import { latestActivityTimestamp, normalizeItem } from './normalize.js';
+import { latestActivityTimestamp, latestTimelineToolCall, normalizeItem, type TimelineRecord } from './normalize.js';
 import type { SourceDatabases } from './source/databases.js';
 import { openCodexDatabases } from './source/databases.js';
 import { savedImage } from './source/images.js';
@@ -29,7 +29,7 @@ import { historyUserMessageTime } from './source/user-message-time.js';
 
 export { validId } from './source/session.js';
 type TimelinePositions = Pick<RecentSessionDetail, 'rows' | 'live'> & { ambiguousCursor?: boolean };
-const projectEvent = (event: TimelineEvent) => withMessageFiles(withMessageImages(event));
+const projectEvent = ({ toolCallAt: _toolCallAt, ...event }: TimelineRecord) => withMessageFiles(withMessageImages(event));
 const rolloutHistory = (session: InternalSession) =>
   session.statusSource === 'rollout' && session.historyMode === 'legacy';
 /** Coordinates metadata, persisted history and rollout readers. */
@@ -104,10 +104,20 @@ export class CodexSource {
   mainNodeLatestActivity(session: InternalSession, signal: AbortSignal, includeMarkdown = false) {
     return this.executionActivityReader.read(session, signal, includeMarkdown);
   }
+  async mainNodeLatestToolCall(session: InternalSession, signal: AbortSignal) {
+    let page = await this.readTimelinePage(session, undefined, 64, true);
+    if (!page.total) return (await this.rollouts.latestActivities(session, signal))?.toolCall;
+    for (;;) {
+      signal.throwIfAborted();
+      const call = latestTimelineToolCall(page.events);
+      if (call || page.next === null) return call;
+      page = await this.readTimelinePage(session, page.next, 64, true);
+    }
+  }
   async mainNodeLatestProcess(session: InternalSession, signal: AbortSignal, turnId?: string) {
     let page = await this.readTimelinePage(session, undefined, 64, true, turnId);
     if (!page.total) {
-      if (!turnId) return this.rollouts.latestProcess(session, signal);
+      if (!turnId) return (await this.rollouts.latestActivities(session, signal))?.process;
       const { events } = await this.rollouts.read(session);
       signal.throwIfAborted();
       const block = latestTimelineActivity(events.filter((event) => event.turnId === turnId));
@@ -323,7 +333,7 @@ export class CodexSource {
     const { id } = s;
     const project = compact ? activityItemSql : displayItemSql;
     const warnings: string[] = [];
-    let events: TimelineEvent[] = [];
+    let events: TimelineRecord[] = [];
     let total = 0;
     let next: number | null = null;
     let hasComputerUse = false;
@@ -367,6 +377,8 @@ export class CodexSource {
               String(row.turn_id),
             );
             if (e) {
+              if (compact && e.kind === 'tool')
+                e.toolCallAt = latestActivityTimestamp(row.started_at_ms) ?? latestActivityTimestamp(e.timestamp);
               if (e.kind === 'tool' || e.kind === 'reasoning')
                 e.lastActivityAt = latestActivityTimestamp(row.completed_at_ms, row.updated_at_ms);
               e.durationMs ??=
@@ -384,13 +396,14 @@ export class CodexSource {
         if (!compact) turnTiming = historyTurnTiming(this.databases, s);
         if (before === undefined && (!turnId || realtimeColumns.has('turn_id'))) {
           try {
+            const started = realtimeColumns.has('started_at_ms') ? 'started_at_ms' : 'NULL';
             const updated = realtimeColumns.has('updated_at_ms') ? 'updated_at_ms' : 'NULL';
             const completed = realtimeColumns.has('completed_at_ms') ? 'completed_at_ms' : 'NULL';
             const turn = realtimeColumns.has('turn_id') ? 'turn_id' : 'NULL';
             const live = this.databases.history
               .prepare(
                 `SELECT item_id,${project('item_json')} AS item_json,created_at_ms,
-                   ${updated} AS updated_at_ms, ${completed} AS completed_at_ms, ${turn} AS turn_id
+                   ${started} AS started_at_ms, ${updated} AS updated_at_ms, ${completed} AS completed_at_ms, ${turn} AS turn_id
                  FROM thread_realtime_items WHERE thread_id=? ${turnId ? 'AND turn_id=?' : ''}
                  ORDER BY rollout_ordinal`,
               )
@@ -408,6 +421,9 @@ export class CodexSource {
                   const i = events.findIndex((x) => x.id === e.id);
                   if (e.kind === 'tool' || e.kind === 'reasoning') {
                     const previous = events[i];
+                    if (compact && e.kind === 'tool') {
+                      e.toolCallAt = latestActivityTimestamp(row.started_at_ms) ?? previous?.toolCallAt ?? latestActivityTimestamp(e.timestamp);
+                    }
                     e.lastActivityAt = latestActivityTimestamp(
                       e.timestamp, row.updated_at_ms, row.completed_at_ms,
                       previous?.timestamp, previous?.lastActivityAt,

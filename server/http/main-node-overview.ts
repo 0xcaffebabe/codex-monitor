@@ -283,7 +283,9 @@ export async function readOverviewProgress(
   if (unavailable) throw new OperationError('暂时无法读取会话进展。', 503);
   const sessionProgress = (ids: Set<string>) => Object.fromEntries([...ids].flatMap((id) => {
     const session = resolved.get(executionKey([workspaceId, id]));
-    return session ? [[id, { latestActivity: session.latestActivity, latestProcess: session.latestProcess }]] : [];
+    if (!session) return [];
+    const { latestActivity, latestToolCall, latestProcess } = session;
+    return [[id, { latestActivity, latestToolCall, latestProcess }]];
   }));
   return {
     parents: sessionProgress(sourceParents),

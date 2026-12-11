@@ -97,7 +97,7 @@ flowchart TD
 | 全览面板与排序 | useRunningOverview / localStorage + React | 面板为本次访问状态。只有显式重排写持久排序，Main Node 排序与布局按用户和配置版本隔离 |
 | Main Node 主子会话全览 | main-node-overview / useMainNodeOverview / main-node-overview-model | Server 返回已排序的主会话与关联，按登录设备及配置版本授权分空间读取。浏览器按当前查询和筛选分别保留已返回数据，逐空间合并状态、搜索、计数和分页。子行筛选按主会话独立保存，正文随选中的详情挂载 |
 | Main Node 全览用户消息时间 | CodexSource / SQLite 与执行绑定的增量 JSONL 快照 | 来源 Client 按配置项目及原会话投影时间。内部执行计数批次按需返回时间，旧 Client 缺少时间时用创建时间和会话 ID |
-| Main Node 子会话及各派发轮次的进展 | main-node-overview / main-node-execution-turns / CodexSource | 全览子行、普通详情和发送控制按目标工作空间和会话 ID 定位。最近活动列与子行按时间排序共用时间。执行过程按钮使用摘要事件定位。显式执行记录与审批使用原轮次 |
+| Main Node 主子会话及各派发轮次的进展 | main-node-overview / main-node-execution-turns / CodexSource | 全览读取助手消息的实际时刻。会话列用工具调用的时刻和事件 ID 显示并定位执行过程。最近活动列与子行按时间排序共用会话时间。子行、普通详情和发送控制按目标工作空间和会话 ID 定位。显式执行记录与审批使用原轮次 |
 | Main Node 分屏与底栏运行入口 | useMainNodeRunningSessions / MainNodeOverview | 共用配置项目的运行查询与总数。分屏复用普通全览的面板跟踪，执行明细随记录窗口挂载与取消 |
 | 工作空间运行计数 | useWorkspaceRunningSessions / useSessionList | 共用全项目运行查询。成功结果提供分空间总数，未同步、离线或读取失败的空间显示未知 |
 | 会话历史与阅读锚点 | useSessionDetail / DetailLoader、useTimeline | 全览的每个面板独立持有同一套 hooks，隐藏或离线停止详情轮询，放大沿用该面板状态 |

@@ -727,6 +727,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 已确认子会话的成功、失败和中断仍进入轮次账本，供等待、托管续跑、审批和父会话汇总使用。两端停止独立结束通知，测试同时核对关注过的子会话、父会话失败链接、独立对照、待审批及待答复。重启回归覆盖历史暂存报告、晚到回执和重复终态。飞书请求由隔离替身计数。
 - macOS 上首轮定向 `npm run check:quick` 通过生产构建、343 模块架构检查、65 项单元及接口和 8 项桌面及移动 Chromium，用时 97.2 秒。后续共用检出中的并行全览改动触发 `MainNodeLinkedOverview.tsx` 读取 `MainNodeOverviewGroup.latestProcess` 的 TypeScript 错误。用 `a2b235e` 加本批补丁的独立源码快照复验，生产构建、68 项单元及接口和 12 项 Chromium 通过，用时 100.4 秒。报告见 `/private/tmp/codex-monitor-check-zSkKQ1/playwright-report`。生产 Server 升级、真实飞书投递、Safari、手机真机、Windows 和 Linux 待验证。
 
+## G106 Main Code／Main Node 全览进展时间和工具入口
+
+- 主子行在固定三行的 Markdown 预览开头显示助手消息的本地时刻，状态提示不显示时刻。会话列用工具图标和最后一次调用的本地时刻打开对应的时间线分组。旧 Client 按已有分组保留可定位的工具入口，缺少调用时刻时仅显示图标。见 [ADR-043](decisions.md#adr-043-全览内创建与精确执行轮次) 和 [ADR-050](decisions.md#adr-050-main-node-全览按工作空间逐步加载)。
+- mac-mini 用隔离 fixture 核对 1873×869 暗色并排、1340×820、1120×820 并排、320×720 暗色和 390×844 浅色。长短进展与状态提示的预览盒均为 54 CSS 像素。覆盖第三行截断、Markdown、选中描边、状态底色、SQLite 和 JSONL 时间来源、无工具、调用时间缺失、旧 Client 和点击分组定位。
+- 默认 `npm run check:quick` 通过生产构建、343 模块架构检查、3 项单元及接口和 4 项 Chromium。定向回归通过 22 项单元及接口，首轮 51 项 Chromium 通过，2 项在含多条思考摘要的新夹具中匹配到多个元素。将定位器限定到原条目后复跑 3 项轮次相关 Chromium，全部通过。截图、测量和报告在 `/private/tmp/codex-monitor-check-JOHF5B`，复跑报告在 `/private/tmp/codex-monitor-check-HBSR2n`。生产多节点、Safari 和手机真机待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

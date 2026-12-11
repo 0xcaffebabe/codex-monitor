@@ -20,8 +20,8 @@ test('linked overview updates the parent row after a later delivery and keeps fa
   await verifyOverviewDeliveryRecovery({ page, local, monitor }, false);
 });
 
-for (const width of [1340, 1120] as const) {
-  test(`overview progress keeps two lines through refresh at ${width} CSS pixels`, async ({
+for (const width of [1873, 1340, 1120] as const) {
+  test(`overview progress keeps three lines through refresh at ${width} CSS pixels`, async ({
     page, local, monitor, signedIn: _signedIn,
   }, info) => {
     test.setTimeout(50000);
@@ -221,12 +221,24 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   const failed = overview.row(titles.failedDelivery);
   const failedProgress = failed.locator('.linked-overview-progress');
   await expect(failedProgress).toHaveText('等待下一轮');
+  await expect(failedProgress.locator('time')).toHaveCount(0);
+  await expect(failed.getByRole('button', { name: /^执行过程/ })).toHaveCount(0);
   const failedParentProgress = '主会话已核对投递日志，正在整理结果。';
-  await appendFile(executionLog(local.data.home, fixture.failedSessionId), JSON.stringify({
-    type: 'event_msg', timestamp: new Date().toISOString(),
+  const failedLog = executionLog(local.data.home, fixture.failedSessionId);
+  const failedProgressAt = new Date().toISOString();
+  await appendFile(failedLog, JSON.stringify({
+    type: 'event_msg', timestamp: failedProgressAt,
     payload: { type: 'agent_message', phase: 'commentary', message: failedParentProgress },
   }) + '\n');
-  await expect(failedProgress).toHaveText(failedParentProgress);
+  await expect(failedProgress).toContainText(failedParentProgress);
+  await expect(failedProgress.locator('time')).toHaveAttribute('datetime', failedProgressAt);
+  await appendFile(failedLog, JSON.stringify({
+    type: 'event_msg', timestamp: new Date().toISOString(),
+    payload: { type: 'item_completed', item: { type: 'commandExecution', id: 'legacy-tool-no-start', command: 'fixture tool' } },
+  }) + '\n');
+  const undatedTool = failed.locator('.linked-overview-meta').getByRole('button', { name: '执行过程', exact: true });
+  await expect(undatedTool).toBeVisible();
+  await expect(undatedTool.locator('time')).toHaveCount(0);
   await expect(failed.locator('.linked-overview-name').getByText('投递失败', { exact: true })).toBeVisible();
   await expect(overview.row(titles.syncing).getByText('执行关联同步中', { exact: true })).toBeVisible();
   await expect(overview.list.getByText('未关联节点', { exact: true })).toHaveCount(0);
@@ -277,13 +289,20 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(detailLocations).toHaveText(expectedLocations);
   await overview.filters.getByRole('button', { name: /^全部/ }).click();
 
-  const parentProcess = parent.getByRole('button', { name: /执行过程/ });
-  await expect(parentProcess).toHaveAccessibleName(/^执行过程 2 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u);
-  const parentRange = await parentProcess.locator('.activity-time').innerText();
+  await undatedTool.click();
+  await expect(overview.detail.locator('.activity-group[open]').filter({
+    has: page.locator('[id$="legacy-tool-no-start"]'),
+  })).toBeVisible();
+
+  const parentProcess = parent.locator('.linked-overview-meta').getByRole('button', { name: /^执行过程/ });
+  await expect(parentProcess).toHaveAccessibleName(/^执行过程，最后一次工具调用 /u);
+  const tool = local.data.hist.prepare("SELECT started_at_ms, completed_at_ms FROM thread_items WHERE thread_id=? AND item_id='tool-fail'")
+    .get(ids.modern)!;
+  await expect(parentProcess.locator('time')).toHaveAttribute('datetime', new Date(Number(tool.started_at_ms)).toISOString());
   await parentProcess.click();
   const parentGroup = overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-1"]') });
   await expect(parentGroup).toBeVisible();
-  await expect(parentGroup.locator('.activity-time')).toHaveText(parentRange);
+  await expect(parentGroup.locator('.activity-time time').last()).toHaveAttribute('datetime', new Date(Number(tool.completed_at_ms)).toISOString());
   await expect(parentGroup.locator('.activity-failed')).toHaveText('1 项失败');
   await overview.detail.getByRole('button', { name: '子会话', exact: true }).click();
   const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });

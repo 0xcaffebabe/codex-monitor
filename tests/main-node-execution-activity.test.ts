@@ -56,6 +56,46 @@ test('a tools-only timeline block excludes earlier visible reasoning and raw too
   assert.ok(!JSON.stringify(result).includes('RAW_FIXTURE_ARGUMENT'));
 });
 
+test('overview tool calls preserve invocation times as activity continues in SQLite and JSONL', async (t) => {
+  const data = fixture();
+  const source = new CodexSource(data.home);
+  t.after(() => { source.close(); data.close(); rmSync(data.root, { recursive: true, force: true }); });
+  const signal = new AbortController().signal;
+  const at = Date.now() - 10000;
+  data.hist.exec('DELETE FROM thread_items');
+  const insert = data.hist.prepare('INSERT INTO thread_items VALUES (?,?,?,?,?,?,?,?)');
+  insert.run(ids.modern, 'turn-1', 'tool', 1, at, JSON.stringify({ type: 'commandExecution' }), at + 100, at + 2000);
+  for (let ordinal = 2; ordinal <= 66; ordinal++) {
+    insert.run(ids.modern, 'turn-1', `later-${ordinal}`, ordinal, at + 3000 + ordinal,
+      JSON.stringify({ type: 'reasoning', summary: ['Later thought'] }), null, null);
+  }
+  const modern = (await source.get(ids.modern))!;
+  assert.deepEqual(await source.mainNodeLatestToolCall(modern, signal), { eventId: 'tool', occurredAt: at + 100 });
+
+  const file = executionLog(data.home, ids.legacy);
+  const record = (offset: number, type: string, payload: unknown) =>
+    JSON.stringify({ timestamp: new Date(at + offset).toISOString(), type, payload }) + '\n';
+  writeFileSync(file, [
+    record(10, 'response_item', { type: 'function_call', call_id: 'invocation', name: 'fixture' }),
+    record(20, 'response_item', { type: 'function_call_output', call_id: 'invocation' }),
+    record(30, 'event_msg', { type: 'item_completed', item: { type: 'commandExecution', id: 'invocation' } }),
+    message('commentary', 'Later progress', at + 40) + '\n',
+    record(50, 'response_item', { type: 'reasoning', summary: ['Later thought'] }),
+  ].join(''));
+  const legacy = (await source.get(ids.legacy))!;
+  assert.deepEqual(await source.mainNodeLatestToolCall(legacy, signal), { eventId: 'invocation', occurredAt: at + 10 });
+  appendFileSync(file, record(70, 'event_msg', {
+    type: 'item_completed', item: { type: 'commandExecution', id: 'explicit-start' }, started_at_ms: at + 60,
+  }));
+  assert.deepEqual(await source.mainNodeLatestToolCall(legacy, signal), { eventId: 'explicit-start', occurredAt: at + 60 });
+  appendFileSync(file, record(80, 'event_msg', {
+    type: 'item_completed', item: { type: 'commandExecution', id: 'unknown-start' },
+  }));
+  assert.deepEqual(await source.mainNodeLatestToolCall(legacy, signal), { eventId: 'unknown-start', occurredAt: undefined });
+  writeFileSync(file, record(90, 'response_item', { type: 'reasoning', summary: ['Only reasoning'] }));
+  assert.equal(await source.mainNodeLatestToolCall(legacy, signal), undefined);
+});
+
 function message(phase: string, text: string, at: number) {
   return JSON.stringify({
     type: 'response_item',

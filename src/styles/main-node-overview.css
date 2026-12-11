@@ -298,13 +298,20 @@
 
 .linked-overview-progress-text {
   display: -webkit-box;
-  block-size: 2lh;
+  block-size: 3lh;
   overflow: hidden;
   overflow: clip;
   overflow-wrap: anywhere;
   line-height: 1.5;
   -webkit-box-orient: vertical;
-  -webkit-line-clamp: 2;
+  -webkit-line-clamp: 3;
+}
+
+.linked-overview-progress-at {
+  margin-inline-end: 0.2em;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 .linked-overview-progress-text code {
@@ -320,25 +327,24 @@
   vertical-align: -0.15em;
 }
 
-.linked-overview-process {
-  display: flex;
-  max-width: 100%;
+.linked-overview-tool-call {
+  display: inline-flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 2px 5px;
-  margin-top: 3px;
-  padding: 2px 0;
+  justify-content: center;
+  flex: none;
+  gap: 4px;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+  padding: 0 2px;
   border: 0;
+  border-radius: 3px;
   background: transparent;
   color: var(--link);
-  text-align: start;
   font: inherit;
+  font-variant-numeric: tabular-nums;
 }
 
-.linked-overview-process span { white-space: nowrap; }
-.linked-overview-process-end { display: inline-flex; align-items: center; gap: 5px; }
-.linked-overview-process:hover { text-decoration: underline; }
-.linked-overview-process svg { flex-shrink: 0; }
+.linked-overview-tool-call:hover { text-decoration: underline; }
 
 .linked-overview-status {
   display: inline-block;
