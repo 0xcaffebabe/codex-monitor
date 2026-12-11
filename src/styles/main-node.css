@@ -119,12 +119,6 @@
 .main-node-connection[data-online='true']::before {
   background: var(--success);
 }
-.running-overview-header > .main-node-overview-list-trigger {
-  flex: none;
-  width: 38px;
-  min-height: 38px;
-  padding: 0;
-}
 .main-node-overview-list {
   width: 360px;
   padding-bottom: 0;
@@ -132,9 +126,6 @@
 .main-node-overview-list > .main-node-sessions {
   border: 0;
   border-radius: 0;
-}
-.running-overview-header .running-overview-actions > .main-node-actions {
-  margin-inline-start: 0;
 }
 .main-node-empty {
   padding: 24px;
@@ -612,14 +603,6 @@
     padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
     border: 0;
     border-radius: 0;
-  }
-  .running-overview-header > .main-node-overview-list-trigger {
-    width: 44px;
-    min-height: 44px;
-  }
-  .running-overview-header > .main-node-target {
-    order: 1;
-    flex: 1 0 100%;
   }
   :is(.main-node .content, .main-node-execution-detail) > .detail-panel .detail-heading-row {
     display: grid;

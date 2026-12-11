@@ -27,6 +27,7 @@ import { TaskDock } from '../workspace/TaskDock';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { executionDeliveryLabel } from './execution-delivery';
 import { MainNodeExecutionRecords, MainNodeExecutionTrigger } from './MainNodeExecutionRecords';
+import { MainNodeOverviewHeader } from './MainNodeOverviewHeader';
 import { mainNodeChildSession, matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
 import { isMainNodeSession } from './useMainNode';
 import { executionDetailScope, transferredExecutionReason, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
@@ -96,7 +97,7 @@ class OverviewScroll extends Component<OverviewScrollProps, never, boolean | nul
 
 export function MainNodeLinkedOverview({
   target, workspace, workspaces, user, mobile, canSend, composeUrl, taskWatches, linkedSession,
-  headerContext, headerActions, renderDialogs, renderSplit, split, onSplit, mobileTopbar, onClose,
+  headerActions, renderDialogs, renderSplit, split, onCreate, onSplit, mobileTopbar, onClose,
 }: {
   target: MainNodeTarget;
   workspace: ManagedWorkspace | null;
@@ -107,11 +108,11 @@ export function MainNodeLinkedOverview({
   composeUrl: string;
   linkedSession?: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
-  headerContext: ReactNode;
   headerActions: ReactNode;
   renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
   renderSplit: (selected: string | undefined, onSelectSession: (sessionId: string) => void) => ReactNode;
   split: boolean;
+  onCreate?: () => void;
   onSplit?: () => void;
   mobileTopbar?: (workspaceId: string, workspaceName: string) => ReactNode;
   onClose: () => void;
@@ -127,7 +128,7 @@ export function MainNodeLinkedOverview({
   const scroll = useRef<HTMLDivElement>(null);
   const previousTop = useRef(0);
   const rowFocus = useRef<HTMLButtonElement | null>(null);
-  const exit = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const returnFocus = useRef(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [childFiltersByParent, setChildFiltersByParent] = useState<Record<string, MainNodeChildFilter>>({});
@@ -135,7 +136,7 @@ export function MainNodeLinkedOverview({
   useLayoutEffect(() => {
     const element = dialog.current!;
     element.showModal();
-    exit.current?.focus({ preventScroll: true });
+    heading.current?.focus({ preventScroll: true });
     return () => element.close();
   }, []);
   useEffect(() => {
@@ -192,7 +193,6 @@ export function MainNodeLinkedOverview({
     <dialog
       ref={dialog}
       className="running-overview-dialog linked-overview-dialog"
-      data-project-overview=""
       aria-label={split ? undefined : '任务全览'}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
@@ -202,21 +202,20 @@ export function MainNodeLinkedOverview({
       }}
     >
       <div className="linked-overview">
-        <header className="linked-overview-header" hidden={detailOnly}>
-          <h2 id="main-node-linked-overview-heading">任务全览</h2>
-          {headerContext}
-          <div className="linked-overview-actions">
-            {headerActions}
-            {onSplit && (
-              <button type="button" className="secondary" onClick={onSplit}>
-                <Columns2 size={16} aria-hidden="true" /> 分屏
-              </button>
-            )}
-            <button ref={exit} className="secondary" type="button" aria-label="退出全览" onClick={onClose}>
-              <X size={17} aria-hidden="true" /><span>退出全览</span>
+        <MainNodeOverviewHeader
+          target={target}
+          workspace={workspace}
+          headingRef={heading}
+          hidden={detailOnly}
+          onCreate={onCreate}
+          layoutActions={onSplit && (
+            <button type="button" className="secondary" aria-label="分屏" title="分屏" onClick={onSplit}>
+              <Columns2 size={16} aria-hidden="true" /><span>分屏</span>
             </button>
-          </div>
-        </header>
+          )}
+          tools={headerActions}
+          onClose={onClose}
+        />
         <div className="linked-overview-body" data-detail={!!selection}>
           <section className="linked-overview-list" aria-label="主子会话列表" hidden={detailOnly}>
             <div className="linked-overview-controls">

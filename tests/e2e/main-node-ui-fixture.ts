@@ -164,7 +164,7 @@ export function checkMainNodeOverview(width: number, height: number) {
     await list.getByRole('button', { name: '全览', exact: true }).click();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
     await overview.getByRole('button', { name: '分屏', exact: true }).click();
-    const header = overview.locator('.running-overview-header');
+    const header = overview.locator('.main-node-overview-header');
     const scope = header.getByRole('group', { name: 'Main Node 工作空间和项目' });
     const count = header.locator('.running-overview-scope');
     const exit = header.getByRole('button', { name: '退出全览', exact: true });
@@ -173,7 +173,9 @@ export function checkMainNodeOverview(width: number, height: number) {
     const first = pane(localTitle);
     const second = pane(other);
     const openAction = async (name: string) => {
-      const button = header.getByRole('button', { name, exact: true });
+      await header.getByRole('button', { name: '任务台操作', exact: true }).click();
+      const menu = header.getByRole('dialog', { name: '任务台操作', exact: true });
+      const button = menu.getByRole('button', { name, exact: true });
       await expect(button).toBeInViewport({ ratio: 1 });
       await button.click();
     };

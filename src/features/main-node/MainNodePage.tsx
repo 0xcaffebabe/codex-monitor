@@ -40,6 +40,7 @@ import { MainNodeExecutionDetail, MainNodeExecutionRecords, MainNodeExecutionTri
 import { MainNodeLinkedOverview } from './MainNodeLinkedOverview';
 import { MainNodeMergeDialog } from './MainNodeMergeDialog';
 import { MainNodeOverview } from './MainNodeOverview';
+import { MainNodeConnection } from './MainNodeOverviewHeader';
 import { MainNodeSessionList } from './MainNodeSessionList';
 import { MainNodeShortcutDialogs, MainNodeShortcuts } from './MainNodeShortcuts';
 import {
@@ -99,13 +100,14 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
       {notice}
     </div>
   );
-  function shortcuts(workspaceId = target?.workspaceId ?? '', detailLabel?: string) {
+  function shortcuts(workspaceId = target?.workspaceId ?? '', detailLabel?: string, inOverview = false) {
     return (
       <MainNodeShortcuts
         admin={admin}
         hasWorkspaces={workspaceModel.workspaces.length > 0}
         hasTarget={!!target}
         mobile={mobile}
+        inOverview={inOverview}
         detailLabel={detailLabel}
         onManageWorkspaces={() => workspaceModel.setManaging(true)}
         onAction={(action) => setShortcut({ action, workspaceId })}
@@ -113,7 +115,7 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
       />
     );
   }
-  const targetControls = (onCreate?: () => void) => target && (
+  const targetControls = target && (
     <div className="main-node-target" role="group" aria-label="Main Node 工作空间和项目">
       <strong
         className="main-node-target-name"
@@ -121,22 +123,8 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
       >
         {targetLabel}
       </strong>
-      <span className="main-node-connection" data-online={!!workspace?.online}>
-        {workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}
-      </span>
-      {admin && (onCreate ? (
-        <button
-          type="button"
-          className="composer-tool main-node-create"
-          aria-haspopup="dialog"
-          onClick={(event) => {
-            event.currentTarget.focus({ preventScroll: true });
-            onCreate();
-          }}
-        >
-          <Plus size={16} aria-hidden="true" /> 新建会话
-        </button>
-      ) : (
+      <MainNodeConnection workspace={workspace} />
+      {admin && (
         <Popover
           label="新建会话"
           className="main-node-create"
@@ -167,7 +155,7 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
             </div>
           )}
         </Popover>
-      ))}
+      )}
     </div>
   );
   const header = (
@@ -181,7 +169,7 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
             <Brand />
             <h1>Main Node 任务台</h1>
           </a>
-          {targetControls()}
+          {targetControls}
           {shortcuts()}
         </header>
       )}
@@ -244,12 +232,11 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
           settingsAvailable={!error}
           notify={setNotice}
           header={header}
-          overviewContext={targetControls}
           overviewActions={
             <>
               <ThemeToggle dark={dark} setDark={setDark} />
               {admin && <Sub2ApiUsageSummary revision={sub2ApiRevision} />}
-              {shortcuts()}
+              {shortcuts(target.workspaceId, undefined, true)}
             </>
           }
           renderOverviewDialogs={shortcutDialogs}
@@ -310,7 +297,6 @@ function MainNodeWorkspace({
   settingsAvailable,
   notify,
   header,
-  overviewContext,
   overviewActions,
   renderOverviewDialogs,
   executionTopbar,
@@ -327,7 +313,6 @@ function MainNodeWorkspace({
   settingsAvailable: boolean;
   notify: (message: string) => void;
   header: ReactNode;
-  overviewContext: (onCreate: () => void) => ReactNode;
   overviewActions: ReactNode;
   renderOverviewDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
   executionTopbar?: (workspaceId: string, label: string) => ReactNode;
@@ -391,7 +376,7 @@ function MainNodeWorkspace({
     else navigateMainNode(link(sessionId), true);
   }
 
-  const overviewHeaderContext = overviewContext(() => setCreatingInOverview(true));
+  const createInOverview = admin ? () => setCreatingInOverview(true) : undefined;
   const draftOptions = {
     target, workspace, activeSessions: list.activeSessions, user, canSend, composeUrl,
   };
@@ -530,8 +515,8 @@ function MainNodeWorkspace({
           composeUrl={composeUrl}
           taskWatches={taskWatches}
           linkedSession={selected}
-          headerContext={overviewHeaderContext}
           headerActions={overviewActions}
+          onCreate={createInOverview}
           renderDialogs={overviewDialogs}
           split={splitOverview}
           onSplit={mobile ? undefined : () => setSplitRequested(true)}
@@ -546,39 +531,35 @@ function MainNodeWorkspace({
               canSend={canSend}
               composeUrl={composeUrl}
               taskWatches={taskWatches}
-              headerContext={overviewHeaderContext}
               headerActions={overviewActions}
+              onCreate={createInOverview}
+              onReturn={() => setSplitRequested(false)}
               renderDialogs={overviewDialogs}
               sessionList={
-                <>
-                  <Popover
-                    label="主会话列表"
-                    displayLabel=""
-                    className="main-node-overview-list-trigger"
-                    panelClassName="main-node-overview-list"
-                    placement="auto"
-                    icon={<PanelsLeftBottom size={18} aria-hidden="true" />}
-                  >
-                    {(close, open) => open && (
-                      <MainNodeSessionList
-                        id="overview-main-node-sessions"
-                        searchRef={overviewSearchRef}
-                        list={list}
-                        online={online}
-                        selected={selected}
-                        link={link}
-                        onFollow={(event, href) => follow(event, href, (url) => {
-                          close();
-                          layout.closeSessionDrawer();
-                          navigateMainNode(url, true);
-                        })}
-                      />
-                    )}
-                  </Popover>
-                  <button type="button" className="secondary linked-overview-return" onClick={() => setSplitRequested(false)}>
-                    返回全览列表
-                  </button>
-                </>
+                <Popover
+                  label="主会话列表"
+                  displayLabel=""
+                  className="main-node-overview-list-trigger"
+                  panelClassName="main-node-overview-list"
+                  placement="auto"
+                  icon={<PanelsLeftBottom size={18} aria-hidden="true" />}
+                >
+                  {(close, open) => open && (
+                    <MainNodeSessionList
+                      id="overview-main-node-sessions"
+                      searchRef={overviewSearchRef}
+                      list={list}
+                      online={online}
+                      selected={selected}
+                      link={link}
+                      onFollow={(event, href) => follow(event, href, (url) => {
+                        close();
+                        layout.closeSessionDrawer();
+                        navigateMainNode(url, true);
+                      })}
+                    />
+                  )}
+                </Popover>
               }
               onOpenSession={openOverviewSession}
               onSelectSession={onSelectSession}

@@ -12,6 +12,7 @@ import {
   MainNodeExecutionDetail,
   MainNodeExecutionRecords,
 } from './MainNodeExecutionRecords';
+import { MainNodeOverviewHeader } from './MainNodeOverviewHeader';
 import { isMainNodeSession } from './useMainNode';
 import { useMainNodeExecutionCounts } from './useMainNodeExecutionCounts';
 import type { ExecutionSelection } from './useMainNodeExecutions';
@@ -27,10 +28,11 @@ export function MainNodeOverview({
   canSend,
   composeUrl,
   taskWatches,
-  headerContext,
   headerActions,
   sessionList,
   renderDialogs,
+  onCreate,
+  onReturn,
   onOpenSession,
   onSelectSession,
   onClose,
@@ -44,10 +46,11 @@ export function MainNodeOverview({
   canSend: boolean;
   composeUrl: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
-  headerContext: ReactNode;
   headerActions: ReactNode;
   sessionList: ReactNode;
   renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
+  onCreate?: () => void;
+  onReturn: () => void;
   onOpenSession: (sessionId: string) => void;
   onSelectSession: (sessionId: string) => void;
   onClose: () => void;
@@ -122,9 +125,19 @@ export function MainNodeOverview({
         empty,
         loadMore: loadMore ? () => void list.loadList(true) : undefined,
         loadingMore: list.listBusy,
-        headerContext,
-        headerActions,
-        sessionList,
+        renderHeader: ({ headingId, runningCount, syncAction, layoutAction }) => (
+          <MainNodeOverviewHeader
+            target={target}
+            workspace={workspace}
+            headingId={headingId}
+            runningCount={runningCount}
+            layoutActions={<>{syncAction}{sessionList}{layoutAction}</>}
+            tools={headerActions}
+            onCreate={onCreate}
+            onReturn={onReturn}
+            onClose={onClose}
+          />
+        ),
         renderDialogs,
         renderPane: (task, render) => (
           <MainNodeOverviewPane

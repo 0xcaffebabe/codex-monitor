@@ -40,6 +40,8 @@ type OverviewPaneOptions = {
   dismissible: boolean;
 };
 
+const headingId = 'running-overview-heading';
+
 type RunningOverviewProps = {
   user: User;
   groups: AttentionWorkspace[];
@@ -58,9 +60,12 @@ type RunningOverviewProps = {
     empty: ReactNode;
     loadMore?: () => void;
     loadingMore: boolean;
-    headerContext: ReactNode;
-    headerActions: ReactNode;
-    sessionList: ReactNode;
+    renderHeader: (controls: {
+      headingId: string;
+      runningCount: number;
+      syncAction: ReactNode;
+      layoutAction: ReactNode;
+    }) => ReactNode;
     renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
     renderPane: (task: RunningTask, render: (options: OverviewPaneOptions) => ReactNode) => ReactNode;
   };
@@ -81,8 +86,7 @@ export function RunningOverviewDialog({
     <dialog
       ref={dialog}
       className="running-overview-dialog"
-      data-project-overview={props.catalog ? '' : undefined}
-      aria-labelledby="running-overview-heading"
+      aria-labelledby={headingId}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
@@ -268,6 +272,31 @@ function RunningOverview({
     onRefresh();
   }
 
+  const syncAction = unavailable.length > 0 && (
+    <Popover
+      label={`${unavailable.length} 个工作空间未同步`}
+      displayLabel={`未同步 ${unavailable.length}`}
+      className="running-overview-sync"
+      placement="below"
+      icon={<WifiOff size={15} aria-hidden="true" />}
+    >
+      {() => <ul className="running-overview-unsynced">{unavailable.map((name, index) => (
+        <li key={index}>{name}</li>
+      ))}</ul>}
+    </Popover>
+  );
+  const layoutAction = (
+    <button
+      type="button"
+      aria-label={focusMode ? '切换到分屏' : '切换到主会话'}
+      title={focusMode ? '切换到分屏' : '切换到主会话'}
+      onClick={switchLayout}
+    >
+      {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
+      <span>{focusMode ? '分屏' : '主会话'}</span>
+    </button>
+  );
+
   return (
     <div
       className="running-overview"
@@ -294,39 +323,16 @@ function RunningOverview({
         }
       }}
     >
-      <header className="running-overview-header">
-        {catalog?.sessionList}
-        <h2 id="running-overview-heading">
-          <LayoutGrid size={19} aria-hidden="true" />
-          任务全览
-        </h2>
-        <span className="running-overview-scope">{runningCount} 个运行中</span>
-        {!!unavailable.length && (
-          <Popover
-            label={`${unavailable.length} 个工作空间未同步`}
-            displayLabel={`未同步 ${unavailable.length}`}
-            className="running-overview-sync"
-            placement="below"
-            icon={<WifiOff size={15} aria-hidden="true" />}
-          >
-            {() => <ul className="running-overview-unsynced">{unavailable.map((name, index) => (
-              <li key={index}>{name}</li>
-            ))}</ul>}
-          </Popover>
-        )}
-        {catalog?.headerContext}
-        <div className="running-overview-actions">
-          {catalog?.headerActions}
-          <button
-            type="button"
-            aria-label={focusMode ? '切换到分屏' : '切换到主会话'}
-            title={focusMode ? '切换到分屏' : '切换到主会话'}
-            onClick={switchLayout}
-          >
-            {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
-            <span>{focusMode ? '分屏' : '主会话'}</span>
-          </button>
-          {!catalog && (
+      {catalog ? catalog.renderHeader({ headingId, runningCount, syncAction, layoutAction }) : (
+        <header className="running-overview-header">
+          <h2 id={headingId}>
+            <LayoutGrid size={19} aria-hidden="true" />
+            任务全览
+          </h2>
+          <span className="running-overview-scope">{runningCount} 个运行中</span>
+          {syncAction}
+          <div className="running-overview-actions">
+            {layoutAction}
             <WorkspaceActions
               admin={user.role === 'admin'}
               hasWorkspaces={groups.length > 0}
@@ -334,13 +340,13 @@ function RunningOverview({
               onManageWorkspaces={onManageWorkspaces}
               onOpen={setOverlay}
             />
-          )}
-          <button autoFocus type="button" className="secondary" aria-label="退出全览" onClick={onClose}>
-            <X size={16} aria-hidden="true" />
-            <span>退出全览</span>
-          </button>
-        </div>
-      </header>
+            <button autoFocus type="button" className="secondary" aria-label="退出全览" onClick={onClose}>
+              <X size={16} aria-hidden="true" />
+              <span>退出全览</span>
+            </button>
+          </div>
+        </header>
+      )}
       <div className="running-overview-area" ref={area} data-layout={focusMode ? 'focus' : 'grid'}>
         {focusMode && tasks.length > 1 && (
           <nav className="running-overview-list" aria-label="全览会话">

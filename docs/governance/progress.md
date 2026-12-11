@@ -739,6 +739,11 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 顶栏在 Sub2API 前提供浅色和深色切换，复用工作空间侧栏的按钮与本地主题偏好。320 和 390 CSS 像素触屏核对标题、主题按钮、Sub2API、更多和退出同排，各操作可触达。桌面核对键盘切换和刷新记忆。初轮 1440 CSS 像素分屏的新建会话按钮遮住主题按钮，按控件宽度换行后复验通过。
 - mac-mini 的默认 `npm run check:quick` 通过生产构建、344 模块架构检查、3 项单元及接口和 4 项 Chromium。最终定向检查通过同一构建及接口范围和 51 项桌面及手机 Chromium。隔离截图、尺寸测量和报告在 `/private/tmp/codex-monitor-check-0SFXpK`。生产界面、Safari 和手机真机待验证。
 
+## G108 Main Code／Main Node 全览响应式顶栏
+
+- 列表和分屏共用顶栏。桌面在标题下显示工作空间、项目和连接状态，新建会话与分屏和工具入口同排。返回列表放在分屏标题左侧。主题、Sub2API 和退出放在顶栏，管理、用量、继续历史和设置放进更多菜单。手机把标题和工具放在首排，次排左侧显示工作空间、状态与可截断的项目名，右侧放新建会话。手机顶栏按安全区留白，按钮高度为 44 CSS 像素。见 [ADR-040](decisions.md#adr-040-main-node-主子会话全览)。
+- mac-mini 默认 `npm run check:quick` 通过生产构建、345 模块架构检查、3 项单元及接口和 4 项 Chromium。首轮定向检查通过 74 项 Chromium，1 项 Windows 专用用例按平台跳过，1 项捕获 320 像素长项目名占用新建按钮空间的问题。修正后复验 25 项移动端用例和 2 项顶栏专项用例，全部通过。专项覆盖 1120、1440 和 761 CSS 像素的桌面列表与分屏、320 和 390 CSS 像素的触控安全区、浅色与暗色、节点在线与离线、刷新保留主题、新建入口、Sub2API、更多及关闭或返回。最终报告及截图在 `/private/tmp/codex-monitor-check-RvPzYZ`、`/private/tmp/codex-monitor-check-VppXhm` 和 `/private/tmp/codex-monitor-check-EmH0NL`。生产界面、Safari 和手机真机待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

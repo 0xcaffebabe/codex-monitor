@@ -20,6 +20,7 @@ export function MainNodeShortcuts({
   hasWorkspaces,
   hasTarget,
   mobile,
+  inOverview = false,
   detailLabel,
   onManageWorkspaces,
   onAction,
@@ -29,12 +30,14 @@ export function MainNodeShortcuts({
   hasWorkspaces: boolean;
   hasTarget: boolean;
   mobile: boolean;
+  inOverview?: boolean;
   detailLabel?: string;
   onManageWorkspaces: () => void;
   onAction: (action: WorkspaceAction) => void;
   onSettings: () => void;
 }) {
   const compact = useMediaQuery('(max-width: 1100px)');
+  const showActionsInMenu = mobile || inOverview;
   const actions = (close?: () => void, showHistory = true) => (
     <WorkspaceActions
       admin={admin}
@@ -75,7 +78,7 @@ export function MainNodeShortcuts({
     >
       {(close) => (
         <div className="session-action-options">
-          {mobile
+          {showActionsInMenu
             ? actions(close)
             : admin && (
                 <button
@@ -106,8 +109,8 @@ export function MainNodeShortcuts({
   }
   return (
     <div className="main-node-actions" role="group" aria-label="全局快捷操作">
-      {!mobile && actions(undefined, !compact)}
-      {compact ? menu : settings()}
+      {!showActionsInMenu && actions(undefined, !compact)}
+      {showActionsInMenu || compact ? menu : settings()}
     </div>
   );
 }

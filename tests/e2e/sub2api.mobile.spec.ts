@@ -2,13 +2,20 @@ import { sub2ApiAdminKey, sub2ApiFixture } from '../sub2api-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('Main Node keeps the theme, Sub2API and actions together at 320px and 390px', async ({
+test('Main Node keeps the redesigned overview header reachable at 320px and 390px', async ({
   signedIn: { browserPage: page, usage },
   local,
+  monitor,
 }, info) => {
   test.setTimeout(60000);
   await page.setViewportSize({ width: 390, height: 844 });
+  const workspaceName = 'mac-mini 构建节点';
+  const projectName = 'WorkBuddy 企业版前端与管理后台及跨工作空间交付验收';
+  monitor.service.gateway.store.rename(local.id, workspaceName);
+  const projects = await local.control.projects();
+  local.control.projects = async () => projects.map((entry) => ({ ...entry, name: projectName }));
   const upstream = await sub2ApiFixture();
+  const browser = await page.context().newCDPSession(page);
   try {
     const desk = new MainNodeShortcutsPage(page);
     await page.goto('/main-node');
@@ -29,11 +36,16 @@ test('Main Node keeps the theme, Sub2API and actions together at 320px and 390px
     const toDark = overview.getByRole('button', { name: '切换深色模式', exact: true });
     const toLight = overview.getByRole('button', { name: '切换浅色模式', exact: true });
     const heading = overview.getByRole('heading', { name: '任务全览', exact: true });
+    const header = overview.locator('.main-node-overview-header');
+    const scope = header.getByRole('group', { name: 'Main Node 工作空间和项目', exact: true });
+    const create = header.getByRole('button', { name: '新建会话', exact: true });
     const exit = overview.getByRole('button', { name: '退出全览', exact: true });
     const theme = page.locator('html');
     const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
     const close = popup.getByRole('button', { name: '关闭Sub2API 用量', exact: true });
     for (const { width, height } of [{ width: 320, height: 720 }, { width: 390, height: 844 }]) {
+      const insets = { top: 24, bottom: 16, left: 10, right: 10 };
+      await browser.send('Emulation.setSafeAreaInsetsOverride', { insets });
       await page.setViewportSize({ width, height });
       await expect(theme).toHaveAttribute('data-theme', 'light');
       await expect(summary).toContainText('5 小时 18.5%');
@@ -48,8 +60,32 @@ test('Main Node keeps the theme, Sub2API and actions together at 320px and 390px
         if (index) expect(box.x).toBeGreaterThanOrEqual(boxes[index - 1].x + boxes[index - 1].width);
       }
       expect(toggleBox).toMatchObject({ width: 44, height: 44 });
-      expect(triggerBox.height).toBeGreaterThanOrEqual(44);
+      expect((await actions.boundingBox())!.height).toBe(44);
+      expect(triggerBox.height).toBe(44);
+      expect(titleBox.y).toBeGreaterThanOrEqual(insets.top);
+      expect(titleBox.x).toBeGreaterThanOrEqual(insets.left);
+      const exitBox = boxes.at(-1)!;
+      expect(exitBox.x + exitBox.width).toBeLessThanOrEqual(width - insets.right);
       expect(await overview.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      const project = scope.getByText(projectName, { exact: true });
+      const workspace = scope.getByText(workspaceName, { exact: true });
+      await expect(project).toBeVisible();
+      await expect(workspace).toBeVisible();
+      expect(await project.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
+      const connection = scope.getByText('在线', { exact: true });
+      await expect(connection).toBeInViewport({ ratio: 1 });
+      const [scopeBox, createBox, workspaceBox, projectBox] = await Promise.all([
+        scope.boundingBox(), create.boundingBox(), workspace.boundingBox(), project.boundingBox(),
+      ]);
+      expect(projectBox!.y).toBeGreaterThanOrEqual(workspaceBox!.y + workspaceBox!.height);
+      expect(createBox!.height).toBe(44);
+      expect(scopeBox!.x + scopeBox!.width).toBeLessThanOrEqual(createBox!.x);
+      expect(createBox!.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height);
+      await create.tap();
+      const composer = page.getByRole('dialog', { name: '新建主会话', exact: true });
+      await expect(composer).toBeVisible();
+      await composer.getByRole('button', { name: '关闭新建主会话', exact: true }).tap();
+      await expect(create).toBeFocused();
 
       await toDark.tap();
       await expect(theme).toHaveAttribute('data-theme', 'dark');
@@ -68,7 +104,7 @@ test('Main Node keeps the theme, Sub2API and actions together at 320px and 390px
       expect(popupBox!.x).toBeGreaterThanOrEqual(12);
       expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(width - 12);
       await info.attach(`${width}px geometry`, {
-        body: JSON.stringify({ titleBox, toggleBox, triggerBox, popupBox, closeBox }, null, 2),
+        body: JSON.stringify({ titleBox, toggleBox, triggerBox, scopeBox, createBox, popupBox, closeBox }, null, 2),
         contentType: 'application/json',
       });
       await close.tap();
@@ -103,7 +139,16 @@ test('Main Node keeps the theme, Sub2API and actions together at 320px and 390px
     await expect(summary).toContainText('7 天 54%');
     await summary.tap();
     await expect(popup).toContainText('Codex Plus');
+    await close.tap();
+    await page.setViewportSize({ width: 320, height: 720 });
+    await toDark.tap();
+    await local.stop();
+    await expect(scope.getByText('离线', { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(create).toBeInViewport({ ratio: 1 });
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    await desk.screenshot(info, 'main-node-overview-320-offline-dark');
   } finally {
+    await browser.detach();
     await upstream.close();
   }
 });

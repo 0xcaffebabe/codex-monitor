@@ -2,11 +2,17 @@ import { sub2ApiAdminKey, sub2ApiFixture, sub2ApiGate } from '../sub2api-fixture
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('Main Code shows the cached Sub2API maxima before the workspace button and keeps usage on failure', async ({
+test('Main Code keeps the redesigned overview and split headers reachable with cached Sub2API usage', async ({
   signedIn: { browserPage: page, usage },
   local,
+  monitor,
 }, info) => {
-  test.setTimeout(45000);
+  test.setTimeout(60000);
+  const workspaceName = 'mac-mini 前端构建与跨节点回归';
+  const projectName = 'WorkBuddy 企业版前端与管理后台及跨工作空间交付验收'.repeat(2);
+  monitor.service.gateway.store.rename(local.id, workspaceName);
+  const projects = await local.control.projects();
+  local.control.projects = async () => projects.map((entry) => ({ ...entry, name: projectName }));
   const upstream = await sub2ApiFixture();
   const first = sub2ApiGate();
   upstream.behavior.holdAccounts = first.promise;
@@ -19,10 +25,17 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
     const toDark = overview.getByRole('button', { name: '切换深色模式', exact: true });
     const toLight = overview.getByRole('button', { name: '切换浅色模式', exact: true });
+    const more = overview.getByRole('button', { name: '任务台操作', exact: true });
+    const menu = overview.getByRole('dialog', { name: '任务台操作', exact: true });
+    const create = overview.getByRole('button', { name: '新建会话', exact: true });
+    const exit = overview.getByRole('button', { name: '退出全览', exact: true });
+    const topbar = overview.locator('.main-node-overview-header');
+    const scope = topbar.getByRole('group', { name: 'Main Node 工作空间和项目', exact: true });
     const theme = page.locator('html');
     await expect(toDark).toBeVisible();
     await expect(summary).toHaveCount(0);
-    await overview.getByRole('button', { name: '系统设置', exact: true }).click();
+    await more.click();
+    await menu.getByRole('button', { name: '系统设置', exact: true }).click();
     await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).click();
     await usage.relayAddress.fill(upstream.baseUrl);
     await usage.relayAdminKey.fill(sub2ApiAdminKey);
@@ -45,16 +58,16 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     await expect(accountRows.filter({ hasText: 'Claude OAuth' })).toContainText('54%');
     const collectedAt = await popup.locator('time').getAttribute('datetime');
     expect(Date.parse(collectedAt!)).toBeGreaterThan(0);
-    const [triggerBox, workspaceBox, popupBox] = await Promise.all([
+    const [triggerBox, moreBox, popupBox] = await Promise.all([
       summary.boundingBox(),
-      overview.getByRole('button', { name: '工作空间', exact: true }).boundingBox(),
+      more.boundingBox(),
       popup.boundingBox(),
     ]);
-    const gap = workspaceBox!.x - (triggerBox!.x + triggerBox!.width);
+    const gap = moreBox!.x - (triggerBox!.x + triggerBox!.width);
     expect(gap).toBeGreaterThanOrEqual(4);
     expect(popupBox!.y).toBeGreaterThan(triggerBox!.y + triggerBox!.height);
     await info.attach('desktop geometry', {
-      body: JSON.stringify({ triggerBox, workspaceBox, popupBox, gap }, null, 2),
+      body: JSON.stringify({ triggerBox, moreBox, popupBox, gap }, null, 2),
       contentType: 'application/json',
     });
     await desk.screenshot(info, 'main-code-sub2api-1440-panel');
@@ -77,7 +90,8 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
     await desk.screenshot(info, 'main-code-sub2api-1440');
     const cachedCalls = upstream.calls.length;
-    await overview.getByRole('button', { name: '用量统计', exact: true }).click();
+    await more.click();
+    await menu.getByRole('button', { name: '用量统计', exact: true }).click();
     const dialog = desk.dialog('usage');
     await dialog.getByRole('button', { name: 'Sub2API', exact: true }).click();
     const plus = usage.subscriptionAccount('Codex Plus');
@@ -100,16 +114,50 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     await expect(popup.getByRole('status')).toContainText('HTTP 503');
     await expect(popup.locator('time')).toHaveAttribute('datetime', collectedAt!);
     await popup.getByRole('button', { name: '关闭Sub2API 用量' }).click();
-    await overview.getByRole('button', { name: '分屏', exact: true }).click();
-    await overview.getByRole('button', { name: '新建会话', exact: true }).click({ trial: true });
-    await summary.click({ trial: true });
-    await expect(toLight).toBeInViewport();
-    await desk.screenshot(info, 'main-code-theme-split-1440-dark');
+    const split = overview.getByRole('button', { name: '分屏', exact: true });
+    const back = overview.getByRole('button', { name: '返回全览列表', exact: true });
+    for (const width of [1440, 1120, 761]) {
+      await page.setViewportSize({ width, height: 820 });
+      await expect(scope.getByText(workspaceName, { exact: true })).toBeVisible();
+      await expect(scope.getByText(projectName, { exact: true })).toBeVisible();
+      await expect(scope.getByText('在线', { exact: true })).toBeVisible();
+      await expect(create).toBeInViewport({ ratio: 1 });
+      await desk.screenshot(info, `main-code-overview-${width}-dark`);
+      await split.click();
+      const controls = [
+        back, create, overview.getByRole('button', { name: '主会话列表', exact: true }),
+        overview.getByRole('button', { name: '切换到主会话', exact: true }), toLight, summary, more, exit,
+      ];
+      for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+      const boxes = await Promise.all(controls.map(async (control) => (await control.boundingBox())!));
+      for (const [index, box] of boxes.entries()) {
+        expect(box.height).toBe(36);
+        expect(Math.abs(box.y - boxes[0].y)).toBeLessThanOrEqual(1);
+        if (index) expect(box.x).toBeGreaterThanOrEqual(boxes[index - 1].x + boxes[index - 1].width);
+      }
+      expect((await topbar.boundingBox())!.height).toBeLessThanOrEqual(56);
+      expect(await overview.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+      await desk.screenshot(info, `main-code-split-${width}-dark`);
+      await create.click();
+      const composer = page.getByRole('dialog', { name: '新建主会话', exact: true });
+      await expect(composer).toBeVisible();
+      await composer.getByRole('button', { name: '关闭新建主会话', exact: true }).click();
+      await expect(create).toBeFocused();
+      await summary.click();
+      await expect(popup.getByRole('table', { name: '各订阅账号用量' })).toBeVisible();
+      await popup.getByRole('button', { name: '关闭Sub2API 用量' }).click();
+      await back.click();
+      await expect(split).toBeVisible();
+    }
     await toLight.click();
     await expect(theme).toHaveAttribute('data-theme', 'light');
     await page.reload();
     await expect(toDark).toBeVisible();
     await expect(theme).toHaveAttribute('data-theme', 'light');
+    await page.setViewportSize({ width: 1120, height: 820 });
+    await desk.screenshot(info, 'main-code-overview-1120-light');
+    await exit.click();
+    await expect(overview).toBeHidden();
   } finally {
     first.resolve();
     await upstream.close();
