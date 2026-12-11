@@ -17,7 +17,7 @@ npm run check -- --workers=1
 
 每次运行在系统临时目录生成独立构建、`test-results` 和 `playwright-report`。macOS 上使用 `/private/tmp` 以满足原生接口测试的套接字路径长度要求。运行开头打印目录，结束时清理构建并保留浏览器结果。可用 `npx playwright show-report <临时目录>/playwright-report` 查看报告。
 
-本地 Chromium 按用例分配给最多 4 个 worker，两个入口都接受 `--workers`。GitHub Actions 在 PR、推送 `main` 和手动触发时，用 Ubuntu 24.04、Node 24 执行构建、全量单元／接口和全量 Chromium。CI 使用 1 个 worker，失败时保留 HTML 报告、trace 和截图 7 天。
+本地 Chromium 按用例分配给最多 4 个 worker，两个入口都接受 `--workers`。GitHub Actions 在 PR、推送 `main` 和手动触发时，用 Ubuntu 24.04、Node 24 执行构建、全量单元／接口和全量 Chromium。CI 用 2 个 worker 按文件并行，失败时保留 HTML 报告、trace 和截图 7 天。
 
 ## 直接运行 Playwright
 

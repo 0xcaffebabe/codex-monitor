@@ -7,7 +7,7 @@ export default defineConfig({
   testDir: './tests/e2e',
   forbidOnly: ci,
   fullyParallel: !ci,
-  workers: ci ? 1 : Math.min(4, availableParallelism()),
+  workers: ci ? 2 : Math.min(4, availableParallelism()),
   timeout: 30000,
   expect: { timeout: 10000 },
   retries: 0,

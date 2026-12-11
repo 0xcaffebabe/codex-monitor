@@ -98,6 +98,7 @@
 | A93 | 低 / 本地验证 | G93 Main Code／Main Node 全览进展两行预览 | 隔离 Chromium 核对四种视口的正文盒高、入口位置和时间线定位。接口覆盖 Markdown 原文和旧 Client 回退。生产多节点、Safari 和手机真机待验证 |
 | A94 | 中 / 本地验证 | G94 Main Node 全览目标管理弹窗 | 隔离 Chromium 覆盖全览、分屏、手机和普通详情的弹窗位置、滚动、焦点与 fixture 保存。Safari、手机真机及生产部署待验证 |
 | A95 | 低 / 本地验证 | G95 Main Code／Main Node 全览主会话标题栏显示子会话位置 | 隔离 Chromium 核对主行与标题栏的顺序、去重、缺失值、切换及窄屏换行。生产环境、Safari 和手机真机待验证 |
+| A96 | 高 / 本地验证 | G96 Main Node 执行活动与 Browser E2E | 隔离加密 Client 覆盖终态上报前后的离线活动。Ubuntu 双 worker 跑原 Chromium 全量清单，见 [验证记录](progress.md#g96-main-node-执行活动与-browser-e2e) |
 
 ## 待确认
 

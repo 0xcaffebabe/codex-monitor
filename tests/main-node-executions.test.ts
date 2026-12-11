@@ -11,8 +11,9 @@ import { MonitorClient } from '../server/client/connection.js';
 import { requestGuard } from '../server/http/security.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { CodexSource } from '../server/source.js';
-import { mainNodeExecutionPreview, mainNodeOverviewTurnKey, type MainNodeExecutions, type MainNodeOverviewBase,
-  type MainNodeOverviewProgress, type MainNodeOverviewWorkspace, type MainNodeSettings } from '../src/control-types.js';
+import { mainNodeExecutionPreview, mainNodeOverviewTurnKey, type MainNodeExecutionActivity,
+  type MainNodeExecutions, type MainNodeOverviewBase, type MainNodeOverviewProgress,
+  type MainNodeOverviewWorkspace, type MainNodeSettings } from '../src/control-types.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import {
   appendContextUsage,
@@ -160,10 +161,10 @@ test('execution evidence matches the native result and deduplicates retries, rec
   assert.deepEqual(await counts([ids.modern]), { [ids.modern]: { count: 11, limited: true } });
 });
 
-async function until(check: () => boolean) {
+async function until(check: () => boolean | Promise<boolean>, message = 'Workspace connection timed out') {
   const deadline = Date.now() + 6000;
-  while (!check()) {
-    if (Date.now() > deadline) throw new Error('Workspace connection timed out');
+  while (!(await check())) {
+    if (Date.now() > deadline) throw new Error(message);
     await delay(25);
   }
 }
@@ -230,6 +231,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const main = fixture(),
     worker = fixture();
   const sourceProject = path.join(main.root, 'main-node');
+  const workerProject = path.join(worker.root, 'codex-monitor');
   const targetUpdatedAt = Date.now() - 120_000 + 0.25;
   const parentUpdatedAt = Date.now() - 30_000;
   const targetSummary = { title: '更新任务台布局', project: 'codex-monitor', status: 'running' };
@@ -249,7 +251,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
     .run('completed', Math.floor(parentUpdatedAt / 1000), ids.modern);
   worker.state
     .prepare('UPDATE threads SET cwd=?,title=?,updated_at_ms=? WHERE id=?')
-    .run(path.join(worker.root, 'codex-monitor'), targetSummary.title, targetUpdatedAt, ids.modern);
+    .run(workerProject, targetSummary.title, targetUpdatedAt, ids.modern);
   worker.hist.prepare('UPDATE thread_items SET item_json=?,created_at_ms=? WHERE thread_id=? AND item_id=?')
     .run(JSON.stringify({ type: 'agentMessage', phase: 'commentary', text: markdown }), latestActivity.occurredAt, ids.modern, 'agent-1');
   const contextAt = appendContextUsage(worker.home, ids.modern, context.usedTokens, context.limitTokens);
@@ -292,7 +294,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
       services: { control: new FixtureDesktop(data, 0, project) },
     });
   mainClient = await start(main, from, sourceProject);
-  workerClient = await start(worker, to, path.join(worker.root, 'codex-monitor'));
+  workerClient = await start(worker, to, workerProject);
   await until(() => !!mainClient?.connected && !!workerClient?.connected);
   const accepted = executionEvent(to.workspace.id);
   appendExecutions(main.home, ids.modern, accepted);
@@ -445,9 +447,10 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestActivity, overviewActivity);
   assert.equal(sessionProgressData.sessions?.[ids.modern]?.latestProcess?.tools, 2);
   assert.equal((await get(`/api/workspaces/${to.workspace.id}/sessions/main-node/execution-turns?turns=${ids.modern}:turn-1`)).status, 404);
+  const dispatchedTurn = { workspaceId: to.workspace.id, sessionId: ids.modern, turnId: 'turn-1' };
   recordFixtureDispatch(monitor,
     { workspaceId: from.workspace.id, sessionId: ids.modern, turnId: originTurn },
-    { workspaceId: to.workspace.id, sessionId: ids.modern, turnId: 'turn-1' },
+    dispatchedTurn,
     accepted.payload.item.arguments.requestId);
   const activityReads: string[] = [];
   const readSummary = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) => {
@@ -576,34 +579,6 @@ test('Main Node execution API enforces the configured source and obtains a scope
   legacyMarkdown.mock.restore();
   assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestActivity, latestActivity);
   assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestProcess, progress.sessions?.[ids.modern]?.latestProcess);
-  const runningParents = parents + '?status=running';
-  const latestTurn = randomUUID();
-  const now = Math.floor(Date.now() / 1000);
-  const setTurn = (data: typeof worker, turnId: string, status: 'completed' | 'inProgress') =>
-    data.hist.prepare('UPDATE thread_turns SET status=?,completed_at=? WHERE thread_id=? AND turn_id=?')
-      .run(status, status === 'completed' ? now : null, ids.modern, turnId);
-  worker.hist.prepare('INSERT INTO thread_turns VALUES(?,?,2,?,?,?)')
-    .run(ids.modern, latestTurn, 'completed', now, now);
-  await workerClient.source.refresh(true);
-  assert.equal((await (await get(runningParents)).json()).total, 0,
-    'the old dispatched turn is running after the target session has completed');
-  setTurn(main, 'turn-1', 'inProgress');
-  await mainClient.source.refresh(true);
-  const activeParent = await (await get(runningParents)).json();
-  assert.equal(activeParent.total, 1);
-  assert.equal(activeParent.sessions[0].status, 'running');
-  assert.equal(activeParent.sessions[0].executionActivity?.running ?? false, false);
-  setTurn(main, 'turn-1', 'completed');
-  setTurn(worker, 'turn-1', 'completed');
-  setTurn(worker, latestTurn, 'inProgress');
-  await Promise.all([mainClient.source.refresh(true), workerClient.source.refresh(true)]);
-  const activeChild = await (await get(runningParents)).json();
-  assert.equal(activeChild.total, 1);
-  assert.equal(activeChild.sessions[0].status, 'completed');
-  assert.equal(activeChild.sessions[0].executionActivity.running, true);
-  worker.hist.prepare('DELETE FROM thread_turns WHERE thread_id=? AND turn_id=?').run(ids.modern, latestTurn);
-  setTurn(worker, 'turn-1', 'inProgress');
-  await workerClient.source.refresh(true);
   const legacyTime = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
     args[3].includes('includeProcessTime=1') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
   );
@@ -663,16 +638,61 @@ test('Main Node execution API enforces the configured source and obtains a scope
   legacy = from.workspace.id;
   assert.deepEqual(await (await get(executions)).json(), { state: 'source-upgrade' });
   assert.deepEqual(await (await get(counts)).json(), { state: 'source-upgrade' });
-  legacy = undefined;
+  monitor.gateway.requestJson = forward;
 
-  await workerClient.close();
-  workerClient = undefined;
-  await until(() => !monitor.gateway.list(false).find(({ id }) => id === to.workspace.id)?.online);
-  const offline = (await (await get(executions)).json()) as MainNodeExecutions;
-  assert.equal(offline.state === 'available' && offline.records[0]?.target.state, 'offline');
-  assert.deepEqual(await (await get(counts)).json(), expectedCounts);
-  assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities: {} });
-  workerClient = await start(worker, to, path.join(worker.root, 'codex-monitor'), 'created');
+  const checkOffline = async (activities: Record<string, MainNodeExecutionActivity>) => {
+    assert.ok(workerClient);
+    await workerClient.close();
+    workerClient = undefined;
+    await until(() => !monitor.gateway.list(false).find(({ id }) => id === to.workspace.id)?.online);
+    const offline = (await (await get(executions)).json()) as MainNodeExecutions;
+    assert.equal(offline.state === 'available' && offline.records[0]?.target.state, 'offline');
+    assert.deepEqual(await (await get(counts)).json(), expectedCounts);
+    assert.deepEqual(await (await get(activity)).json(), { ...expectedCounts, activities });
+  };
+  await checkOffline({});
+  workerClient = await start(worker, to, workerProject);
+  await until(() => !!workerClient?.connected);
+  const workerNotifications = workerClient.notifications;
+
+  const runningParents = parents + '?status=running';
+  const insertTurn = 'INSERT INTO thread_turns VALUES(?,?,?,?,?,?)';
+  const completeTurn = "UPDATE thread_turns SET status='completed',completed_at=? WHERE thread_id=? AND turn_id=?";
+  const startedAt = Math.floor(Date.now() / 1000);
+  const parentTurn = randomUUID();
+  const workerTurns = worker.hist.prepare(insertTurn);
+  workerTurns.run(ids.modern, randomUUID(), 2, 'completed', startedAt, startedAt);
+  await workerClient.source.refresh(true);
+  assert.equal((await (await get(runningParents)).json()).total, 0,
+    'the old dispatched turn is running after the target session has completed');
+  main.hist.prepare(insertTurn).run(ids.modern, parentTurn, 2, 'inProgress', startedAt, null);
+  await mainClient.source.refresh(true);
+  const activeParent = await (await get(runningParents)).json();
+  assert.equal(activeParent.total, 1);
+  assert.equal(activeParent.sessions[0].status, 'running');
+  assert.equal(activeParent.sessions[0].executionActivity?.running ?? false, false);
+
+  const completedAt = Math.floor(Date.now() / 1000);
+  const finishedAt = completedAt * 1000;
+  main.hist.prepare(completeTurn).run(completedAt, ids.modern, parentTurn);
+  worker.hist.prepare(completeTurn).run(completedAt, ids.modern, dispatchedTurn.turnId);
+  workerTurns.run(ids.modern, randomUUID(), 3, 'inProgress', completedAt, null);
+  await Promise.all([mainClient.source.refresh(true), workerClient.source.refresh(true)]);
+  const activeChild = await (await get(runningParents)).json();
+  assert.equal(activeChild.total, 1);
+  assert.equal(activeChild.sessions[0].status, 'completed');
+  assert.deepEqual(activeChild.sessions[0].executionActivity, { running: true, updatedAt: finishedAt });
+
+  // The persisted turn outcome remains readable after the live target snapshot disappears.
+  const dispatch = () => monitor.notifications.mainNodeTasks!.overviewDispatches(from.workspace.id, [ids.modern])[0]?.result;
+  await until(async () => {
+    await workerNotifications.poll();
+    return dispatch()?.status === 'completed';
+  }, 'Target completion was not persisted');
+  assert.equal(dispatch()?.finishedAt, finishedAt);
+  await checkOffline({ [ids.modern]: { running: false, updatedAt: finishedAt } });
+
+  workerClient = await start(worker, to, workerProject, 'created');
   await until(() => !!workerClient?.connected);
   const hidden = (await (await get(executions)).json()) as MainNodeExecutions;
   assert.equal(hidden.state, 'available');
