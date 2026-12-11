@@ -487,16 +487,22 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   const display = mainNodeSessionPresentation(parent, parent.executionActivity);
   const links = children.length;
   const running = group.runningCount;
-  const relation = unconfirmedDelivery ? '投递待确认' : !associationsComplete && !queuedDeliveries ? '执行关联同步中' :
-    children.some(({ target }) => target.state === 'offline') ? '目标节点离线' :
-    children.some(({ target }) => target.state !== 'available' && target.state !== 'syncing') ? '子会话状态待确认' : '';
-  const failure = deliveryFailure === 'failed' ? '投递失败' : deliveryFailure === 'cancelled' ? '投递已取消' : '';
-  const state = parent.archived ? '已归档' : group.active || group.blocker ? undefined :
-    failure || (display.status === 'failed' || display.status === 'interrupted' ? undefined : relation);
+  const relation = unconfirmedDelivery ? { status: 'waiting', label: '投递待确认' } :
+    !associationsComplete && !queuedDeliveries ? { status: 'stale', label: '执行关联同步中' } :
+    children.some(({ target }) => target.state === 'offline') ? { status: 'offline', label: targetStates.offline } :
+    children.some(({ target }) => target.state !== 'available' && target.state !== 'syncing')
+      ? { status: 'stale', label: '子会话状态待确认' } : undefined;
+  const failure = deliveryFailure === 'failed' ? { status: 'failed', label: '投递失败' } :
+    deliveryFailure === 'cancelled' ? { status: 'interrupted', label: '投递已取消' } : undefined;
+  const state = parent.archived ? { status: 'archived', label: '已归档' } : group.active || group.blocker ? undefined :
+    failure ?? (display.status === 'failed' || display.status === 'interrupted' ? undefined : relation);
+  const status = group.active ? display.status : blockerStatus(group.blocker) ?? display.status;
+  const waitingForDelivery = queuedDeliveries && (status === 'idle' || status === 'completed');
+  const rowStatus = state?.status ?? (waitingForDelivery ? 'waiting' : status);
   const progress = group.managedWaiting ? '主轮次已结束，托管等待子会话' :
     group.blocker ? blockerReason(group.blocker) :
     failure ? group.progress || statusProgress[display.status] :
-    relation && state !== relation ? relation : group.progress || (state === relation && relation ? '等待刷新执行记录' : statusProgress[display.status]);
+    relation && state !== relation ? relation.label : group.progress || (relation ? '等待刷新执行记录' : statusProgress[display.status]);
   const info = [
     links ? `${associationsComplete ? '' : '至少 '}${links} 个子会话` : associationsComplete && !failure && '无子会话',
     running ? `${running} 进行中` : '',
@@ -504,7 +510,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   ].filter(Boolean);
   const locations = parentLocations(children);
   return (
-    <tr className="linked-overview-parent" role="row" data-selected={selected}>
+    <tr className="linked-overview-parent" role="row" data-row-status={rowStatus} data-selected={selected}>
       <td className="linked-overview-name" role="cell">
         {links ? (
           <button type="button" className="linked-overview-expand" aria-expanded={expanded}
@@ -517,7 +523,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
           <button type="button" className="linked-overview-title" title={title}
             aria-current={selected ? 'true' : undefined} onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
           <div className="linked-overview-meta">
-            {overviewStatus(group.active ? display.status : blockerStatus(group.blocker) ?? display.status, state)}
+            {overviewStatus(status, state?.label)}
             {(!!info.length || pendingCount > 0) && (
               <span className="linked-overview-group-meta">
                 {info.map((text, index) => <Fragment key={index}>{index > 0 && ' · '}{text}</Fragment>)}
@@ -545,19 +551,25 @@ function ChildRow({ child, selected, onOpen }: {
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
   const delivery = executionDeliveryLabel(binding);
+  const status = session?.status;
+  const pending = blockerStatus(blocker);
+  const waitingForDelivery = delivery && (status === 'idle' || status === 'completed');
+  const rowStatus = session?.archived ? 'archived' :
+    !status ? (target.state === 'offline' || target.state === 'missing-workspace' ? 'offline' : 'stale') :
+    status === 'failed' ? status : pending ?? (waitingForDelivery ? 'waiting' : status);
   const progress = session?.latestActivity || unavailable ||
     (session ? statusProgress[session.status] : '等待同步会话状态');
   const { label: location } = childLocation(child);
   return (
-    <tr className="linked-overview-child" role="row" data-selected={selected}>
+    <tr className="linked-overview-child" role="row" data-row-status={rowStatus} data-selected={selected}>
       <td className="linked-overview-name" role="cell">
         {workspaceName ? (
           <button type="button" className="linked-overview-title" title={title} aria-current={selected ? 'true' : undefined}
             onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
         ) : <span title={title}>{title}</span>}
         <div className="linked-overview-meta">
-          {overviewStatus(session?.status, unavailable)}
-          {blocker && <span title={blockerReason(blocker)}>{overviewStatus(blockerStatus(blocker))}</span>}
+          {overviewStatus(status, unavailable)}
+          {blocker && <span title={blockerReason(blocker)}>{overviewStatus(pending)}</span>}
           {delivery && overviewStatus(undefined, delivery)}
           <span className="linked-overview-location" title={location}>{location}</span>
         </div>

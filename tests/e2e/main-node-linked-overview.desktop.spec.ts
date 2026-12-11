@@ -191,6 +191,12 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(parent.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(fixture.childTime).toISOString());
   await expect(reviewer.getByText('待审批', { exact: true })).toBeVisible();
   await expect(reviewer.getByTitle(approvalReason, { exact: true })).toBeVisible();
+  const runningBackground = await runner.locator('.status.running').evaluate((badge) => getComputedStyle(badge).backgroundColor);
+  const approvalBackground = await reviewer.locator('.status.pending-approval').evaluate((badge) => getComputedStyle(badge).backgroundColor);
+  expect(runningBackground).not.toBe(approvalBackground);
+  await expect(parent).toHaveCSS('background-color', runningBackground);
+  await expect(runner).toHaveCSS('background-color', runningBackground);
+  await expect(reviewer).toHaveCSS('background-color', approvalBackground);
   await expect(runner).toContainText(progressText);
   await expect(runner).toHaveCount(1);
   await expect(reviewer).toHaveCount(1);
@@ -235,6 +241,8 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
 
   await parent.getByRole('button', { name: titles.parent, exact: true }).click();
   await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
+  await expect(parent).toHaveCSS('background-color', runningBackground);
+  await expect(parent).toHaveCSS('outline-style', 'solid');
   await expect(overview.list).toBeVisible();
   await expect(overview.dialog.getByRole('navigation', { name: '任务导航' })).toHaveCount(0);
   expect(details.every((entry) => entry.endsWith(`/${local.id}/sessions/${ids.modern}`))).toBe(true);
@@ -282,6 +290,8 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
 
   await reviewer.getByRole('button', { name: titles.approval, exact: true }).click();
   await expect(overview.detail.getByRole('heading', { name: titles.approval })).toBeVisible();
+  await expect(reviewer).toHaveCSS('background-color', approvalBackground);
+  await expect(reviewer).toHaveCSS('outline-style', 'solid');
   await expect(detailLocations).toHaveText('审批节点 · project');
   const allow = overview.detail.getByRole('button', { name: '允许本次', exact: true });
   await expect(allow).toBeVisible();
