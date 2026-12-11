@@ -4,16 +4,22 @@ import { once } from 'node:events';
 import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { DatabaseSync } from 'node:sqlite';
 import path from 'node:path';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { MonitorClient } from '../server/client/connection.js';
+import { mainNodeOverviewBase } from '../server/http/main-node-overview.js';
 import { requestGuard } from '../server/http/security.js';
+import { MainNodeTasks } from '../server/notifications/main-node-tasks.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { CodexSource } from '../server/source.js';
+import type { TurnDelivery } from '../server/turn-waits/protocol.js';
+import { TurnWaits } from '../server/turn-waits/service.js';
 import { mainNodeExecutionPreview, mainNodeOverviewTurnKey, type MainNodeExecutionActivity,
   type MainNodeExecutions, type MainNodeOverviewBase, type MainNodeOverviewProgress,
   type MainNodeOverviewWorkspace, type MainNodeSettings } from '../src/control-types.js';
+import type { Session } from '../src/types.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import {
   appendContextUsage,
@@ -26,6 +32,87 @@ import {
   recordFixtureDispatch,
 } from './execution-fixture.js';
 import { fixture, ids } from './fixture.js';
+
+test('Main Node overview preserves independent requests in the latest batch and orders legacy dispatches', (t) => {
+  const db = new DatabaseSync(':memory:');
+  db.exec(`CREATE TABLE monitor_workspaces (id TEXT PRIMARY KEY);
+    INSERT INTO monitor_workspaces VALUES ('main'), ('worker');
+    CREATE TABLE main_node_task_dispatches (
+      target_workspace_id TEXT NOT NULL, request_id TEXT NOT NULL,
+      workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
+      session_id TEXT NOT NULL, turn_id TEXT NOT NULL, rejected_at INTEGER,
+      PRIMARY KEY (target_workspace_id, request_id)
+    );`);
+  const parent: Session = {
+    id: ids.modern, title: '隔离主会话', cwd: '/fixture', project: 'fixture',
+    createdAt: 1000, updatedAt: 8000, status: 'completed', statusSource: 'history',
+    archived: false, tokens: 0, model: '', preview: '', latestTurn: 'old-turn',
+  };
+  const origin = { workspaceId: 'main', sessionId: parent.id, turnId: 'old-turn' };
+  const legacy = { workspaceId: 'worker', requestId: randomUUID() };
+  db.prepare('INSERT INTO main_node_task_dispatches VALUES (?,?,?,?,?,NULL)')
+    .run(legacy.workspaceId, legacy.requestId, origin.workspaceId, origin.sessionId, origin.turnId);
+  const waits = new TurnWaits(db, () => 'online');
+  const tasks = new MainNodeTasks(db, waits, { notificationBatches: () => [], notificationOrigin: () => undefined });
+  t.after(() => { waits.close(); db.close(); });
+  waits.begin(legacy);
+  assert.ok(waits.recordDelivery(legacy.workspaceId, { requestId: legacy.requestId, state: 'failed' }));
+  assert.ok(waits.recordOutcome(origin.workspaceId, { ...origin, status: 'completed', finishedAt: 3000 }));
+  const stage = (turnId: string, state: TurnDelivery['state'], sessionId?: string, messageDigest?: string) => {
+    const request = { workspaceId: 'worker', requestId: randomUUID() };
+    waits.begin(request, sessionId);
+    const append = sessionId && messageDigest ? { sessionId, messageDigest } : undefined;
+    assert.ok(tasks.begin({ ...origin, turnId }, request, append));
+    assert.ok(waits.recordDelivery(request.workspaceId, { requestId: request.requestId, state, sessionId }));
+    return request;
+  };
+  const group = (turnId = 'old-turn', startedAt = 1000) => mainNodeOverviewBase({
+    workspaces: [],
+    target: { workspaceId: 'main', projectId, projectName: 'fixture', projectPath: '/fixture', revision: 'fixture' },
+    parents: [parent], lastUserMessages: {}, waiting: new Map(), admin: true,
+    bindings: {
+      state: 'available', counts: { [parent.id]: { count: 0, limited: false } }, targets: {}, unresolved: { [parent.id]: [] },
+      latestTurns: { [parent.id]: { turnId, startedAt } },
+    },
+    dispatches: tasks.overviewDispatches('main', [parent.id]),
+  }).base.groups[0];
+  assert.equal(group().deliveryFailure, 'failed');
+  assert.equal(group('new-local-turn', 4000).deliveryFailure, undefined);
+  assert.equal(group('older-snapshot', 500).deliveryFailure, 'failed');
+
+  stage('new-batch', 'cancelled');
+  assert.equal(group().deliveryFailure, 'cancelled');
+  stage('latest-batch', 'queued', ids.modern);
+  stage('latest-batch', 'unknown', ids.archived);
+  assert.equal(group().deliveryFailure, undefined);
+  assert.equal(group().queuedDeliveries, 1);
+  assert.equal(group().unconfirmedDelivery, true);
+
+  const failed = stage('latest-batch', 'failed', ids.modern, 'matched-message');
+  stage('latest-batch', 'succeeded', ids.legacy);
+  assert.equal(group().deliveryFailure, 'failed');
+  const confirmedRetry = stage('latest-batch', 'succeeded', ids.modern, 'matched-message');
+  assert.equal(group().deliveryFailure, undefined);
+  assert.equal(group().queuedDeliveries, 1);
+  assert.equal(group().unconfirmedDelivery, true);
+  assert.deepEqual(group().links.map(({ sessionId }) => sessionId), [ids.legacy, ids.modern]);
+  assert.equal(waits.snapshot(failed).status, 'delivery_failed');
+  assert.equal(waits.snapshot(confirmedRetry).sessionId, ids.modern);
+
+  const newDispatch = stage('latest-dispatch', 'cancelled');
+  assert.equal(group().deliveryFailure, 'cancelled');
+  assert.equal(group().queuedDeliveries, 0);
+  assert.equal(group().unconfirmedDelivery, false);
+  const newTurnStartedAt = (tasks.overviewDispatches('main', [parent.id]).at(-1)?.dispatchTimeUpperBound ?? 0) + 1;
+  assert.ok(newTurnStartedAt > parent.updatedAt);
+  assert.equal(group('latest-dispatch', newTurnStartedAt).deliveryFailure, 'cancelled');
+  assert.equal(group('later-local-turn', newTurnStartedAt).deliveryFailure, undefined);
+  assert.equal(waits.snapshot(newDispatch).status, 'cancelled');
+  const olderWriter = { workspaceId: 'worker', requestId: randomUUID() };
+  db.prepare('INSERT INTO main_node_task_dispatches VALUES (?,?,?,?,?,NULL)')
+    .run(olderWriter.workspaceId, olderWriter.requestId, origin.workspaceId, origin.sessionId, 'older-writer');
+  assert.ok(tasks.overviewDispatches('main', [parent.id]).at(-1)?.dispatchTimeUpperBound);
+});
 
 test('execution evidence matches the native result and deduplicates retries, receipt lookups and continuations', async (t) => {
   const data = fixture();
@@ -225,6 +312,46 @@ test('execution batches project actual user message times from SQLite and append
   writeFileSync(legacy, JSON.stringify(message(4000, environment + '\n请复核附件。')) + '\n');
   data.hist.exec('DROP TABLE thread_realtime_items');
   assert.deepEqual(await read(), { [ids.modern]: 2000, [ids.legacy]: 4000 });
+});
+
+test('overview source reads use the current SQLite or rollout turn to scope unconfirmed requests', async (t) => {
+  const data = fixture();
+  const source = new CodexSource(data.home);
+  t.after(() => {
+    source.close();
+    data.close();
+    rmSync(data.root, { recursive: true, force: true });
+  });
+  const project = (await source.get(ids.modern))!.cwd;
+  data.state.prepare('UPDATE threads SET cwd=? WHERE id=?').run(project, ids.legacy);
+  data.hist.prepare("UPDATE thread_turns SET started_at=3 WHERE thread_id=? AND turn_id='turn-1'").run(ids.modern);
+  const latestTurns = {
+    [ids.modern]: { turnId: 'turn-1', startedAt: 3000 },
+    [ids.legacy]: { turnId: 'new-rollout-turn', startedAt: 3000 },
+  };
+  const before: Record<string, [string, string][]> = {};
+  const current: Record<string, [string, string][]> = {};
+  for (const [sessionId, { turnId }] of Object.entries(latestTurns)) {
+    const old = executionEvent('worker', { source: sessionId, turn: 'earlier', at: 2000, state: 'unknown' });
+    const pending = executionEvent('worker', { source: sessionId, turn: turnId, at: 4000, state: 'queued' });
+    const started = { type: 'event_msg', timestamp: new Date(3000).toISOString(), payload: { type: 'task_started', turn_id: turnId } };
+    writeFileSync(executionLog(data.home, sessionId), '');
+    appendExecutions(data.home, sessionId, old, ...(sessionId === ids.legacy ? [started] : []), pending);
+    appendExecutions(data.home, sessionId, {
+      ...started, timestamp: new Date(5000).toISOString(),
+      payload: { ...started.payload, turn_id: 'foreign', thread_id: ids.child },
+    });
+    current[sessionId] = [['worker', pending.payload.item.arguments.requestId]];
+    before[sessionId] = [['worker', old.payload.item.arguments.requestId], ...current[sessionId]];
+  }
+  await source.refresh(true);
+  const read = (includeUnresolved: true | 'current') => source.mainNodeExecutionBatch(
+    [ids.modern, ids.legacy], project, new AbortController().signal, { includeUnresolved },
+  );
+  assert.deepEqual((await read(true)).unresolved, before);
+  const projection = await read('current');
+  assert.deepEqual(projection.latestTurns, latestTurns);
+  assert.deepEqual(projection.unresolved, current);
 });
 
 test('Main Node execution API enforces the configured source and obtains a scoped target summary', async (t) => {
@@ -593,6 +720,14 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const oldOverview = await (await get(overviewRoute)).json() as MainNodeOverviewBase;
   assert.deepEqual(oldOverview.groups.slice(0, 2).map(({ parent }) => parent.id), [ids.archived, ids.outside]);
   oldTimeSource.mock.restore();
+  const legacyUnresolved = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[0] === from.workspace.id && args[3].includes('includeUnresolved=current')
+      ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  const compatible = await (await get(overviewRoute)).json() as MainNodeOverviewBase;
+  assert.ok(legacyUnresolved.mock.calls.some(({ arguments: [, , , route] }) => route.includes('includeUnresolved=1')));
+  assert.deepEqual(compatible.groups, currentOverview.groups);
+  legacyUnresolved.mock.restore();
 
   // Older Clients ignore the new option. An invalid preview or time leaves the summary usable.
   for (const body of [

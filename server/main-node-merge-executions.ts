@@ -21,7 +21,7 @@ export function managedDispatches(ownership: MainNodeOwnership, dispatches: Over
 export function managedBindings(ownership: MainNodeOwnership, ids: string[],
   bindings: ExecutionBindings, dispatches: OverviewDispatch[],
 ): ExecutionBindings {
-  const result: ExecutionBindings = { state: bindings.state, counts: {}, targets: {}, unresolved: {} };
+  const result: ExecutionBindings = { state: bindings.state, counts: {}, targets: {}, unresolved: {}, latestTurns: bindings.latestTurns };
   const delivered = new Map<string, ExecutionAddress[]>();
   for (const { parentId, result } of dispatches) {
     if (result.deliveryState !== 'succeeded' || !result.sessionId) continue;

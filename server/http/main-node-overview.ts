@@ -19,16 +19,18 @@ import type { MainNodeOwnership } from '../main-node-merge.js';
 import type { WorkspaceTurn } from '../turn-waits/protocol.js';
 import {
   confirmed, confirmedExecutionTurn, executionBinding, executionKey, groupExecutionDispatches, readExecutionTurns,
-  rejected, turnKey, type ExecutionAddress, type ExecutionGateway, type Grant, type OverviewDispatch,
+  turnKey, type ExecutionAddress, type ExecutionGateway, type Grant, type OverviewDispatch,
 } from './main-node-execution-turns.js';
 import { OperationError } from './operation.js';
 
 export type TargetSummary = Pick<MainNodeExecutionTarget, 'status'> & Partial<MainNodeExecutionTarget>;
+type ParentTurn = { turnId: string; startedAt: number };
 export type ExecutionBindings = {
   state: MainNodeExecutionCounts['state'];
   counts: Record<string, MainNodeExecutionCount>;
   targets: Record<string, ExecutionAddress[]>;
   unresolved: Record<string, ExecutionAddress[]>;
+  latestTurns?: Record<string, ParentTurn>;
 };
 export type MainNodeOverviewServices = {
   dispatches: (workspaceId: string, sessionIds: string[]) => OverviewDispatch[];
@@ -42,6 +44,47 @@ type WorkspaceScope = {
   sessionsByParent: Map<string, string[]>;
   turns: Map<string, WorkspaceTurn>;
 };
+
+const dispatchKey = ({ workspaceId, requestId }: OverviewDispatch['result']) => executionKey([workspaceId, requestId]);
+
+function currentDeliveries(parentId: string, dispatches: OverviewDispatch[], unresolved: ExecutionAddress[], parentTurn?: ParentTurn) {
+  // Registration order comes from the center's dispatch ledger, before any delivery receipt.
+  const latest = dispatches.at(-1);
+  const latestOrigin = latest?.originSessionId ?? parentId;
+  const batch = latest ? dispatches.filter(({ originSessionId, originTurnId }) =>
+    (originSessionId ?? parentId) === latestOrigin && originTurnId === latest.originTurnId) : [];
+  const newerParentTurn = parentTurn && latest?.dispatchTimeUpperBound !== undefined &&
+    (latestOrigin !== parentId || latest.originTurnId !== parentTurn.turnId) &&
+    latest.dispatchTimeUpperBound < parentTurn.startedAt;
+  const current = newerParentTurn ? [] : batch;
+
+  const byRequest = new Map(current.map((dispatch) => [dispatchKey(dispatch.result), dispatch]));
+  const recovered = new Set<string>();
+  for (const { result, retryOf } of current) {
+    if (!confirmed(result)) continue;
+    let requestId = retryOf;
+    while (requestId) {
+      const key = executionKey([result.workspaceId, requestId]);
+      const prior = byRequest.get(key);
+      if (prior?.result.status !== 'delivery_failed' || recovered.has(key)) break;
+      recovered.add(key);
+      requestId = prior.retryOf;
+    }
+  }
+  const knownRequests = new Set(dispatches.map(({ result }) => dispatchKey(result)));
+  let failed = false;
+  let cancelled = false;
+  let queuedDeliveries = 0;
+  let unconfirmedDelivery = unresolved.some((request) => !knownRequests.has(executionKey(request)));
+  for (const { result } of current) {
+    if (result.status === 'delivery_failed') failed ||= !recovered.has(dispatchKey(result));
+    else if (result.status === 'cancelled') cancelled = true;
+    else if (result.deliveryState === 'queued') queuedDeliveries++;
+    else if (!confirmed(result)) unconfirmedDelivery = true;
+  }
+  const deliveryFailure = failed ? 'failed' as const : cancelled ? 'cancelled' as const : undefined;
+  return { deliveryFailure, unconfirmedDelivery, queuedDeliveries };
+}
 
 export function mainNodeOverviewBase({
   workspaces, target, parents, bindings, lastUserMessages, dispatches, waiting, ownership, admin,
@@ -81,9 +124,8 @@ export function mainNodeOverviewBase({
     const sourceAddresses = bindings.targets[parent.id] ?? [];
     const addresses = new Map(sourceAddresses.map((address) => [executionKey(address), address]));
     const results = grouped.get(parent.id);
-    const outcomes = new Map<string, OverviewDispatch['result']>();
-    for (const { result } of byParent.get(parent.id) ?? []) {
-      outcomes.set(executionKey([result.workspaceId, result.requestId]), result);
+    const parentDispatches = byParent.get(parent.id) ?? [];
+    for (const { result } of parentDispatches) {
       if (!confirmed(result)) continue;
       const address: ExecutionAddress = [result.workspaceId, result.sessionId!];
       addresses.set(executionKey(address), address);
@@ -108,20 +150,11 @@ export function mainNodeOverviewBase({
     });
     const count = bindings.counts[parent.id];
     const unresolved = bindings.unresolved[parent.id];
-    const queuedDeliveries = [...outcomes.values()].filter(({ deliveryState }) => deliveryState === 'queued').length;
-    const unconfirmed = (result: OverviewDispatch['result']) =>
-      result.deliveryState !== 'queued' && !confirmed(result) && !rejected(result);
-    const unconfirmedDelivery = [...outcomes.values()].some(unconfirmed) ||
-      !!unresolved?.some((address) => {
-        const result = outcomes.get(executionKey(address));
-        return !result || unconfirmed(result);
-      });
+    const { deliveryFailure, unconfirmedDelivery, queuedDeliveries } = currentDeliveries(
+      parent.id, parentDispatches, unresolved ?? [], bindings.latestTurns?.[parent.id],
+    );
     const associationsComplete = bindings.state === 'available' && !!count && !count.limited &&
       count.count === sourceAddresses.length && !!unresolved && !unconfirmedDelivery && !queuedDeliveries;
-    const failures = [...outcomes.values()].filter(rejected);
-    const deliveryFailure = failures.some(({ status }) => status === 'delivery_failed')
-      ? 'failed'
-      : failures.length ? 'cancelled' : undefined;
     return {
       parent: {
         ...parent,

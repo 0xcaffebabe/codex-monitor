@@ -55,6 +55,18 @@ export class MainNodeTasks {
     );
     CREATE INDEX IF NOT EXISTS main_node_task_dispatch_origins ON
       main_node_task_dispatches(workspace_id, session_id, turn_id);
+    CREATE TABLE IF NOT EXISTS main_node_task_dispatch_times (
+      target_workspace_id TEXT NOT NULL, request_id TEXT NOT NULL, dispatched_at INTEGER NOT NULL,
+      PRIMARY KEY (target_workspace_id, request_id),
+      FOREIGN KEY (target_workspace_id, request_id)
+        REFERENCES main_node_task_dispatches(target_workspace_id, request_id) ON DELETE CASCADE
+    );
+    CREATE TRIGGER IF NOT EXISTS main_node_task_dispatch_time AFTER INSERT ON main_node_task_dispatches
+    BEGIN
+      INSERT INTO main_node_task_dispatch_times VALUES (
+        new.target_workspace_id, new.request_id, CAST(unixepoch('subsec') * 1000 AS INTEGER)
+      );
+    END;
     CREATE TABLE IF NOT EXISTS main_node_task_appends (
       seq INTEGER PRIMARY KEY, target_workspace_id TEXT NOT NULL, request_id TEXT NOT NULL,
       session_id TEXT NOT NULL, message_digest TEXT NOT NULL, retry_of TEXT,
@@ -89,17 +101,23 @@ export class MainNodeTasks {
 
   overviewDispatches(workspaceId: string, sessionIds: string[]) {
     const rows = this.db.prepare(`
-      SELECT session_id AS parentId, turn_id AS originTurnId, target_workspace_id AS workspaceId,
-        request_id AS requestId, rejected_at AS rejectedAt
-      FROM main_node_task_dispatches
-      WHERE workspace_id=? AND session_id IN (SELECT value FROM json_each(?))
-      ORDER BY rowid
+      SELECT d.session_id AS parentId, d.turn_id AS originTurnId, d.target_workspace_id AS workspaceId,
+        d.request_id AS requestId, d.rejected_at AS rejectedAt, t.dispatched_at AS dispatchedAt,
+        a.retry_of AS retryOf
+      FROM main_node_task_dispatches d
+      LEFT JOIN main_node_task_dispatch_times t USING (target_workspace_id, request_id)
+      LEFT JOIN main_node_task_appends a USING (target_workspace_id, request_id)
+      WHERE d.workspace_id=? AND d.session_id IN (SELECT value FROM json_each(?))
+      ORDER BY d.rowid
     `).all(workspaceId, JSON.stringify(sessionIds)) as (DispatchTarget & {
       parentId: string;
       originTurnId: string;
+      dispatchedAt: number | null;
+      retryOf: string | null;
     })[];
     const owners = new Map<string, WorkspaceTurn | undefined>();
-    return rows.map(({ parentId, originTurnId, ...target }) => {
+    const legacyFinishes = new Map<string, number | undefined>();
+    return rows.map(({ parentId, originTurnId, dispatchedAt, retryOf, ...target }) => {
       const result = this.dispatchResult(target);
       const { sessionId, turnId } = result;
       let owner: WorkspaceTurn | undefined;
@@ -109,7 +127,13 @@ export class MainNodeTasks {
         owner = owners.get(key);
       }
       const managing = !owner || (owner.workspaceId === workspaceId && owner.sessionId === parentId);
-      return { parentId, originTurnId, result, owner, managing };
+      const originKey = `${parentId}:${originTurnId}`;
+      if (dispatchedAt === null && !legacyFinishes.has(originKey)) {
+        legacyFinishes.set(originKey, this.waits.outcome({ workspaceId, sessionId: parentId, turnId: originTurnId })?.finishedAt);
+      }
+      // Older rows can use an upper bound from their own origin turn or definitive rejection.
+      const dispatchTimeUpperBound = dispatchedAt ?? legacyFinishes.get(originKey) ?? target.rejectedAt ?? undefined;
+      return { parentId, originTurnId, result, owner, managing, dispatchTimeUpperBound, retryOf: retryOf ?? undefined };
     });
   }
 

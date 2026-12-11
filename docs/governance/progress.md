@@ -715,6 +715,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - mac-mini 的 `npm run check:quick` 通过生产构建、343 模块架构检查、3 项单元及接口和 4 项 Chromium。以 `596d3e9` 加本批补丁的源码快照通过 23 项单元及接口、91 项定向 Chromium，1 项按 Windows 条件跳过。覆盖账户、入口和链接、全览、工作空间导航、Sub2API、320 与 390 像素手机操作以及 761 与 760 像素间的分屏切换。
 - 首轮共用检出的活动分组、全览进展和两项消息引用断言失败。并行缓存改动进入 `6193bf9` 后，用当前检出通过 24 项单元及接口、20 项 Chromium，含上述四项及本次入口和手机单栏验收。隔离报告见 `/private/tmp/codex-monitor-check-K2hCn0/playwright-report` 和 `/private/tmp/codex-monitor-check-75ibbf/playwright-report`。Safari、手机真机及生产部署待验证。
 
+## G104 Main Code／Main Node 全览主会话当前状态
+
+- 在 mac-mini 当前 `main` 的 `dfc7900` 上复现。旧版在子会话结束后再次显示历史「投递失败」，同时进展列显示最近一轮已完成。只读查询确认 runto-hrms 和 DSS 的最新主轮次均已完成。
+- 全览使用首次登记顺序确定最新派发批次，明确更新的主轮次可取代旧批次。仅会话 ID 的送达回执通过原工作空间和会话 ID 关联当前子会话。同批独立请求保留各自结果，详情、通知和托管仍可按原地址回查。旧账本用原轮次终态或明确拒绝补充时序，旧 Client 回退到原未确认列表。见 [ADR-050](decisions.md#adr-050-main-node-全览按工作空间逐步加载)。
+- mac-mini 的 `npm run check:quick` 通过生产构建、343 模块架构检查、3 项单元及接口和 4 项 Chromium。定向检查通过 21 项单元及接口和 27 项桌面及手机 Chromium，覆盖标签与行色切换、最新排队与待处理、历史失败回查、晚到回执、同批独立失败、取消、补发、旧账本和旧 Client。隔离报告见 `/private/tmp/codex-monitor-check-j1wni0/playwright-report`。生产全览、Safari 和手机真机待复验。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

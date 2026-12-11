@@ -8,10 +8,17 @@ import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   approvalReason, exactTurn, expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth,
   overviewUI, progressText, readOverviewScroll, setupLinkedOverview, setupScrollableOverview, titles,
-  verifyOverviewProgress, verifyProgressiveOverview,
+  verifyOverviewDeliveryRecovery, verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('linked overview updates the parent row after a later delivery and keeps failed records on desktop', async ({
+  page, local, monitor, signedIn: _signedIn,
+}) => {
+  test.setTimeout(55000);
+  await verifyOverviewDeliveryRecovery({ page, local, monitor }, false);
+});
 
 for (const width of [1340, 1120] as const) {
   test(`overview progress keeps two lines through refresh at ${width} CSS pixels`, async ({

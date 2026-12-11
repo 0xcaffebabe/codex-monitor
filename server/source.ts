@@ -163,7 +163,7 @@ export class CodexSource {
     signal: AbortSignal,
     { includeTargets, includeUnresolved, includeLastUserMessages }: {
       includeTargets?: boolean;
-      includeUnresolved?: boolean;
+      includeUnresolved?: boolean | 'current';
       includeLastUserMessages?: boolean;
     } = {},
   ) {
@@ -171,6 +171,7 @@ export class CodexSource {
     const targets: Record<string, [string, string][]> = {};
     const unresolved: Record<string, [string, string][]> = {};
     const lastUserMessages: Record<string, number> = {};
+    const latestTurns: Record<string, { turnId: string; startedAt: number }> = {};
     for (const session of await this.getMany(ids)) {
       signal.throwIfAborted();
       if (session.cwd !== project || session.subagent) continue;
@@ -182,16 +183,26 @@ export class CodexSource {
         const at = latestActivityTimestamp(summary?.lastUserMessageAt, historyUserMessageTime(this.databases, session));
         if (at) lastUserMessages[session.id] = at;
       }
+      const rolloutTurn = summary?.latestTurn;
+      const latestTurn = rolloutTurn && (!session.latestTurn || rolloutTurn.turnId === session.latestTurn) ? rolloutTurn :
+        session.latestTurn && session.turnStartedAt ? { turnId: session.latestTurn, startedAt: session.turnStartedAt } : undefined;
+      if (includeUnresolved === 'current' && latestTurn) latestTurns[session.id] = latestTurn;
       if (!summary) continue;
       counts[session.id] = summary.count;
       if (includeTargets && summary.targets) targets[session.id] = summary.targets;
-      if (includeUnresolved && summary.unresolved) unresolved[session.id] = summary.unresolved;
+      if (includeUnresolved && summary.unresolved) {
+        unresolved[session.id] = summary.unresolved.filter(({ originTurnId, observedAt }) =>
+          includeUnresolved !== 'current' || !latestTurn || originTurnId === latestTurn.turnId ||
+          !observedAt || observedAt >= latestTurn.startedAt,
+        ).map(({ request }) => request);
+      }
     }
     return {
       counts,
       targets: includeTargets ? targets : undefined,
       unresolved: includeUnresolved ? unresolved : undefined,
       lastUserMessages: includeLastUserMessages ? lastUserMessages : undefined,
+      ...(includeUnresolved === 'current' && { latestTurns }),
     };
   }
   usageSessions() {

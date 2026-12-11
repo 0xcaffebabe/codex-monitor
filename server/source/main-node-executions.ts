@@ -6,6 +6,7 @@ import {
   type MainNodeExecutionLink,
 } from '../../src/control-types.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
+import { latestActivityTimestamp } from '../normalize.js';
 import type { RolloutStore } from './rollouts.js';
 import { completeRolloutLines } from './rollout-lines.js';
 import type { InternalSession } from './session.js';
@@ -50,6 +51,7 @@ const event = z.object({
 });
 type Attempt = {
   originTurnId: string;
+  observedAt?: number;
   kind: 'create' | 'append';
   projectId?: string;
   sessionId?: string;
@@ -66,20 +68,32 @@ type Snapshot = RolloutVersion & {
   attempts: Map<string, Attempt>;
   limited: boolean;
   lastUserMessageAt?: number;
+  latestTurn?: { turnId: string; startedAt: number };
 };
 type ExecutionTargets = [workspaceId: string, sessionId: string][];
 type RequestAddress = [workspaceId: string, requestId: string];
+type UnresolvedAttempt = Pick<Attempt, 'originTurnId' | 'observedAt'> & { request: RequestAddress };
 type ExecutionSummary = {
   count: MainNodeExecutionCount;
   targets?: ExecutionTargets;
-  unresolved?: RequestAddress[];
+  unresolved?: UnresolvedAttempt[];
   lastUserMessageAt?: number;
+  latestTurn?: Snapshot['latestTurn'];
 };
+const turnStart = z.object({
+  type: z.literal('event_msg'),
+  timestamp: z.string(),
+  payload: z.object({
+    type: z.enum(['task_started', 'turn_started']), thread_id: z.uuid().optional(),
+    turn_id: z.string().min(1).max(200),
+  }),
+});
 
 function collect(snapshot: Snapshot, threadId: string, line: string, withinDeliveryLimit: boolean) {
   const delivery = withinDeliveryLimit && line.includes('"item_completed"') && line.includes('"McpToolCall"');
   const userMessage = line.includes('"user"') || /"user_?message"/iu.test(line);
-  if (!delivery && !userMessage) return;
+  const started = line.includes('"task_started"') || line.includes('"turn_started"');
+  if (!delivery && !userMessage && !started) return;
   let record: unknown;
   try {
     record = JSON.parse(line);
@@ -90,6 +104,14 @@ function collect(snapshot: Snapshot, threadId: string, line: string, withinDeliv
   } catch {
     return;
   }
+  if (started) {
+    const turn = turnStart.safeParse(record);
+    if (turn.success && (turn.data.payload.thread_id ?? threadId) === threadId) {
+      const at = latestActivityTimestamp(Date.parse(turn.data.timestamp));
+      if (at && at > (snapshot.latestTurn?.startedAt ?? 0))
+        snapshot.latestTurn = { turnId: turn.data.payload.turn_id, startedAt: at };
+    }
+  }
   if (!delivery) return;
   const parsed = event.safeParse(record);
   if (!parsed.success || parsed.data.payload.thread_id !== threadId) return;
@@ -97,6 +119,7 @@ function collect(snapshot: Snapshot, threadId: string, line: string, withinDeliv
   const input = item.arguments;
   const result = item.result.structuredContent;
   if (input.workspaceId !== result.workspaceId || input.requestId !== result.requestId) return;
+  const observedAt = latestActivityTimestamp(Date.parse(parsed.data.timestamp ?? ''));
 
   const key = `${input.workspaceId}:${input.requestId}`;
   let attempt = snapshot.attempts.get(key);
@@ -115,7 +138,7 @@ function collect(snapshot: Snapshot, threadId: string, line: string, withinDeliv
           : attempt.sessionId !== input.sessionId))
     )
       return;
-    attempt ??= { kind, originTurnId, projectId: input.projectId, sessionId: input.sessionId };
+    attempt ??= { kind, originTurnId, projectId: input.projectId, sessionId: input.sessionId, observedAt };
   }
   if (result.mode && (result.mode === 'create') !== (attempt.kind === 'create')) return;
   if (attempt.sessionId && result.sessionId && attempt.sessionId !== result.sessionId) return;
@@ -128,12 +151,11 @@ function collect(snapshot: Snapshot, threadId: string, line: string, withinDeliv
   snapshot.attempts.set(key, attempt);
   attempt.sessionId ??= result.sessionId;
   if (result.state === 'succeeded' && result.sessionId) {
-    const stamp = Date.parse(parsed.data.timestamp ?? '');
     attempt.delivery = {
       workspaceId: input.workspaceId,
       sessionId: result.sessionId,
       originTurnId: attempt.originTurnId,
-      dispatchedAt: result.acceptedAt ?? (Number.isFinite(stamp) ? Math.max(0, stamp) : 0),
+      dispatchedAt: result.acceptedAt ?? observedAt ?? 0,
     };
   }
 }
@@ -220,6 +242,7 @@ export class MainNodeExecutionReader {
         targets: includeTargets ? executionTargets(links) : undefined,
         unresolved: includeUnresolved ? unresolved : undefined,
         lastUserMessageAt: snapshot.lastUserMessageAt,
+        latestTurn: snapshot.latestTurn,
       };
     });
   }
@@ -270,11 +293,14 @@ export class MainNodeExecutionReader {
     if (this.cache.size >= MAX_SESSIONS) this.cache.delete(this.cache.keys().next().value!);
     this.cache.set(id, snapshot);
     const links = groupDeliveries(snapshot.attempts);
-    const unresolved: RequestAddress[] = [];
+    const unresolved: UnresolvedAttempt[] = [];
     for (const [request, attempt] of snapshot.attempts) {
       if (!attempt.delivery) {
         const split = request.indexOf(':');
-        unresolved.push([request.slice(0, split), request.slice(split + 1)]);
+        unresolved.push({
+          request: [request.slice(0, split), request.slice(split + 1)],
+          originTurnId: attempt.originTurnId, observedAt: attempt.observedAt,
+        });
       }
     }
     const count = { count: links.length, limited: snapshot.limited || snapshot.offset < size };
@@ -289,6 +315,7 @@ export class MainNodeExecutionReader {
         targets,
         unresolved: unresolved.length <= MAX_CACHED_TARGETS_PER_SESSION ? unresolved : undefined,
         lastUserMessageAt: snapshot.lastUserMessageAt,
+        latestTurn: snapshot.latestTurn,
       },
     });
     return { snapshot, links, count, unresolved };

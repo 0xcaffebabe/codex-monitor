@@ -14,6 +14,8 @@ export type OverviewDispatch = {
   parentId: string;
   originSessionId?: string;
   originTurnId: string;
+  dispatchTimeUpperBound?: number;
+  retryOf?: string;
   managing?: boolean;
   owner?: WorkspaceTurn;
   result: TurnWaitResult;

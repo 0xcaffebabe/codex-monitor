@@ -5,10 +5,17 @@ import { verifySlowLinkedDetail } from './main-node-linked-latency-fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, longGoalObjective, overviewUI, progressText, setupLinkedOverview, titles,
-  readOverviewScroll, setupScrollableOverview, verifyOverviewProgress, verifyProgressiveOverview,
+  readOverviewScroll, setupScrollableOverview, verifyOverviewDeliveryRecovery, verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('linked overview updates the parent row after a later delivery and keeps failed records on mobile', async ({
+  page, local, monitor, signedIn: _signedIn,
+}) => {
+  test.setTimeout(55000);
+  await verifyOverviewDeliveryRecovery({ page, local, monitor }, true);
+});
 
 test('recent session detail opens across a slow workspace on mobile', async ({
   page, local, monitor, signedIn: _signedIn,

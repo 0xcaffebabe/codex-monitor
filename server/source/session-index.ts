@@ -1,7 +1,7 @@
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Overview, SessionStatus } from '../../src/types.js';
-import { textOf } from '../normalize.js';
+import { latestActivityTimestamp, textOf } from '../normalize.js';
 import type { SourceDatabases } from './databases.js';
 import { RolloutStore } from './rollouts.js';
 import { scanSessions } from './session-files.js';
@@ -124,6 +124,7 @@ export class SessionIndex {
             statusSource: turn ? 'history' : 'rollout',
             parentId,
             latestTurn: turn?.turn_id as string | undefined,
+            turnStartedAt: latestActivityTimestamp(Number(turn?.started_at) * 1000),
             file: String(r.rollout_path),
             historyMode: String(r.history_mode),
             subagent: String(r.source).includes('subagent') || !!r.agent_role,

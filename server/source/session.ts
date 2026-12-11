@@ -7,8 +7,9 @@ export type InternalSession = Session & {
   historyMode: string;
   subagent: boolean;
   reasoningEffort?: string;
+  turnStartedAt?: number;
 };
 export function publicSession(s: InternalSession): Session {
-  const { file, historyMode, subagent, reasoningEffort, ...result } = s;
+  const { file, historyMode, subagent, reasoningEffort, turnStartedAt, ...result } = s;
   return result;
 }

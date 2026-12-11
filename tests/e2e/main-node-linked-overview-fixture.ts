@@ -154,6 +154,77 @@ export function overviewUI(page: Page) {
   };
 }
 
+export async function verifyOverviewDeliveryRecovery(
+  { page, local, monitor }: Pick<Fixtures, 'page' | 'local' | 'monitor'>,
+  mobile: boolean,
+) {
+  await page.setViewportSize(mobile ? { width: 390, height: 844 } : { width: 1340, height: 820 });
+  const { runner, failedRequest, failedSessionId } = await setupLinkedOverview(
+    { page, local, monitor }, mobile ? '/main-node' : '/main-code',
+  );
+  const { mainNodeTasks: tasks, turnWaits: waits } = monitor.service.notifications;
+  const track = monitor.service.auth.db.prepare('INSERT INTO turn_wait_requests (workspace_id,request_id) VALUES (?,?)');
+  const origin = { workspaceId: local.id, sessionId: failedSessionId, turnId: originTurn };
+  const now = Date.now();
+  local.data.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+    .run(origin.sessionId, origin.turnId, 1, 'completed', Math.floor(now / 1000) - 30, Math.floor(now / 1000));
+  const late = { workspaceId: failedRequest.workspaceId, requestId: randomUUID() };
+  expect(tasks!.begin(origin, late)).toBe(true);
+  track.run(late.workspaceId, late.requestId);
+  appendExecutions(local.data.home, origin.sessionId, executionEvent(late.workspaceId, {
+    source: origin.sessionId, requestId: late.requestId, turn: origin.turnId, state: 'unknown',
+  }));
+
+  const overview = overviewUI(page);
+  await overview.open();
+  const parent = overview.row(titles.failedDelivery);
+  const expectStatus = async (status: string, label: string, color: string) => {
+    await expect(parent.locator('.linked-overview-meta').getByText(label, { exact: true })).toBeVisible();
+    await expect(parent).toHaveAttribute('data-row-status', status);
+    const expected = await parent.locator('td').first().evaluate((cell, variable) => {
+      const sample = document.createElement('span');
+      sample.style.backgroundColor = `var(${variable})`;
+      cell.append(sample);
+      const value = getComputedStyle(sample).backgroundColor;
+      sample.remove();
+      return value;
+    }, color);
+    await expect(parent).toHaveCSS('background-color', expected);
+  };
+  await expectStatus('failed', '投递失败', '--danger-bg');
+
+  const next = { ...origin, turnId: 'recovery-turn' };
+  const delivery = { workspaceId: runner.id, requestId: randomUUID() };
+  expect(tasks!.begin(next, delivery)).toBe(true);
+  track.run(delivery.workspaceId, delivery.requestId);
+  expect(waits!.recordDelivery(delivery.workspaceId, { requestId: delivery.requestId, state: 'queued' })).toBe(true);
+  await expectStatus('waiting', '1 条消息排队中', '--warning-bg');
+  await expect(parent.getByText('投递失败', { exact: true })).toHaveCount(0);
+  const receipt = { requestId: delivery.requestId, sessionId: ids.modern };
+  expect(waits!.recordDelivery(delivery.workspaceId, { ...receipt, state: 'succeeded' })).toBe(true);
+  await expectStatus('running', '进行中', '--success-bg');
+  await expect(parent.getByText('投递失败', { exact: true })).toHaveCount(0);
+  await expect(parent.getByText('投递待确认', { exact: true })).toHaveCount(0);
+
+  // The earlier request settles after the successful request was registered and delivered.
+  expect(waits!.recordDelivery(late.workspaceId, { requestId: late.requestId, state: 'failed' })).toBe(true);
+  runner.data.hist.prepare("UPDATE thread_turns SET status='completed', completed_at=? WHERE thread_id=?")
+    .run(Math.floor(Date.now() / 1000), ids.modern);
+  local.data.hist.prepare('INSERT INTO thread_turns VALUES(?,?,?,?,?,?)')
+    .run(next.sessionId, next.turnId, 2, 'completed', Math.floor(now / 1000), Math.floor(Date.now() / 1000));
+  await expectStatus('completed', '已完成', '--surface2');
+  await expect(parent.getByText('投递失败', { exact: true })).toHaveCount(0);
+
+  await parent.getByRole('button', { name: titles.failedDelivery, exact: true }).click();
+  const controls = mobile ? overview.dialog.getByRole('navigation', { name: '任务导航' }) : overview.detail;
+  await controls.getByRole('button', { name: '子会话', exact: true }).click();
+  const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
+  for (const { requestId } of [failedRequest, late]) {
+    await expect(records.getByRole('listitem').filter({ hasText: requestId })).toContainText('投递失败');
+  }
+  await expect(records.getByText(titles.running, { exact: true })).toBeVisible();
+}
+
 function runningSession(data: ReturnType<typeof fixture>, title: string, at: number) {
   const id = randomUUID();
   const project = path.join(data.root, 'project');

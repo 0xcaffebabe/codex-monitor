@@ -62,7 +62,7 @@ const countQuery = idsQuery.extend({ includeActivity: z.literal('1').optional() 
 const sourceCountQuery = idsQuery.extend({
   project,
   includeTargets: z.literal('1').optional(),
-  includeUnresolved: z.literal('1').optional(),
+  includeUnresolved: z.enum(['1', 'current']).optional(),
   includeLastUserMessages: z.literal('1').optional(),
 });
 const targetBatchQuery = idsQuery.extend({
@@ -87,6 +87,9 @@ const sourceCounts = z.strictObject({
   ),
   targets: z.record(validSessionId, z.array(address).max(4096)).optional(),
   unresolved: z.record(validSessionId, z.array(address).max(4096)).optional(),
+  latestTurns: z.record(validSessionId, z.strictObject({
+    turnId: z.string().min(1).max(200), startedAt: z.number().positive().max(8.64e15),
+  })).optional(),
   lastUserMessages: z.record(validSessionId, z.number().positive().max(8.64e15)).optional(),
 });
 type BindingOptions = {
@@ -218,7 +221,7 @@ export function installWorkspaceExecutionRoutes(
       return source.mainNodeExecutionBatch(
         query.data.ids, query.data.project, signal, {
           includeTargets: !!query.data.includeTargets,
-          includeUnresolved: !!query.data.includeUnresolved,
+          includeUnresolved: query.data.includeUnresolved === 'current' ? 'current' : !!query.data.includeUnresolved,
           includeLastUserMessages: !!query.data.includeLastUserMessages,
         },
       );
@@ -564,9 +567,11 @@ export function installMainNodeExecutionRoute(
     const counts: Record<string, MainNodeExecutionCount> = {};
     const targets: Record<string, ExecutionAddress[]> = {};
     const unresolved: Record<string, ExecutionAddress[]> = {};
+    const latestTurns: NonNullable<ExecutionBindings['latestTurns']> = {};
     const lastUserMessages: Record<string, number> = {};
+    let unresolvedMode: 'current' | '1' | undefined = includeUnresolved ? 'current' : undefined;
     const result = (state: ExecutionBindings['state']) => ({
-      bindings: { state, counts, targets, unresolved },
+      bindings: { state, counts, targets, unresolved, latestTurns },
       lastUserMessages,
     });
     if (!workspace) return result('source-unavailable');
@@ -575,7 +580,7 @@ export function installMainNodeExecutionRoute(
     const read = async (batch: string[]): Promise<MainNodeExecutionCounts['state']> => {
       const query = new URLSearchParams({ project: saved.projectPath, ids: batch.join(',') });
       if (includeTargets) query.set('includeTargets', '1');
-      if (includeUnresolved) query.set('includeUnresolved', '1');
+      if (unresolvedMode) query.set('includeUnresolved', unresolvedMode);
       if (includeLastUserMessages) query.set('includeLastUserMessages', '1');
       const response = await gateway.requestJson(
         saved.workspaceId, authorize, 'GET', `${countRoute}?${query}`, undefined, signal,
@@ -583,12 +588,16 @@ export function installMainNodeExecutionRoute(
       confirm();
       if (!sourceWorkspace()?.online) return 'source-offline';
       if (response.status === 404) return 'source-upgrade';
+      if (response.status === 400 && unresolvedMode === 'current') {
+        unresolvedMode = '1';
+        return read(batch);
+      }
       if (response.status === 400 && includeLastUserMessages) {
         includeLastUserMessages = false;
         return read(batch);
       }
-      if (response.status === 400 && includeUnresolved) {
-        includeUnresolved = false;
+      if (response.status === 400 && unresolvedMode) {
+        unresolvedMode = undefined;
         return read(batch);
       }
       if (response.status === 400 && includeTargets) {
@@ -607,6 +616,7 @@ export function installMainNodeExecutionRoute(
         if (parsed.data.counts[id]) counts[id] = parsed.data.counts[id];
         if (parsed.data.targets?.[id]) targets[id] = parsed.data.targets[id];
         if (parsed.data.unresolved?.[id]) unresolved[id] = parsed.data.unresolved[id];
+        if (parsed.data.latestTurns?.[id]) latestTurns[id] = parsed.data.latestTurns[id];
         const lastUserMessage = parsed.data.lastUserMessages?.[id];
         if (lastUserMessage !== undefined) lastUserMessages[id] = lastUserMessage;
       }
