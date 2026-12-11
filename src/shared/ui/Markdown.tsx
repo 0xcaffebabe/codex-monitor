@@ -1,5 +1,5 @@
 import { ArrowUpRight, Check, CircleAlert, Copy, FileText } from 'lucide-react';
-import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
+import { createContext, memo, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import ReactMarkdown, { type Components, type ExtraProps } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { copyText } from '../clipboard';
@@ -7,6 +7,7 @@ import { copyText } from '../clipboard';
 type ImageRenderer = (offset: number | undefined, alt: string) => ReactNode;
 type FileRenderer = (offset: number | undefined, children: ReactNode) => ReactNode;
 const MarkdownRenderers = createContext<{ renderImage?: ImageRenderer; renderFile?: FileRenderer }>({});
+const remarkPlugins = [remarkGfm];
 
 function MarkdownImage({ node, alt }: ExtraProps & { alt?: string }) {
   const { renderImage } = useContext(MarkdownRenderers);
@@ -78,6 +79,24 @@ const components: Components = {
   ),
 };
 
+// Unwrap block elements so the preview participates in one clamped inline flow.
+const previewElements = ['a', 'br', 'code', 'del', 'em', 'img', 'li', 'strong'];
+const previewComponents: Components = {
+  a: MarkdownLink,
+  br: () => ' ',
+  img: ({ alt }) => alt ?? '',
+  li: ({ children }) => <>• {children}</>,
+};
+
+export const MarkdownPreview = memo(function MarkdownPreview({ text }: { text: string }) {
+  return (
+    <ReactMarkdown remarkPlugins={remarkPlugins} components={previewComponents}
+      allowedElements={previewElements} unwrapDisallowed skipHtml>
+      {text}
+    </ReactMarkdown>
+  );
+});
+
 export function Markdown({ text, renderImage, renderFile }: {
   text: string;
   renderImage?: ImageRenderer;
@@ -86,7 +105,7 @@ export function Markdown({ text, renderImage, renderFile }: {
   return (
     <div className="markdown">
       <MarkdownRenderers.Provider value={{ renderImage, renderFile }}>
-        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
+        <ReactMarkdown remarkPlugins={remarkPlugins} components={components}>
           {text}
         </ReactMarkdown>
       </MarkdownRenderers.Provider>

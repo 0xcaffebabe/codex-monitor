@@ -11,7 +11,7 @@ import { MonitorClient } from '../server/client/connection.js';
 import { requestGuard } from '../server/http/security.js';
 import { createMonitorServer } from '../server/server-app.js';
 import { CodexSource } from '../server/source.js';
-import { mainNodeOverviewTurnKey, type MainNodeExecutions, type MainNodeOverviewBase,
+import { mainNodeExecutionPreview, mainNodeOverviewTurnKey, type MainNodeExecutions, type MainNodeOverviewBase,
   type MainNodeOverviewProgress, type MainNodeOverviewWorkspace, type MainNodeSettings } from '../src/control-types.js';
 import { FixtureDesktop, projectId } from './control-fixture.js';
 import {
@@ -233,7 +233,10 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const targetUpdatedAt = Date.now() - 120_000 + 0.25;
   const parentUpdatedAt = Date.now() - 30_000;
   const targetSummary = { title: '更新任务台布局', project: 'codex-monitor', status: 'running' };
-  const latestActivity = { text: '正在核对目标工作空间。', occurredAt: Date.now() };
+  const markdown = '正在核对**目标工作空间**。\n\n- 检查 `npm test`\n- [查看报告][report]\n\n' +
+    '正在等待各节点的结果。'.repeat(30) + '\n\n[report]: https://example.test/report';
+  const latestActivity = { text: mainNodeExecutionPreview(markdown), occurredAt: Date.now() };
+  const overviewActivity = { ...latestActivity, markdown };
   const context = { usedTokens: 48_000, limitTokens: 120_000, percent: 40 };
   main.state.prepare('UPDATE threads SET cwd=?,updated_at_ms=? WHERE id=?')
     .run(sourceProject, parentUpdatedAt, ids.modern);
@@ -248,7 +251,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
     .prepare('UPDATE threads SET cwd=?,title=?,updated_at_ms=? WHERE id=?')
     .run(path.join(worker.root, 'codex-monitor'), targetSummary.title, targetUpdatedAt, ids.modern);
   worker.hist.prepare('UPDATE thread_items SET item_json=?,created_at_ms=? WHERE thread_id=? AND item_id=?')
-    .run(JSON.stringify({ type: 'agentMessage', phase: 'commentary', text: latestActivity.text }), latestActivity.occurredAt, ids.modern, 'agent-1');
+    .run(JSON.stringify({ type: 'agentMessage', phase: 'commentary', text: markdown }), latestActivity.occurredAt, ids.modern, 'agent-1');
   const contextAt = appendContextUsage(worker.home, ids.modern, context.usedTokens, context.limitTokens);
   const config = {
     ...main.config,
@@ -393,6 +396,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   const detail = await (await get(`/api/workspaces/${to.workspace.id}/sessions/${ids.modern}`)).json();
   assert.equal(detail.context.percent, context.percent);
   assert.equal(detail.context.updatedAt, contextAt);
+  assert.equal(detail.events.find(({ id }: { id: string }) => id === 'agent-1')?.text, markdown);
 
   const attentionRoute = `/api/workspaces/${to.workspace.id}/sessions/${ids.modern}/attention`;
   const question = { text: '确认发布方式', options: ['创建 PR', '直接推送'] };
@@ -438,7 +442,7 @@ test('Main Node execution API enforces the configured source and obtains a scope
   });
   assert.equal(sessionProgress.status, 200);
   const sessionProgressData = await sessionProgress.json() as MainNodeOverviewProgress;
-  assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestActivity, latestActivity);
+  assert.deepEqual(sessionProgressData.sessions?.[ids.modern]?.latestActivity, overviewActivity);
   assert.equal(sessionProgressData.sessions?.[ids.modern]?.latestProcess?.tools, 2);
   assert.equal((await get(`/api/workspaces/${to.workspace.id}/sessions/main-node/execution-turns?turns=${ids.modern}:turn-1`)).status, 404);
   recordFixtureDispatch(monitor,
@@ -559,12 +563,19 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal(progressResponse.status, 200);
   const progress = await progressResponse.json() as MainNodeOverviewProgress;
   assert.deepEqual(progressReads, [
-    `/api/sessions/main-node/execution-targets?ids=${ids.modern}&includeLatestActivity=1&includeLatestProcess=1&includeProcessTime=1`,
+    `/api/sessions/main-node/execution-targets?ids=${ids.modern}&includeLatestActivity=markdown&includeLatestProcess=1&includeProcessTime=1`,
   ]);
-  assert.deepEqual(progress.sessions?.[ids.modern]?.latestActivity, latestActivity);
+  assert.deepEqual(progress.sessions?.[ids.modern]?.latestActivity, overviewActivity);
   assert.equal(progress.sessions?.[ids.modern]?.latestProcess?.tools, 2);
   assert.ok(progress.sessions?.[ids.modern]?.latestProcess?.timeRange);
   assert.deepEqual(progress.parents, {});
+  const legacyMarkdown = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[3].includes('includeLatestActivity=markdown') ? Promise.resolve({ status: 400, body: {} }) : forward(...args),
+  );
+  const plainProgress = await (await readProgress([ids.modern])).json() as MainNodeOverviewProgress;
+  legacyMarkdown.mock.restore();
+  assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestActivity, latestActivity);
+  assert.deepEqual(plainProgress.sessions?.[ids.modern]?.latestProcess, progress.sessions?.[ids.modern]?.latestProcess);
   const runningParents = parents + '?status=running';
   const latestTurn = randomUUID();
   const now = Math.floor(Date.now() / 1000);

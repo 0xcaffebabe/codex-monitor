@@ -2,7 +2,7 @@ import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, overviewUI, progressText, setupLinkedOverview, titles,
-  verifyProgressiveOverview,
+  verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 
@@ -39,6 +39,13 @@ async function expectDetailDock(
 }
 
 for (const width of [320, 390] as const) {
+  test(`overview progress keeps two lines through refresh at ${width} CSS pixels`, async ({
+    page, local, monitor, signedIn: _signedIn,
+  }, info) => {
+    test.setTimeout(50000);
+    await verifyOverviewProgress({ page, local, monitor }, info, width);
+  });
+
   test(`Main Node retains workspace rows and retries a timed-out refresh at ${width} CSS pixels`, async ({
     page, local, monitor, signedIn: _signedIn,
   }, info) => {

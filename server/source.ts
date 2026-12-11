@@ -83,8 +83,8 @@ export class CodexSource {
     const session = await this.mainNodeExecutionSession(id, project);
     if (session) return this.executionReader.read(session, offset, includeDispatches);
   }
-  mainNodeLatestActivity(session: InternalSession, signal: AbortSignal) {
-    return this.executionActivityReader.read(session, signal);
+  mainNodeLatestActivity(session: InternalSession, signal: AbortSignal, includeMarkdown = false) {
+    return this.executionActivityReader.read(session, signal, includeMarkdown);
   }
   async mainNodeLatestProcess(session: InternalSession, signal: AbortSignal, turnId?: string) {
     let page = await this.readTimelinePage(session, undefined, 64, true, turnId);

@@ -43,6 +43,7 @@ export type MainNodeMergeReceipt = MainNodeMergeRequest & {
 export const MAIN_NODE_EXECUTION_PAGE_SIZE = 10;
 export const MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE = 60;
 export const MAIN_NODE_EXECUTION_PREVIEW_LENGTH = 240;
+export const MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT = 4096;
 
 export function mainNodeExecutionPreview(text: string) {
   const line = text.replace(/\s+/gu, ' ').trim();
@@ -70,7 +71,7 @@ export type MainNodeDispatchReference = {
   turnId?: string;
 };
 
-export type MainNodeLatestActivity = { text: string; occurredAt: number };
+export type MainNodeLatestActivity = { text: string; occurredAt: number; markdown?: string };
 
 export type MainNodeExecutionTurn = import('./types').SessionTurnActivity & {
   latestActivity?: MainNodeLatestActivity;
@@ -198,7 +199,7 @@ export type MainNodeOverviewGroup = MainNodeOverviewParent & {
   pendingCount: number;
   runningCount: number;
   matchedChild: boolean;
-  progress?: string;
+  progress?: MainNodeLatestActivity;
   latestProcess?: import('./types').TimelineActivitySummary;
 };
 export type MainNodeOverviewPage = {

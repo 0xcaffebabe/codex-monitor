@@ -6,10 +6,19 @@ import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   approvalReason, exactTurn, expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth,
-  overviewUI, progressText, setupLinkedOverview, titles, verifyProgressiveOverview,
+  overviewUI, progressText, setupLinkedOverview, titles, verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+for (const width of [1340, 1120] as const) {
+  test(`overview progress keeps two lines through refresh at ${width} CSS pixels`, async ({
+    page, local, monitor, signedIn: _signedIn,
+  }, info) => {
+    test.setTimeout(50000);
+    await verifyOverviewProgress({ page, local, monitor }, info, width);
+  });
+}
 
 test('Main Code progressively loads and refreshes workspace rows at 1340 CSS pixels', async ({
   page, local, monitor, signedIn: _signedIn,

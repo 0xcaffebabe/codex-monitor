@@ -5,6 +5,7 @@ import {
   MAIN_NODE_EXECUTION_COUNT_BATCH_SIZE,
   MAIN_NODE_EXECUTION_PAGE_SIZE,
   MAIN_NODE_EXECUTION_PREVIEW_LENGTH,
+  MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT,
   MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE,
   mainNodeExecutionPreview,
   mainNodeSessionPresentation,
@@ -67,7 +68,7 @@ const sourceCountQuery = idsQuery.extend({
 const targetBatchQuery = idsQuery.extend({
   includeProject: z.literal('1').optional(),
   includeSummary: z.literal('1').optional(),
-  includeLatestActivity: z.literal('1').optional(),
+  includeLatestActivity: z.enum(['1', 'markdown']).optional(),
   includeLatestProcess: z.literal('1').optional(),
   includeProcessTime: z.literal('1').optional(),
 });
@@ -132,10 +133,11 @@ const sessionStatus = z.enum([
 const targetUpdatedAt = z.number().positive().max(8.64e15).optional().catch(undefined);
 const targetActivity = z.strictObject({ status: sessionStatus, updatedAt: targetUpdatedAt });
 const projectName = z.string().max(1000);
-const latestActivity = z.strictObject({
+const activitySummary = z.strictObject({
   text: z.string().trim().min(1).max(2 * MAIN_NODE_EXECUTION_PREVIEW_LENGTH).transform(mainNodeExecutionPreview),
   occurredAt: z.number().positive().max(8.64e15),
-}).optional().catch(undefined);
+});
+const latestActivity = activitySummary.optional().catch(undefined);
 const targetContext = z.strictObject({
   usedTokens: z.number().nonnegative(),
   limitTokens: z.number().positive(),
@@ -160,7 +162,9 @@ const batchTarget = targetActivity.extend({
   project: projectName.optional().catch(undefined),
   title: z.string().max(500).optional(),
   archived: z.boolean().optional(),
-  latestActivity,
+  latestActivity: activitySummary.extend({
+    markdown: z.string().max(MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT).refine((text) => /\S/u.test(text)).optional().catch(undefined),
+  }).optional().catch(undefined),
   latestProcess: processSummary,
 });
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
@@ -238,7 +242,7 @@ export function installWorkspaceExecutionRoutes(
           signal.throwIfAborted();
           await Promise.all(batch.map(async (session) => {
             const [latestActivity, latestProcess] = await Promise.all([
-              includeLatestActivity ? source.mainNodeLatestActivity(session, signal) : undefined,
+              includeLatestActivity ? source.mainNodeLatestActivity(session, signal, includeLatestActivity === 'markdown') : undefined,
               includeLatestProcess ? source.mainNodeLatestProcess(session, signal).catch(() => undefined) : undefined,
             ]);
             activity.set(session.id, { latestActivity, latestProcess: executionProcessResponse(latestProcess, !!includeProcessTime) });
@@ -388,11 +392,15 @@ async function readExecutionTargets(
       if (mode === 'projects') query.set('includeProject', '1');
       if (mode === 'summary') query.set('includeSummary', '1');
       if (mode === 'progress') {
-        query.set('includeLatestActivity', '1');
+        query.set('includeLatestActivity', 'markdown');
         query.set('includeLatestProcess', '1');
         query.set('includeProcessTime', '1');
       }
       let response = await read();
+      if (mode === 'progress' && response.status === 400) {
+        query.set('includeLatestActivity', '1');
+        response = await read();
+      }
       if (mode === 'progress' && response.status === 400) {
         query.delete('includeProcessTime');
         response = await read();

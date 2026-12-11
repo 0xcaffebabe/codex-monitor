@@ -122,7 +122,7 @@ export function withMainNodeOverviewProgress(
   return { ...page, groups: page.groups.map((group) => {
     const parent = progress.get(source)?.value?.parents[group.parent.id];
     return {
-      ...group, progress: parent?.latestActivity?.text, latestProcess: parent?.latestProcess,
+      ...group, progress: parent?.latestActivity, latestProcess: parent?.latestProcess,
       children: group.children.map((child) => {
         const { workspaceId, sessionId, target } = child;
         const sessionProgress = progress.get(workspaceId)?.value?.sessions?.[sessionId];

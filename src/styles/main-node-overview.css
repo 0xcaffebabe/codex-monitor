@@ -287,11 +287,28 @@
   color: var(--muted);
 }
 
-.linked-overview-progress > span {
-  display: block;
+.linked-overview-progress-text {
+  display: -webkit-box;
+  block-size: 2lh;
   overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow: clip;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.linked-overview-progress-text code {
+  padding-inline: 0.2em;
+  border-radius: 3px;
+  background: var(--code);
+  font-family: var(--font-mono);
+  font-size: 0.95em;
+}
+
+.linked-overview-progress-text a svg {
+  margin-inline-start: 1px;
+  vertical-align: -0.15em;
 }
 
 .linked-overview-process {
@@ -384,7 +401,7 @@
   .linked-overview-table thead { display: none; }
   .linked-overview-table tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) calc(5 * var(--font-meta));
     padding: 6px 12px 7px;
     gap: 3px 8px;
     border-bottom: 1px solid var(--line);
@@ -414,6 +431,7 @@
     grid-area: 1 / 2;
     align-self: start;
     margin-block-start: 6px;
+    white-space: nowrap;
   }
   .linked-overview-table .linked-overview-child { position: relative; padding-inline-start: 42px; }
   .linked-overview-table .linked-overview-child-filters td { grid-column: 1 / -1; padding: 0 0 0 30px; }

@@ -1,5 +1,7 @@
 import { stat } from 'node:fs/promises';
-import { mainNodeExecutionPreview, type MainNodeLatestActivity } from '../../src/control-types.js';
+import {
+  MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT, mainNodeExecutionPreview, type MainNodeLatestActivity,
+} from '../../src/control-types.js';
 import { browserCompletionTitle, type TimelineEvent } from '../../src/types.js';
 import { createKeyedExecutor } from '../keyed-executor.js';
 import type { SourceDatabases } from './databases.js';
@@ -45,7 +47,14 @@ function activityOf(phase: unknown, content: unknown, occurredAt: number) {
         : '';
   if (browserCompletionTitle({ kind: 'assistant', phase, text: raw })) return;
   const text = mainNodeExecutionPreview(raw);
-  if (text) return { text, occurredAt };
+  if (text) return {
+    text, occurredAt,
+    markdown: raw.slice(0, MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT).replace(/[\uD800-\uDBFF]$/u, ''),
+  };
+}
+
+function plainActivity(activity?: MainNodeLatestActivity) {
+  if (activity) return { text: activity.text, occurredAt: activity.occurredAt };
 }
 
 export function turnExecutionProgress(events: readonly TimelineEvent[]) {
@@ -53,7 +62,7 @@ export function turnExecutionProgress(events: readonly TimelineEvent[]) {
     const event = events[index];
     if (event.kind !== 'assistant') continue;
     const progress = activityOf(event.phase, event.text, event.timestamp);
-    if (progress) return progress;
+    if (progress) return plainActivity(progress);
   }
 }
 
@@ -101,22 +110,24 @@ export class ExecutionActivityReader {
     private rollouts: Pick<RolloutStore, 'safeFile'>,
   ) {}
 
-  async read(session: InternalSession, signal: AbortSignal) {
-    const rollout = await this.readInOrder(session.id, () =>
+  async read(session: InternalSession, signal: AbortSignal, includeMarkdown: boolean): Promise<MainNodeLatestActivity | undefined> {
+    let activity = await this.readInOrder(session.id, () =>
       this.readRollout(session, signal),
     ).catch(() => undefined);
-    if (session.historyMode === 'legacy' || signal.aborted) return rollout;
-    // Read before persistence can move a realtime item into history.
-    const realtime = this.readHistory('thread_realtime_items', session.id);
-    const saved = this.readHistory('thread_items', session.id);
-    return latest(latest(rollout, saved), realtime);
+    if (session.historyMode !== 'legacy' && !signal.aborted) {
+      // Read before persistence can move a realtime item into history.
+      const realtime = this.readHistory('thread_realtime_items', session.id);
+      const saved = this.readHistory('thread_items', session.id);
+      activity = latest(latest(activity, saved), realtime);
+    }
+    return includeMarkdown ? activity : plainActivity(activity);
   }
 
   readTurn(session: InternalSession, turnId: string) {
     if (session.historyMode === 'legacy') return;
     const realtime = this.readHistory('thread_realtime_items', session.id, turnId);
     const saved = this.readHistory('thread_items', session.id, turnId);
-    return latest(saved, realtime);
+    return plainActivity(latest(saved, realtime));
   }
 
   private readHistory(table: 'thread_items' | 'thread_realtime_items', id: string, turnId?: string) {

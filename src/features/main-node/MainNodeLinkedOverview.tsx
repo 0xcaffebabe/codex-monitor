@@ -2,6 +2,7 @@ import { Activity, ChevronDown, ChevronRight, CircleAlert, Columns2, LoaderCircl
 import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import {
   mainNodeSessionPresentation,
+  type MainNodeLatestActivity,
   type MainNodeOverviewBlocker,
   type MainNodeOverviewChild,
   type MainNodeOverviewFilter,
@@ -11,6 +12,7 @@ import {
 } from '../../control-types';
 import { date, relative } from '../../shared/format';
 import { ActivityTimeRange } from '../../shared/ui/ActivityTimeRange';
+import { MarkdownPreview } from '../../shared/ui/Markdown';
 import { Popover } from '../../shared/ui/Popover';
 import { Status, type DisplayStatus } from '../../shared/ui/Status';
 import type { TimelineActivitySummary, User } from '../../types';
@@ -381,14 +383,18 @@ function RecentActivity({ value }: { value?: number }) {
 }
 
 function OverviewCells({ progress, process, updatedAt, onOpen }: {
-  progress: string; updatedAt?: number;
+  progress: MainNodeLatestActivity | string; updatedAt?: number;
   process?: TimelineActivitySummary;
   onOpen: (anchor: HTMLButtonElement, eventId: string) => void;
 }) {
+  const text = typeof progress === 'string' ? progress : progress.text;
+  const markdown = typeof progress === 'string' ? undefined : progress.markdown;
   return (
     <>
       <td role="cell" className="linked-overview-progress">
-        <span title={progress}>{progress}</span>
+        <div className="linked-overview-progress-text" title={text}>
+          {markdown ? <MarkdownPreview text={markdown} /> : text}
+        </div>
         {process && (
           <button type="button" className="linked-overview-process"
             onClick={(event) => onOpen(event.currentTarget, process.eventId)}>
@@ -481,7 +487,7 @@ function ChildRow({ child, selected, onOpen }: {
   const unavailable = target.state === 'available' ? undefined : targetStates[target.state];
   const title = session?.title || (session ? '未命名会话' : `目标会话 ${sessionId.slice(0, 8)}`);
   const delivery = executionDeliveryLabel(binding);
-  const progress = session?.latestActivity?.text || unavailable ||
+  const progress = session?.latestActivity || unavailable ||
     (session ? statusProgress[session.status] : '等待同步会话状态');
   const { label: location } = childLocation(child);
   return (

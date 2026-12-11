@@ -195,6 +195,112 @@ export async function expectOverviewRowLayout(row: Locator) {
   expect(layout).toMatchObject({ metadataBelowTitle: true, activityAtRight: true });
 }
 
+export async function verifyOverviewProgress(
+  { page, local, monitor }: Pick<Fixtures, 'page' | 'local' | 'monitor'>,
+  info: TestInfo,
+  width: 1340 | 1120 | 390 | 320,
+) {
+  const sideBySide = width === 1120;
+  const height = width === 390 ? 844 : width === 320 ? 720 : 820;
+  await page.setViewportSize({ width, height });
+  const { runner } = await setupLinkedOverview({ page, local, monitor }, width === 1340 || width === 390 ? '/main-code' : '/main-node');
+  local.data.hist.prepare("UPDATE thread_turns SET status='inProgress', completed_at=NULL WHERE thread_id=?").run(ids.modern);
+  for (const { data } of [local, runner]) {
+    data.hist.prepare("DELETE FROM thread_items WHERE thread_id=? AND json_extract(item_json,'$.type')='agentMessage'").run(ids.modern);
+  }
+  const overview = overviewUI(page);
+  const sessions = [
+    { row: overview.row(titles.parent), title: titles.parent, data: local.data, label: '主会话' },
+    { row: overview.row(titles.running), title: titles.running, data: runner.data, label: '子会话' },
+  ].map((session) => ({
+    ...session,
+    body: session.row.locator('.linked-overview-progress-text'),
+    process: session.row.getByRole('button', { name: /^执行过程/ }),
+  }));
+  await overview.open();
+  if (sideBySide) {
+    await sessions[0].row.getByRole('button', { name: titles.parent, exact: true }).click();
+    await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
+    await expect(overview.list.getByRole('columnheader')).toHaveCount(0);
+  }
+  for (const { body, process, row } of sessions) {
+    await expect(body).toHaveText('会话仍在执行');
+    await expect(process).toBeVisible();
+    await expect(row.locator('.linked-overview-time')).toContainText('分钟前');
+  }
+
+  const measure = () => Promise.all(sessions.map(({ body }) => body.evaluate((element) => {
+    const rect = element.getBoundingClientRect();
+    const row = element.closest('tr')!.getBoundingClientRect();
+    const process = element.parentElement!.querySelector('.linked-overview-process')!.getBoundingClientRect();
+    const style = getComputedStyle(element);
+    const lineHeight = parseFloat(style.lineHeight);
+    const range = document.createRange();
+    range.selectNodeContents(element);
+    const lines = new Set(Array.from(range.getClientRects())
+      .filter(({ width }) => width > 0)
+      .map(({ top, height }) => Math.floor((top + height / 2 - rect.top) / lineHeight)));
+    return {
+      box: {
+        width: rect.width, height: rect.height, lineHeight, rowHeight: row.height,
+        processTop: process.top - row.top, processGap: process.top - rect.bottom,
+      },
+      lineClamp: style.getPropertyValue('-webkit-line-clamp'),
+      visibleLines: [...lines].filter((line) => line >= 0 && line < 2).length,
+      clipped: [...lines].some((line) => line >= 2),
+    };
+  })));
+
+  const fallback = await measure();
+  for (const { data, label } of sessions) data.append(`${label}已检查。`);
+  for (const { body, label, row } of sessions) {
+    await expect(body).toHaveText(`${label}已检查。`);
+    await expect(row.locator('.linked-overview-time')).toHaveText('刚刚');
+  }
+  const short = await measure();
+
+  for (const { data, label } of sessions) {
+    data.append([
+      `**${label}已复核**，*结果一致*，\`npm test\`，~~旧记录~~，[报告][report]。`, '',
+      '- 权限检查已通过，已核对节点同步结果。',
+      '- ' + '接下来将复查交付文件并核对每项记录。'.repeat(24), '',
+      '[report]: https://example.test/report',
+    ].join('\n'));
+  }
+  for (const { body, label } of sessions) {
+    await expect(body.locator('strong')).toHaveText(`${label}已复核`);
+    await expect(body.locator('em')).toHaveText('结果一致');
+    await expect(body.locator('code')).toHaveText('npm test');
+    await expect(body.locator('del')).toHaveText('旧记录');
+    const report = body.getByRole('link', { name: '报告' });
+    await expect(report).toHaveAttribute('href', 'https://example.test/report');
+    await expect(report).toHaveAttribute('target', '_blank');
+    await expect(report).toHaveAttribute('rel', 'noreferrer noopener');
+    await expect(body).toContainText('• 权限检查已通过');
+    await expect(body.locator('p, ul, li')).toHaveCount(0);
+  }
+  const long = await measure();
+  for (const [index, { box }] of fallback.entries()) {
+    expect(box.height).toBeCloseTo(box.lineHeight * 2, 1);
+    expect(fallback[index]).toMatchObject({ visibleLines: 1, clipped: false });
+    expect(short[index]).toMatchObject({ box, visibleLines: 1, clipped: false });
+    expect(long[index]).toMatchObject({ box, lineClamp: '2', visibleLines: 2, clipped: true });
+  }
+  await expectOverviewWidth(page, width);
+  const listWidth = (await overview.list.boundingBox())!.width;
+  const measurements = info.outputPath('progress-measurements.json');
+  await writeFile(measurements, JSON.stringify({ viewport: { width, height }, listWidth, fallback, short, long }, null, 2) + '\n');
+  await info.attach('progress-measurements', { path: measurements, contentType: 'application/json' });
+  await captureMainNodeList(page, info, `main-node-progress-${width}`);
+
+  for (const { process, title } of sessions) {
+    await process.click();
+    await expect(overview.detail.getByRole('heading', { name: title })).toBeVisible();
+    await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-1"]') })).toBeVisible();
+    if (width < 761) await overview.detail.getByRole('button', { name: '返回任务全览' }).tap();
+  }
+}
+
 function holdWorkspace() {
   let release!: () => void;
   const released = new Promise<void>((resolve) => { release = resolve; });

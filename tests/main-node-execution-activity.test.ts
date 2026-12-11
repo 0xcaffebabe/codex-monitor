@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { appendFileSync, rmSync, writeFileSync } from 'node:fs';
 import test from 'node:test';
 import { CodexSource } from '../server/source.js';
-import type { MainNodeOverviewChild } from '../src/control-types.js';
+import { MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT, type MainNodeOverviewChild } from '../src/control-types.js';
 import { matchesMainNodeChildFilter } from '../src/features/main-node/main-node-overview-model.js';
 import { executionLog } from './execution-fixture.js';
 import { fixture, ids } from './fixture.js';
@@ -139,6 +139,9 @@ test('execution previews order persisted, realtime and rollout messages by occur
   assert.equal(Array.from(final.text).length, 240);
   assert.ok(final.text.endsWith('😀…'));
   assert.equal(final.occurredAt, at + 2000);
+  const session = (await source.get(ids.modern))!;
+  const signal = new AbortController().signal;
+  assert.deepEqual(await source.mainNodeLatestActivity(session, signal, true), { ...final, markdown: text });
 });
 
 test('legacy execution previews follow complete JSONL records and discard replaced rollouts', async (t) => {
@@ -172,11 +175,21 @@ test('legacy execution previews follow complete JSONL records and discard replac
       item: { type: 'AgentMessage', phase: 'commentary', text: 'Working' },
     },
   });
-  const final = message('final_answer', 'Finished', at + 1000);
+  const prefix = '- **Finished**\n- ~~Pending~~!\n\n';
+  const markdown = prefix + '😀'.repeat(MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT);
+  const final = message('final_answer', markdown, at + 1000);
   appendFileSync(file, first + '\n' + foreign + '\n' + final.slice(0, -2));
   assert.deepEqual(await read(), { text: 'Working', occurredAt: at });
   appendFileSync(file, final.slice(-2) + '\n');
-  assert.deepEqual(await read(), { text: 'Finished', occurredAt: at + 1000 });
+  const finished = await read();
+  assert.equal(finished?.occurredAt, at + 1000);
+  assert.ok(finished?.text.startsWith('- **Finished** - ~~Pending~~! '));
+  const session = (await source.get(ids.legacy))!;
+  const preview = await source.mainNodeLatestActivity(session, new AbortController().signal, true);
+  assert.ok(preview?.markdown);
+  assert.ok(preview.markdown.startsWith(prefix));
+  assert.equal(preview.markdown.length, MAIN_NODE_OVERVIEW_MARKDOWN_LIMIT - 1);
+  assert.ok(preview.markdown.endsWith('😀'));
   writeFileSync(file, message('commentary', 'Replacement', at - 1000) + '\n');
   assert.deepEqual(await read(), { text: 'Replacement', occurredAt: at - 1000 });
   appendFileSync(
