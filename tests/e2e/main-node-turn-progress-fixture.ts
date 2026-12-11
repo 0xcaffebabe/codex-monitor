@@ -185,6 +185,9 @@ export async function verifyTurnProgress(
   await expect(overview.detail.getByText('请执行 T2。')).toBeVisible();
   await expect(detailMeta.getByText('待审批', { exact: true })).toBeVisible();
   await expect(detailMeta.getByText('进行中', { exact: true })).toBeVisible();
+  const draft = overview.detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
+  const continuedDraft = '保留这条子会话草稿。';
+  await draft.fill(continuedDraft);
   await overview.detail.getByRole('button', { name: '允许本次' }).click();
   await expect(decision).resolves.toMatchObject({ action: 'accept' });
   await back.click();
@@ -246,10 +249,26 @@ export async function verifyTurnProgress(
   await records.getByText('投递和轮次', { exact: true }).click();
   const turnLinks = records.getByRole('button', { name: `执行轮次 ${secondTurn}`, exact: true });
   await expect(turnLinks).toHaveCount(2);
+  const childPath = `/api/workspaces/${worker.id}/sessions/${ids.modern}`;
+  const exactRead = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return url.pathname === childPath && url.searchParams.get('turnId') === secondTurn;
+  });
   await turnLinks.first().click();
+  await exactRead;
   await expect(overview.detail.getByText('请执行 T2。')).toBeInViewport();
   await expect(detailMeta.getByText('进行中', { exact: true })).toBeVisible();
   await expect(detailMeta.locator('time')).toHaveAttribute('datetime', new Date(end2 * 1000).toISOString());
+  await expect(overview.detail.getByText('这是历史执行，详情为只读。', { exact: true })).toBeVisible();
+  await expect(draft).toHaveCount(0);
+  await expect(overview.detail.getByRole('button', { name: '引用消息', exact: true })).toHaveCount(0);
+  const controlRead = page.waitForResponse((response) =>
+    new URL(response.url()).pathname === childPath + '/control' && response.ok());
+  await overview.detail.getByRole('button', { name: '打开当前会话', exact: true }).click();
+  expect(await (await controlRead).json()).toMatchObject({ available: true, running: true, turnId: thirdTurn });
+  await expect(draft).toHaveValue(continuedDraft);
+  await expect(overview.detail.getByRole('button', { name: '发送设置', exact: true })).toBeVisible();
+  await expect(overview.detail.getByRole('button', { name: '追加消息', exact: true })).toBeEnabled();
 
   const token = await page.evaluate(() => localStorage.getItem('codex-monitor.auth.v1') ?? sessionStorage.getItem('codex-monitor.auth.v1'));
   const response = await page.request.get(`/api/main-node/${revision}/overview`, {

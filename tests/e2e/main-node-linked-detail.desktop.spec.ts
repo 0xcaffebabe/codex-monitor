@@ -1,11 +1,19 @@
 import type { Locator } from '@playwright/test';
 import { ids } from '../fixture.js';
+import { verifyLinkedChildControl } from './main-node-linked-control-fixture.js';
 import {
   exactTurn, expectOverviewWidth, longGoalObjective, overviewUI, setupLinkedOverview, titles,
 } from './main-node-linked-overview-fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('linked overview child keeps sending across dispatches on desktop', async ({
+  page, local, monitor, signedIn: _signedIn,
+}) => {
+  test.setTimeout(65000);
+  await verifyLinkedChildControl({ page, local, monitor }, false);
+});
 
 test('goal management opens above the linked overview without moving the timeline', async ({
   page, local, monitor, signedIn: _signedIn,
@@ -221,7 +229,14 @@ test('the linked overview automatically loads older messages after opening an ex
   }
   const overview = overviewUI(page);
   await overview.open();
-  await overview.row(titles.running).getByRole('button', { name: titles.running, exact: true }).click();
+  await overview.row(titles.parent).getByRole('button', { name: titles.parent, exact: true }).click();
+  await overview.detail.getByRole('button', { name: '子会话', exact: true }).click();
+  const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
+  const card = records.getByRole('listitem').filter({
+    has: page.getByRole('button', { name: titles.running, exact: true }),
+  });
+  await card.getByText('投递和轮次', { exact: true }).click();
+  await card.getByRole('button', { name: `执行轮次 ${exactTurn}`, exact: true }).first().click();
   const timeline = overview.detail.getByRole('region', { name: '会话时间线' });
   const message = (text: string) => timeline.getByText(text, { exact: true });
   const anchorOf = (text: string) => timeline.locator('.message').filter({ hasText: text });

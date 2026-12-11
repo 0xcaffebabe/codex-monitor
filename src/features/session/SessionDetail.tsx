@@ -87,6 +87,7 @@ export function Detail(
     workspaceId?: string;
     offline?: boolean;
     canSend?: boolean;
+    readOnly?: { reason: string; action: { label: string; run: () => void } };
     showApprovals?: boolean;
     messageUrl?: string;
     draftKey?: string;
@@ -143,8 +144,9 @@ export function Detail(
   const mobile = useMediaQuery('(max-width: 760px)');
   const { setFollow, session } = model;
   const threadId = overview?.sessionId ?? session?.id;
+  const showComposer = user.role === 'admin' && !props.readOnly;
   const control = useSessionControl(
-    !overview?.hidden && !offline && props.canSend !== false && user.role === 'admin'
+    showComposer && !overview?.hidden && !offline && props.canSend !== false
       ? threadId
       : undefined,
     session?.status,
@@ -186,7 +188,7 @@ export function Detail(
         workspaceId={workspaceId}
         overview={overview && {
           ...overview,
-          composer: user.role === 'admin'
+          composer: showComposer
             ? <span ref={setComposerTarget} className="overview-compose-slot" />
             : overview.approval && <span className="running-overview-attention">待审批</span>,
         }}
@@ -304,6 +306,12 @@ export function Detail(
           {w}
         </div>
       ))}
+      {page && props.readOnly && !offline && (
+        <div className="alert warning" role="status">
+          <span>{props.readOnly.reason}</span>
+          <button type="button" onClick={props.readOnly.action.run}>{props.readOnly.action.label}</button>
+        </div>
+      )}
       {page && props.result?.turn && <TurnResult turn={props.result.turn} observed={props.result.observed} page={page} outline={outlineData} error={outlineError} model={model} />}
       {!!questions?.length && (
         <section className="turn-result session-pending-questions" aria-label="待答复问题">
@@ -329,7 +337,7 @@ export function Detail(
           : props.linkedQuestion.observed ? '该问题不在当前待答复列表中。' : '暂无法确认此问题是否仍需答复。'}</p></div>
       </section>}
       <div className="detail-layout">
-        <div className={cx('timeline-column', user.role === 'admin' && 'with-composer')}>
+        <div className={cx('timeline-column', showComposer && 'with-composer')}>
           <Timeline
             page={page}
             loading={loading}
@@ -342,7 +350,7 @@ export function Detail(
             reconnect={props.reconnect}
             model={model}
             copied={actions.copied}
-            onQuote={composerHandle?.quoteMessage}
+            onQuote={showComposer ? composerHandle?.quoteMessage : undefined}
             onOpenFile={user.role === 'admin' ? openFile : undefined}
           >
             {!mobile && (
@@ -355,7 +363,7 @@ export function Detail(
               />
             )}
           </Timeline>
-          {threadId && (
+          {threadId && showComposer && (
             <MessageComposer
               key={threadId}
               ref={setComposerHandle}
@@ -363,7 +371,8 @@ export function Detail(
               threadId={threadId}
               workspaceId={workspaceId}
               control={control}
-              showApprovals={props.showApprovals}
+              offline={offline}
+              showApprovals={!offline && props.showApprovals !== false}
               messageUrl={props.messageUrl}
               draftKey={props.draftKey}
               context={page?.context}

@@ -4,6 +4,7 @@ import { mainNodeExecutionPreview, usesMainNodeSessionActivity } from '../../con
 import { date, relative, time } from '../../shared/format';
 import { pendingStatus, Status } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
+import { openWorkspaceSession } from '../../workspace-scope';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import type { useTaskWatches } from '../attention/useTaskWatches';
@@ -343,8 +344,12 @@ export function MainNodeExecutionDetail({
         workspaceName={name}
         pendingInteraction={interaction}
         showSessionStatusWithPending
-        canSend={scope.canSend}
-        showApprovals={scope.canHandle}
+        canSend={!suspended}
+        readOnly={scope.readOnlyReason ? {
+          reason: scope.readOnlyReason,
+          action: { label: '打开当前会话', run: () => openWorkspaceSession(workspaceId, sessionId) },
+        } : undefined}
+        showApprovals={!suspended && scope.canHandle}
         displayActivity={scope.display}
         showWorkspaceInHeader
         onBack={mobile ? onClose : undefined}

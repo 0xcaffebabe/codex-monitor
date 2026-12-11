@@ -102,6 +102,7 @@
 | A97 | 中 / 本地验证 | G97 Main Code／Main Node 全览列表滚动 | 隔离 Chromium 验证轮询各阶段贴底、主动离底、分页、筛选与手机返回。Safari、手机真机和生产环境待验证 |
 | A98 | 中 / 本地验证 | G98 会话详情引用消息 | 隔离 Chromium 覆盖桌面全览／分屏、普通详情及两种手机尺寸。验证引用格式、键盘与触控、草稿和附件归属及实际发送。Safari、手机真机和生产环境待验证 |
 | A99 | 高 / 本地验证 | G99 Ubuntu Chromium 夹具时序 | 隔离 Chromium 核对快慢节点刷新、上传、历史分页和进程清理。见 [验证记录](progress.md#g99-ubuntu-chromium-夹具时序) |
+| A100 | 中 / 本地验证 | G100 Main Code／Main Node 全览子会话发送控制 | ADR-043。隔离 Chromium 核对按线程发送、跨轮次、精确历史、接手和控制恢复。生产部署、Safari 和手机真机待验证 |
 
 ## 待确认
 

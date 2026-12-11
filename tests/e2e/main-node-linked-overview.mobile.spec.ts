@@ -1,5 +1,6 @@
 import path from 'node:path';
 import { ids } from '../fixture.js';
+import { verifyLinkedChildControl } from './main-node-linked-control-fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, longGoalObjective, overviewUI, progressText, setupLinkedOverview, titles,
@@ -7,6 +8,13 @@ import {
 } from './main-node-linked-overview-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('linked overview child keeps sending across dispatches on mobile', async ({
+  page, local, monitor, signedIn: _signedIn,
+}) => {
+  test.setTimeout(65000);
+  await verifyLinkedChildControl({ page, local, monitor }, true);
+});
 
 test('mobile linked overview follows the bottom and restores the position after detail', async ({
   page, local, monitor, signedIn: _signedIn,

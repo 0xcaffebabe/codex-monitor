@@ -29,9 +29,12 @@ export function useSessionControl(
   const [refresh, setRefresh] = useState(0);
 
   useEffect(() => {
-    if (!threadId) return;
+    if (!threadId) {
+      setSnapshot(undefined);
+      return;
+    }
     const controller = new AbortController();
-    const route = `/api/sessions/${threadId}/control`;
+    const route = `/api/sessions/${encodeURIComponent(threadId)}/control`;
     let timer: ReturnType<typeof setTimeout>;
     const load = async () => {
       let compacting = false;
@@ -39,7 +42,7 @@ export function useSessionControl(
         const state = await api<SessionControlState>(
           workspaceId ? workspaceUrl(route, workspaceId) : route,
           {
-            signal: controller.signal,
+            signal: AbortSignal.any([controller.signal, AbortSignal.timeout(35000)]),
           },
         );
         compacting = state.compacting === true;
@@ -49,7 +52,10 @@ export function useSessionControl(
           setSnapshot({
             threadId,
             workspaceId,
-            state: { available: false, reason: (error as Error).message },
+            state: {
+              available: false,
+              reason: (error as Error).name === 'TimeoutError' ? '读取发送状态超时，请重试。' : (error as Error).message,
+            },
           });
       } finally {
         if (!controller.signal.aborted)
@@ -64,6 +70,7 @@ export function useSessionControl(
   }, [threadId, refresh, sessionStatus, workspaceId]);
 
   return {
+    enabled: !!threadId,
     state:
       snapshot && snapshot.threadId === threadId && snapshot.workspaceId === workspaceId
         ? snapshot.state

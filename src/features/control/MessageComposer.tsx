@@ -24,6 +24,7 @@ export type MessageComposerHandle = {
 type ComposerProps = MessageComposerProps & {
   ref?: Ref<MessageComposerHandle>;
   draftKey?: string;
+  offline?: boolean;
   showApprovals?: boolean;
   overview?: {
     title: string;
@@ -52,6 +53,7 @@ function SessionMessageComposer(props: ComposerProps) {
   const anchorRef = overview?.anchor;
   const compact = !!overview;
   const full = !compact || expanded;
+  const controlEnabled = props.control.enabled;
   const {
     state,
     canChangeModel,
@@ -67,7 +69,7 @@ function SessionMessageComposer(props: ComposerProps) {
     controlNotice,
     setControlNotice,
     stopDone,
-  } = useMessageComposer(props, full);
+  } = useMessageComposer(props, full && controlEnabled);
   const sessionUrl = `/api/sessions/${encodeURIComponent(threadId)}`;
   const modelSummary = canChangeModel ? modelSettingsSummary(modelSettings) : undefined;
   const formProps: PromptFormProps = {
@@ -153,7 +155,7 @@ function SessionMessageComposer(props: ComposerProps) {
     editor.scrollTop = editor.scrollHeight;
   }, [form.draft.prompt]);
 
-  const controlHint = state?.reason || '正在连接 Codex…';
+  const controlHint = state?.reason || (controlEnabled && !state ? '正在连接 Codex…' : '当前会话暂不可发送消息。');
   const openGoal = (event: MouseEvent<HTMLButtonElement>) => {
     event.currentTarget.focus({ preventScroll: true });
     setGoalOpen(true);
@@ -189,22 +191,24 @@ function SessionMessageComposer(props: ComposerProps) {
       <div className="composer-heading">
         {contextControls}
         <strong>{state?.running ? '向当前执行追加消息' : '继续此会话'}</strong>
-        <button
-          type="button"
-          className="icon-button"
-          title="刷新发送状态"
-          onClick={() => setRefresh((value) => value + 1)}
-        >
-          <RefreshCw size={13} />
-        </button>
+        {controlEnabled && (
+          <button
+            type="button"
+            className="icon-button"
+            title="刷新发送状态"
+            onClick={() => setRefresh((value) => value + 1)}
+          >
+            <RefreshCw size={13} />
+          </button>
+        )}
       </div>
       {props.showApprovals !== false && (
         <ApprovalPanel key={threadId} threadId={threadId} userId={user.id} workspaceId={workspaceId ?? currentWorkspace()} />
       )}
-      {(!state?.available || state.compacting) && (
-        <p className="control-hint">{controlHint}</p>
+      {!props.offline && (!state?.available || state.compacting) && (
+        <p className="control-hint" role="status">{controlHint}</p>
       )}
-      {goal && goal.status !== 'complete' && (
+      {controlEnabled && goal && goal.status !== 'complete' && (
         <div className="session-goal-strip" aria-label="会话目标" data-status={goal.status}>
           <button
             type="button"
@@ -284,12 +288,12 @@ function SessionMessageComposer(props: ComposerProps) {
           </div>
         </div>
       )}
-      {goalNotice && (
+      {controlEnabled && goalNotice && (
         <p className="goal-strip-notice" role="status">
           {goalNotice}
         </p>
       )}
-      {goalError && !goalOpen && (
+      {controlEnabled && goalError && !goalOpen && (
         <p className="goal-strip-error" role="status">
           {goalError}
           <button type="button" onClick={() => setRefresh((value) => value + 1)}>
@@ -383,7 +387,7 @@ function SessionMessageComposer(props: ComposerProps) {
           {controlNotice}
         </p>
       )}
-      {goalOpen && (
+      {controlEnabled && goalOpen && (
         <GoalDialog
           user={user}
           threadId={threadId}

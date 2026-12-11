@@ -6,6 +6,7 @@ import { mainNodeOverviewTurnKey, type MainNodeExecutionCounts, type MainNodeExe
   type MainNodeOverviewWorkspace, type MainNodeSettings } from '../../src/control-types.js';
 import { appendExecutions, executionEvent, originTurn } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
+import { overviewUI } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
@@ -162,6 +163,18 @@ export async function runMainNodeMerge(
   await expect(answered).resolves.toMatchObject({ action: 'accept' });
   await childDialog.getByRole('button', { name: '关闭执行会话详情', exact: true }).click();
   if (width < 1000) await records.getByRole('button', { name: '关闭执行记录', exact: true }).click();
+
+  await page.goto(mainUrl(ids.modern) + '&overview=1');
+  const linked = overviewUI(page);
+  const actions = width <= 760 ? linked.dialog.getByRole('navigation', { name: '任务导航' }) : linked.detail;
+  await actions.getByRole('button', { name: '子会话', exact: true }).click();
+  await linked.dialog.getByRole('dialog', { name: '执行记录', exact: true })
+    .getByRole('button', { name: titles.runner, exact: true }).click();
+  await expect(linked.detail.getByText('子会话已交接，此处的记录为只读。', { exact: true })).toBeVisible();
+  await expect(linked.detail.getByLabel('向会话发送消息', { exact: true })).toHaveCount(0);
+  await linked.detail.getByRole('button', { name: '打开负责会话', exact: true }).click();
+  await expect(linked.detail.getByRole('heading', { name: titles.receiver })).toBeVisible();
+
   await page.goto(mainUrl(ids.modern));
   await expect(detail.getByText('请开发一个实时会话监控应用。')).toBeVisible();
   await detail.getByRole('link', { name: '已交接 · 打开负责会话' }).click();

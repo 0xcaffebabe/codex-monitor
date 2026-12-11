@@ -1,5 +1,5 @@
 import { Activity, ChevronDown, ChevronRight, CircleAlert, Columns2, LoaderCircle, Server, X } from 'lucide-react';
-import { Component, Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { Component, Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   mainNodeSessionPresentation,
   type MainNodeLatestActivity,
@@ -18,6 +18,7 @@ import { Popover } from '../../shared/ui/Popover';
 import { Status, type DisplayStatus } from '../../shared/ui/Status';
 import type { TimelineActivitySummary, User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
+import { openWorkspaceSession } from '../../workspace-scope';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
@@ -28,7 +29,7 @@ import { executionDeliveryLabel } from './execution-delivery';
 import { MainNodeExecutionRecords, MainNodeExecutionTrigger } from './MainNodeExecutionRecords';
 import { mainNodeChildSession, matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
 import { isMainNodeSession } from './useMainNode';
-import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
+import { executionDetailScope, transferredExecutionReason, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } from './useMainNodeOverview';
 import { useMainNodeRunningSessions } from './useMainNodeSessionList';
 
@@ -155,11 +156,15 @@ export function MainNodeLinkedOverview({
   }, [selection]);
 
   const selectedGroup = groups?.find(({ parent }) => parent.id === selection?.parentId);
-  const selectedParent = selectedGroup?.parent ?? (detailOnly && !split
-    ? runningList.sessions.find(({ id }) => id === selection.parentId) ?? list.findParent(selection.parentId)
-    : undefined);
+  const selectedParent = selection && (selectedGroup?.parent ?? list.findParent(selection.parentId) ??
+    (detailOnly && !split ? runningList.sessions.find(({ id }) => id === selection.parentId) : undefined));
   const selectedParentId = selection?.workspaceId === target.workspaceId && selection.sessionId === selection.parentId
     ? selection.parentId : undefined;
+  const selectedChild = selection && !selectedParentId
+    ? (selectedGroup?.children ?? list.findParentChildren(selection.parentId))?.find((child) =>
+        child.workspaceId === selection.workspaceId && child.sessionId === selection.sessionId)
+    : undefined;
+  const record = selection?.execution?.binding;
   const headerLocations = selectedParentId
     ? parentLocations(selectedGroup?.children ?? list.findParentChildren(selectedParentId) ?? [])
     : undefined;
@@ -270,9 +275,7 @@ export function MainNodeLinkedOverview({
                     const openGroup = group.matchedChild || (expanded[id] ?? (!parent.archived && (group.active || group.pendingCount > 0)));
                     const childFilter = childFiltersByParent[id] ?? 'running';
                     const isSelected = (child: MainNodeOverviewChild) => selection?.parentId === id &&
-                      selection.workspaceId === child.workspaceId && selection.sessionId === child.sessionId &&
-                      (selection.binding?.state !== 'turn' ||
-                        (child.binding.state === 'turn' && selection.binding.turnId === child.binding.turnId));
+                      selection.workspaceId === child.workspaceId && selection.sessionId === child.sessionId;
                     const visibleChildren = openGroup ? children.filter((child) =>
                       isSelected(child) || matchesMainNodeChildFilter(child, childFilter)) : [];
                     return (
@@ -305,9 +308,7 @@ export function MainNodeLinkedOverview({
                             onOpen={(button, eventId) => open({
                               parentId: id, workspaceId: child.workspaceId, sessionId: child.sessionId,
                               workspaceName: child.workspaceName ?? child.workspaceId,
-                              binding: child.binding,
-                              focus: eventId ? { eventId } :
-                                child.binding.state === 'turn' ? { turnId: child.binding.turnId } : undefined,
+                              focus: eventId ? { eventId } : undefined,
                             }, button)} />
                         ))}
                       </tbody>
@@ -326,10 +327,10 @@ export function MainNodeLinkedOverview({
           {selection && (
             <MainNodeOverviewDetail
               key={JSON.stringify([selection.parentId, selection.workspaceId, selection.sessionId,
-                selection.binding?.state === 'turn' ? selection.binding.turnId : undefined])}
+                record?.state === 'turn' ? record.turnId : undefined])}
               selection={selection}
               target={target}
-              group={selectedGroup}
+              child={selectedChild}
               parent={!!selectedParentId}
               parentSummary={selectedParent}
               headerLocations={headerLocations}
@@ -344,10 +345,15 @@ export function MainNodeLinkedOverview({
               taskWatches={taskWatches}
               onClose={clear}
               onRefresh={list.refresh}
-              onOpenChild={(child) => open({
-                ...child, parentId: selection.parentId,
-                focus: child.binding?.state === 'turn' ? { turnId: child.binding.turnId } : undefined,
+              onOpenChild={({ binding, ...child }) => open({
+                ...child, parentId: selection.parentId, execution: { binding },
               })}
+              onOpenCurrent={() => {
+                const { parentId, workspaceId, sessionId, workspaceName } = selection;
+                if (selectedParent?.managingSessionId) selectParent(selectedParent.managingSessionId);
+                else if (selectedChild) open({ parentId, workspaceId, sessionId, workspaceName });
+                else openWorkspaceSession(workspaceId, sessionId);
+              }}
             />
           )}
         </div>
@@ -564,12 +570,12 @@ function ChildRow({ child, selected, onOpen }: {
 }
 
 function MainNodeOverviewDetail({
-  selection, target, group, parent, parentSummary, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
-  user, canSend, composeUrl, taskWatches, onClose, onRefresh, onOpenChild,
+  selection, target, child, parent, parentSummary, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
+  user, canSend, composeUrl, taskWatches, onClose, onRefresh, onOpenChild, onOpenCurrent,
 }: {
   selection: OverviewSelection;
   target: MainNodeTarget;
-  group?: MainNodeOverviewGroup;
+  child?: MainNodeOverviewChild;
   parent: boolean;
   parentSummary?: MainNodeSession;
   headerLocations?: ReadonlyMap<string, string>;
@@ -585,18 +591,28 @@ function MainNodeOverviewDetail({
   onClose: () => void;
   onRefresh: () => void;
   onOpenChild: (child: ExecutionSelection) => void;
+  onOpenCurrent: () => void;
 }) {
-  const { workspaceId, sessionId, workspaceName } = selection;
-  const currentBinding = group?.children.find((child) => child.workspaceId === workspaceId && child.sessionId === sessionId)?.binding;
-  const savedBinding = selection.binding;
-  const binding = savedBinding?.state === 'turn' &&
-    (currentBinding?.state !== 'turn' || savedBinding.turnId !== currentBinding.turnId)
-    ? savedBinding : currentBinding ?? savedBinding;
+  const { workspaceId, sessionId, workspaceName, execution, focus } = selection;
+  const currentBinding = child?.binding;
+  const savedBinding = execution?.binding;
+  const turnId = savedBinding?.state === 'turn' ? savedBinding.turnId : undefined;
+  const anchor = useMemo(() => turnId ? { turnId } : focus?.eventId ? focus : undefined, [turnId, focus]);
+  const binding = !execution || (currentBinding?.state === 'turn' && currentBinding.turnId === turnId)
+    ? currentBinding : savedBinding;
   const detail = useSessionDetail(sessionId, workspaceId, {
-    poll: true, enabled: online && enabled, turnId: binding?.state === 'turn' ? binding.turnId : undefined,
+    poll: true, enabled: online && enabled, turnId,
   });
-  const scope = executionDetailScope(binding, detail.page, !!parentSummary?.managingSessionId);
-  const interaction = useExecutionInteraction(workspaceId, sessionId, online && enabled && user.role === 'admin' && scope.canHandle);
+  const transferred = !!parentSummary?.managingSessionId;
+  const scope = executionDetailScope(binding, detail.page, transferred);
+  const canHandle = (parent || !!child) && scope.canHandle;
+  const interaction = useExecutionInteraction(workspaceId, sessionId, online && enabled && user.role === 'admin' && canHandle);
+  let readOnlyReason: string | undefined;
+  if (!parent) {
+    if (transferred) readOnlyReason = transferredExecutionReason;
+    else if (!child) readOnlyReason = '子会话关联待确认，此处的记录为只读。';
+    else if (execution) readOnlyReason = scope.readOnlyReason;
+  }
   const [notice, setNotice] = useState('');
   const [recordsOpen, setRecordsOpen] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
@@ -625,12 +641,16 @@ function MainNodeOverviewDetail({
         pendingInteraction={interaction}
         showSessionStatusWithPending
         displayActivity={parent && page ? mainNodeSessionPresentation(page.session, parentSummary?.executionActivity) :
-          scope.display}
+          execution ? scope.display : undefined}
         connected={online}
         offline={!online}
         reconnect={online ? page?.reconnect : undefined}
-        canSend={parent ? canSend && !!page : scope.canSend}
-        showApprovals={parent || scope.canHandle}
+        canSend={enabled && (!parent || canSend)}
+        readOnly={readOnlyReason ? {
+          reason: readOnlyReason,
+          action: { label: transferred ? '打开负责会话' : '打开当前会话', run: onOpenCurrent },
+        } : undefined}
+        showApprovals={enabled && (parent || canHandle)}
         messageUrl={parent ? `${composeUrl}/${sessionId}/messages` : undefined}
         draftKey={parent ? `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}` :
           `codex-monitor.execution-draft.${user.id}.${sessionId}`}
@@ -641,7 +661,7 @@ function MainNodeOverviewDetail({
         outlineData={page ? detail.outlineData : undefined}
         outlineError={page && online ? detail.outlineError : ''}
         onOutlineEntry={detail.loadOutlineEntry}
-        focusAnchor={selection.focus}
+        focusAnchor={anchor}
         onLoadAnchor={detail.loadAnchor}
         onBack={mobile ? onClose : undefined}
         backLabel="返回任务全览"

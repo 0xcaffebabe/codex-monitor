@@ -9,7 +9,7 @@ import {
   type MainNodeOverviewWorkspace,
   type MainNodeTarget,
 } from '../../control-types';
-import type { TimelineAnchor, User } from '../../types';
+import type { User } from '../../types';
 import { mainNodeOverviewPage, withMainNodeOverviewProgress } from './main-node-overview-model';
 import type { ExecutionSelection } from './useMainNodeExecutions';
 
@@ -281,9 +281,10 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
   };
 }
 
-export type OverviewSelection = ExecutionSelection & {
+export type OverviewSelection = Omit<ExecutionSelection, 'binding'> & {
   parentId: string;
-  focus?: TimelineAnchor;
+  execution?: Pick<ExecutionSelection, 'binding'>;
+  focus?: { eventId: string };
 };
 
 export function useOverviewSelection(revision: string, mobile: boolean, linked?: OverviewSelection) {

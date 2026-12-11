@@ -11,8 +11,10 @@ import {
   type MainNodeExecutionTarget,
 } from '../../control-types';
 import { workspaceUrl } from '../../workspace-scope';
+import { executionDeliveryLabel } from './execution-delivery';
 
 type RecordWithHistory = MainNodeExecution & { lastKnown?: MainNodeExecutionTarget };
+export const transferredExecutionReason = '子会话已交接，此处的记录为只读。';
 export type ExecutionSelection = {
   workspaceId: string;
   sessionId: string;
@@ -31,8 +33,15 @@ export function executionDetailScope(
   const terminal = activity && activity.status !== 'running';
   const session = page?.session;
   const current = bound && session?.latestTurn === bound.turnId ? session : undefined;
+  let readOnlyReason: string | undefined;
+  if (transferred) readOnlyReason = transferredExecutionReason;
+  else if (binding?.state === 'syncing')
+    readOnlyReason = `${executionDeliveryLabel(binding) ?? '执行关联待确认'}，此处的记录为只读。`;
+  else if (bound && !session?.latestTurn) readOnlyReason = '当前执行轮次待确认，此处的记录为只读。';
+  else if (bound && !current) readOnlyReason = '这是历史执行，详情为只读。';
+  else if (bound && !bound.managing) readOnlyReason = '此轮次由其他主会话负责，详情为只读。';
   return {
-    canSend: !transferred && (!binding || binding.state === 'historical' || (!!bound?.managing && !!current)),
+    readOnlyReason,
     canHandle: !transferred && (!binding || (!!bound?.managing && !terminal &&
       (current?.status === 'running' || current?.status === 'waiting'))),
     display: session && binding && !usesMainNodeSessionActivity(binding) ? {
