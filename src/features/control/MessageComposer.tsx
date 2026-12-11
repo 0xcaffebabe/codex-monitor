@@ -1,5 +1,5 @@
 import { Minimize2, Pause, Pencil, Play, RefreshCw, Square, Target, X } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type RefObject } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { CommandButton } from './CommandButton';
 import { goalDuration, goalStatuses } from './goal';
@@ -119,6 +119,10 @@ function SessionMessageComposer(props: ComposerProps) {
   }, [anchorRef, expanded]);
 
   const controlHint = state?.reason || '正在连接 Codex…';
+  const openGoal = (event: MouseEvent<HTMLButtonElement>) => {
+    event.currentTarget.focus({ preventScroll: true });
+    setGoalOpen(true);
+  };
   const pending = !!form.draft.requestId;
   const feedback = form.error || (pending ? form.notice || '消息回执待确认' : '');
   const editorLabel = overview?.approval ? '待审批' : form.error ? '查看发送错误'
@@ -171,7 +175,8 @@ function SessionMessageComposer(props: ComposerProps) {
             className="goal-summary"
             title={`${goalStatuses[goal.status] || goal.status}：${goal.objective}`}
             aria-label={`查看目标：${goal.objective}`}
-            onClick={() => setGoalOpen(true)}
+            aria-haspopup="dialog"
+            onClick={openGoal}
           >
             <Target size={16} />
             <span
@@ -193,7 +198,8 @@ function SessionMessageComposer(props: ComposerProps) {
               className="icon-button"
               title="修改目标"
               aria-label="修改目标"
-              onClick={() => setGoalOpen(true)}
+              aria-haspopup="dialog"
+              onClick={openGoal}
             >
               <Pencil size={15} />
             </button>
@@ -293,6 +299,7 @@ function SessionMessageComposer(props: ComposerProps) {
               <button
                 type="button"
                 className="secondary"
+                aria-haspopup="dialog"
                 onClick={() => {
                   close();
                   setGoalOpen(true);

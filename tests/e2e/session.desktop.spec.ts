@@ -527,13 +527,15 @@ test('the open conversation receives new records again after a real client disco
 test('a completed goal leaves the composer but remains in goal management', async ({
   signedIn: { browserPage, session },
   local,
-}) => {
+}, info) => {
   await browserPage.clock.install();
   await session.open(local.id, ids.modern);
   const objective = '验证目标完成后的显示';
   const goalStrip = session.detail.getByLabel('会话目标', { exact: true });
   const notice = session.detail.getByText('目标已更新，Codex 已接收执行指令。', { exact: true });
+  const shortcuts = session.detail.getByRole('button', { name: '快捷操作', exact: true });
   const manager = await session.openGoalManager();
+  await expect(manager).toBeInViewport({ ratio: 1 });
   await manager.getByRole('textbox', { name: '目标内容', exact: true }).fill(objective);
   const refreshed = browserPage.waitForResponse(
     (response) =>
@@ -541,9 +543,21 @@ test('a completed goal leaves the composer but remains in goal management', asyn
   );
   await manager.getByRole('button', { name: '设置目标并执行', exact: true }).click();
   await manager.getByRole('button', { name: '关闭目标管理', exact: true }).click();
+  await expect(shortcuts).toBeFocused();
   await expect(goalStrip).toHaveAttribute('data-status', 'active');
   await expect(notice).toBeVisible();
   await (await refreshed).finished();
+
+  const edit = goalStrip.getByRole('button', { name: '修改目标', exact: true });
+  await edit.click();
+  await expect(manager).toBeInViewport({ ratio: 1 });
+  await expect(manager.getByRole('textbox', { name: '目标内容' })).toHaveValue(objective);
+  const screenshot = info.outputPath('goal-dialog-session-detail-1440x1000.png');
+  await browserPage.screenshot({ path: screenshot, animations: 'disabled' });
+  await info.attach('goal-dialog-session-detail-1440x1000', { path: screenshot, contentType: 'image/png' });
+  await browserPage.keyboard.press('Escape');
+  await expect(manager).toBeHidden();
+  await expect(edit).toBeFocused();
 
   local.control.goals.get(ids.modern).status = 'complete';
   await browserPage.clock.fastForward(10000);

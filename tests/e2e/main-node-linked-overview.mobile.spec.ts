@@ -1,10 +1,11 @@
 import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
-  expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, overviewUI, progressText, setupLinkedOverview, titles,
+  expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, longGoalObjective, overviewUI, progressText, setupLinkedOverview, titles,
   verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
-import { expect, test } from './monitor.js';
+import { expect, localTitle, test } from './monitor.js';
+import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
 async function expectDetailDock(
   overview: ReturnType<typeof overviewUI>, showChildren: boolean, safeArea: { top: number; bottom: number },
@@ -58,6 +59,57 @@ for (const { width, height, route } of [
   { width: 390, height: 844, route: '/main-code' },
   { width: 320, height: 720, route: '/main-node' },
 ] as const) {
+  test(`goal management scrolls inside the mobile linked overview at ${width} CSS pixels`, async ({
+    page, local, signedIn: _signedIn,
+  }, info) => {
+    await page.setViewportSize({ width, height });
+    await local.control.goal(ids.modern, 'set', longGoalObjective);
+    await page.goto(route);
+    await new MainNodeShortcutsPage(page).setMainProject(local.id);
+    const overview = overviewUI(page);
+    await overview.open();
+    await overview.row(localTitle).getByRole('button', { name: localTitle, exact: true }).tap();
+    const timeline = overview.detail.locator('.timeline-scroll');
+    const edit = overview.detail.getByRole('button', { name: '修改目标', exact: true });
+    await expect(edit).toBeInViewport({ ratio: 1 });
+    const before = await timeline.evaluate((element) => [element.scrollTop, element.clientHeight]);
+
+    await edit.tap();
+    const manager = page.getByRole('dialog', { name: '目标管理', exact: true });
+    const save = manager.getByRole('button', { name: '保存修改并执行', exact: true });
+    const close = manager.getByRole('button', { name: '关闭目标管理', exact: true });
+    await expect(manager).toBeInViewport({ ratio: 1 });
+    await expect(close).toBeInViewport({ ratio: 1 });
+    await expect(save).not.toBeInViewport();
+    await captureMainNodeList(page, info, `goal-dialog-mobile-${width}x${height}`);
+
+    const touch = await page.context().newCDPSession(page);
+    const panel = (await manager.boundingBox())!;
+    const start = { x: panel.x + 12, y: panel.y + panel.height * 0.86 };
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+    for (const distance of [0.18, 0.36, 0.54, 0.72]) {
+      await touch.send('Input.dispatchTouchEvent', {
+        type: 'touchMove', touchPoints: [{ x: start.x, y: start.y - panel.height * distance }],
+      });
+    }
+    await touch.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+    await touch.detach();
+    await expect(save).toBeInViewport({ ratio: 1 });
+    await expect(manager.getByRole('textbox', { name: '目标内容' })).toBeInViewport({ ratio: 1 });
+    expect(await manager.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+    await captureMainNodeList(page, info, `goal-dialog-mobile-editor-${width}x${height}`);
+
+    await page.keyboard.press('Escape');
+    await expect(manager).toBeHidden();
+    await expect(edit).toBeFocused();
+    expect(await timeline.evaluate((element) => [element.scrollTop, element.clientHeight])).toEqual(before);
+    await edit.tap();
+    await close.tap();
+    await expect(manager).toBeHidden();
+    await expect(edit).toBeFocused();
+    await expect(overview.detail.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
+  });
+
   test(`Main Node linked overview detail dock and return at ${width} CSS pixels`, async ({
     page, local, monitor, signedIn: _signedIn,
   }, info) => {

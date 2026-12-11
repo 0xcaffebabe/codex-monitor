@@ -173,6 +173,9 @@ dialog.control-dialog {
 dialog.control-dialog::backdrop {
   background: #172c2866;
 }
+.goal-dialog {
+  overscroll-behavior: contain;
+}
 @media (max-width: 760px) {
   dialog.control-dialog {
     max-width: calc(100vw - 24px);

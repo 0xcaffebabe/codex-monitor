@@ -1,11 +1,131 @@
 import type { Locator } from '@playwright/test';
 import { ids } from '../fixture.js';
 import {
-  exactTurn, expectOverviewWidth, overviewUI, setupLinkedOverview, titles,
+  exactTurn, expectOverviewWidth, longGoalObjective, overviewUI, setupLinkedOverview, titles,
 } from './main-node-linked-overview-fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('goal management opens above the linked overview without moving the timeline', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  await page.setViewportSize({ width: 1340, height: 820 });
+  await setupLinkedOverview({ page, local, monitor }, '/main-code', 24);
+  await local.control.goal(ids.modern, 'set', longGoalObjective);
+  local.data.hist.prepare("UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE thread_id=?").run(ids.modern);
+  for (let index = 1; index <= 20; index++) local.data.append(`报告预览验收进展 ${index}`);
+
+  const overview = overviewUI(page);
+  await overview.open();
+  await overview.row(titles.parent).getByRole('button', { name: titles.parent, exact: true }).click();
+  const timeline = overview.detail.locator('.timeline-scroll');
+  const composer = overview.detail.getByLabel('向会话发送消息', { exact: true });
+  const edit = composer.getByRole('button', { name: '修改目标', exact: true });
+  await expect(overview.detail.getByText('报告预览验收进展 20', { exact: true })).toBeInViewport();
+  await timeline.hover();
+  await page.mouse.wheel(0, -250);
+  await expect(overview.detail.getByRole('button', { name: '回到最新', exact: true })).toBeVisible();
+  await overview.scroll.evaluate((element) => { element.scrollTop = 180; });
+  const background = () => overview.dialog.evaluate((element) => {
+    const regions = [element, ...element.querySelectorAll('.linked-overview-scroll, .timeline-scroll, .message-composer')];
+    return regions.map((region) => ({ top: region.scrollTop, height: region.clientHeight }));
+  });
+  const before = await background();
+  expect(await overview.scroll.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  expect(await timeline.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+
+  await edit.click();
+  const manager = page.getByRole('dialog', { name: '目标管理', exact: true });
+  await expect(manager).toBeVisible();
+  await captureMainNodeList(page, info, 'goal-dialog-linked-overview-1340x820');
+  const geometry = await manager.evaluate((element) => {
+    const { left, top, right, bottom, height } = element.getBoundingClientRect();
+    const form = element.closest('.message-composer')!.querySelector(':scope > .prompt-form')!;
+    return {
+      modal: element.matches(':modal'),
+      withinViewport: left >= 0 && top >= 0 && right <= innerWidth && bottom <= innerHeight,
+      aboveDetail: element.contains(document.elementFromPoint(right - 12, top + height / 2)),
+      beforeMessageFormBottom: top < form.getBoundingClientRect().bottom,
+    };
+  });
+  expect(geometry).toEqual({ modal: true, withinViewport: true, aboveDetail: true, beforeMessageFormBottom: true });
+  expect(await background()).toEqual(before);
+
+  await page.mouse.move(50, 400);
+  await page.mouse.wheel(0, 400);
+  await manager.getByRole('button', { name: '关闭目标管理' }).click();
+  await expect(manager).toBeHidden();
+  await expect(edit).toBeFocused();
+  expect(await background()).toEqual(before);
+
+  await edit.press('Enter');
+  await expect(manager).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Escape');
+  await expect(manager).toBeHidden();
+  await expect(edit).toBeFocused();
+  expect(await background()).toEqual(before);
+
+  await edit.click();
+  const revised = '完成本次报表预览与附件复核，记录隔离测试结果。';
+  const input = manager.getByRole('textbox', { name: '目标内容', exact: true });
+  await expect(input).toHaveValue(longGoalObjective);
+  await input.fill(revised);
+  await manager.getByRole('button', { name: '保存修改并执行', exact: true }).click();
+  await expect(manager.getByLabel('当前目标', { exact: true })).toContainText(revised);
+  expect(local.control.goals.get(ids.modern)?.objective).toBe(revised);
+  expect(local.control.sends).toBe(1);
+  await manager.getByRole('button', { name: '关闭目标管理' }).click();
+  await expect(edit).toBeFocused();
+  await expect(composer.getByLabel('会话目标', { exact: true })).toContainText(revised);
+});
+
+test('goal management scrolls within the short desktop split editor', async ({
+  page, local, signedIn: _signedIn,
+}, info) => {
+  await page.setViewportSize({ width: 1120, height: 600 });
+  await local.control.goal(ids.modern, 'set', longGoalObjective);
+  await page.goto('/main-node');
+  await new MainNodeShortcutsPage(page).setMainProject(local.id);
+  const overview = overviewUI(page);
+  await overview.open();
+  await overview.row(localTitle).getByRole('button', { name: localTitle, exact: true }).click();
+  await overview.dialog.getByRole('button', { name: '分屏', exact: true }).click();
+
+  const title = `本机工作空间 · ${localTitle}`;
+  const pane = overview.dialog.getByRole('region', { name: title, exact: true });
+  const openEditor = pane.getByRole('button', { name: /^(发送|追加)消息$/ });
+  await openEditor.click();
+  const editor = overview.dialog.getByRole('dialog', { name: title, exact: true });
+  const edit = editor.getByRole('button', { name: '修改目标', exact: true });
+  await expect(edit).toBeInViewport({ ratio: 1 });
+  const editorPosition = await editor.boundingBox();
+  const editorScroll = await editor.evaluate((element) => element.scrollTop);
+
+  await edit.click();
+  const manager = page.getByRole('dialog', { name: '目标管理', exact: true });
+  const save = manager.getByRole('button', { name: '保存修改并执行', exact: true });
+  await expect(manager).toBeInViewport({ ratio: 1 });
+  await expect(save).not.toBeInViewport();
+  const bounds = (await manager.boundingBox())!;
+  await page.mouse.move(bounds.x + 12, bounds.y + bounds.height / 2);
+  await page.mouse.wheel(0, 900);
+  await expect(save).toBeInViewport({ ratio: 1 });
+  await expect(manager.getByRole('textbox', { name: '目标内容' })).toBeInViewport({ ratio: 1 });
+  await expect(manager.getByRole('button', { name: '暂停目标' })).toBeInViewport({ ratio: 1 });
+  await expect(manager.getByRole('button', { name: '清除目标' })).toBeInViewport({ ratio: 1 });
+  expect(await manager.evaluate((element) => element.scrollTop)).toBeGreaterThan(0);
+  await captureMainNodeList(page, info, 'goal-dialog-split-editor-1120x600');
+
+  await page.keyboard.press('Escape');
+  await expect(manager).toBeHidden();
+  await expect(edit).toBeFocused();
+  expect(await editor.boundingBox()).toEqual(editorPosition);
+  expect(await editor.evaluate((element) => element.scrollTop)).toBe(editorScroll);
+  await page.keyboard.press('Escape');
+  await expect(editor).toBeHidden();
+  await expect(openEditor).toBeFocused();
+});
 
 test('the linked overview insets the active goal and message editor together', async ({
   page, local, signedIn: _signedIn,

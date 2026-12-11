@@ -27,6 +27,9 @@ export const titles = {
 export const approvalReason = '录制验收演示视频的确认请求';
 export const exactTurn = 'turn-1';
 export const progressText = '已经核对 BOM 回导，并开始验证人员显示。接下来将复查预览报告、导出的交付附件及各节点本轮的验收结果。';
+export const longGoalObjective = Array.from({ length: 12 }, (_, index) =>
+  `步骤 ${index + 1}：核对报告预览和导出附件，并记录隔离项目中的验收结果。`,
+).join('\n');
 const otherProject = '报告预览与附件验收';
 type Fixtures = typeof test extends TestType<infer T, infer _W> ? T : never;
 
