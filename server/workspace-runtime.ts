@@ -127,6 +127,8 @@ export function installWorkspaceRuntime(
     usage,
     terminals,
     notificationAttachments,
+    getReconnect: realtime.getReconnect,
+    publishSessionUpdates: realtime.publishSessionUpdates,
     pendingTurnApprovals: () => desktop.approvals?.list() ?? [],
     supportsProcessCleanup,
     larkHelpSnapshot: (details: boolean) => readHelpSnapshot(source, desktop.approvals, details),

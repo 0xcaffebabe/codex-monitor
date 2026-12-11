@@ -1,7 +1,7 @@
 import { ArrowDown, Clock, Code2, LoaderCircle, MessageSquare, WifiOff } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
-import { date, time } from '../../shared/format';
+import { cx, date, time } from '../../shared/format';
 import type { TimelineEvent } from '../../types';
 import { ActivityGroup } from './ActivityGroup';
 import { EventCard } from './EventCard';
@@ -18,6 +18,7 @@ export function Timeline({
   reconnect,
   workspaceId,
   historyEnabled = true,
+  preview,
   embedded = false,
   model,
   copied,
@@ -31,6 +32,7 @@ export function Timeline({
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
   workspaceId?: string;
   historyEnabled?: boolean;
+  preview?: ReactNode;
   embedded?: boolean;
   children?: ReactNode;
 }) {
@@ -63,12 +65,13 @@ export function Timeline({
         {...scrollHandlers}
       >
         <div className="timeline">
+          {!page && preview}
           {loading && !page ? (
-            <div className="empty" role="status">
-              <LoaderCircle className="spin" />
+            <div className={cx('empty', !!preview && 'timeline-loading')} role="status">
+              <LoaderCircle className="spin" aria-hidden="true" />
               <p>{syncing ? '新会话已创建，正在同步记录…' : '正在展开执行记录…'}</p>
             </div>
-          ) : (
+          ) : (page || (!error && historyEnabled && !preview)) && (
             <>
               {page?.before != null && historyEnabled && (
                 <button

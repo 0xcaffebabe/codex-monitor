@@ -45,6 +45,19 @@ export function installRealtime(
         send(client, 'turn-reconnect', reconnect);
     }
   };
+  const publishSessionUpdates = (versions: ReadonlyMap<string, string>) => {
+    if (closed || !versions.size) return;
+    const at = Date.now();
+    for (const client of clients) {
+      const threadId = client.threadId;
+      if (!threadId) continue;
+      const version = versions.get(threadId);
+      if (version !== undefined && auth.authenticate(client.token)) {
+        client.version = version;
+        send(client, 'update', { sessionId: threadId, version, at });
+      }
+    }
+  };
   const poll = async () => {
     if (busy || closed || !clients.size) return;
     busy = true;
@@ -156,5 +169,5 @@ export function installRealtime(
     counts.clear();
     reconnects.clear();
   };
-  return { close, getReconnect, setReconnect };
+  return { close, getReconnect, setReconnect, publishSessionUpdates };
 }

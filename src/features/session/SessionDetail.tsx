@@ -10,7 +10,7 @@ import { NewSessionComposer, type NewSessionOptions } from '../control/NewSessio
 import { useSessionControl } from '../control/useSessionControl';
 import { SessionBranchDialog } from '../git/GitBranchSelector';
 import GitDiff from '../git/GitDiff';
-import { DetailHeader } from './DetailHeader';
+import { DetailHeader, type DetailSummary } from './DetailHeader';
 import { FilePreviewDialog } from './FilePreviewDialog';
 import { MobileOutline } from './MobileOutline';
 import { Outline } from './Outline';
@@ -93,6 +93,8 @@ export function Detail(
     draftKey?: string;
     backLabel?: string;
     showWorkspaceInHeader?: boolean;
+    summary?: DetailSummary;
+    preview?: ReactNode;
     headerLocations?: ReadonlyMap<string, string>;
     displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
     showSessionStatusWithPending?: boolean;
@@ -194,6 +196,7 @@ export function Detail(
         }}
         offline={offline}
         session={session}
+        summary={props.summary}
         displayActivity={props.displayActivity}
         pendingStatus={pendingStatus(props.pendingInteraction)}
         showSessionStatusWithPending={props.showSessionStatusWithPending}
@@ -297,7 +300,7 @@ export function Detail(
         <div className="alert error" role="alert">
           <TriangleAlert size={16} />
           {error}
-          <button onClick={onRetry}>重试</button>
+          <button onClick={onRetry} disabled={!!props.summary && loading}>重试</button>
         </div>
       )}
       {page?.warnings.map((w) => (
@@ -346,6 +349,7 @@ export function Detail(
             connected={connected}
             workspaceId={workspaceId}
             historyEnabled={!offline}
+            preview={props.preview}
             embedded={!!overview}
             reconnect={props.reconnect}
             model={model}
@@ -353,7 +357,7 @@ export function Detail(
             onQuote={showComposer ? composerHandle?.quoteMessage : undefined}
             onOpenFile={user.role === 'admin' ? openFile : undefined}
           >
-            {!mobile && (
+            {!mobile && (!props.summary || page) && (
               <Outline
                 key={session?.id}
                 outlineData={outlineData}

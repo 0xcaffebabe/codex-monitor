@@ -103,6 +103,7 @@ test('ordinary detail appends a quoted draft with its attachment and locks it du
   expect(uploaded.status()).toBe(201);
   const { id } = await uploaded.json();
   const user = detail.locator('#event-user-1');
+  await expect(user).toContainText('请核对导出报告。');
   await (await expectQuoteBesideCopy(user)).click();
   const quotedDraft = '继续执行前请核对。\n\n' + quotedUser;
   await expectFocusedDraft(draft, quotedDraft);
@@ -157,7 +158,7 @@ test('quoting opens the running overview composer and keeps its existing draft w
   await expect(pane.getByRole('button', { name: '追加消息', exact: true })).toBeVisible();
   const editor = page.getByRole('dialog', { name: paneLabel, exact: true });
   await expect(editor).toBeHidden();
-  const progress = pane.getByRole('article').filter({ hasText: '进展更新' });
+  const progress = pane.getByRole('article').filter({ hasText: '表格字段齐全。' });
   await (await expectQuoteBesideCopy(progress)).click();
   const draft = editor.getByRole('textbox', { name: '发送给 Codex 的消息' });
   await expectFocusedDraft(draft, quotedProgress);

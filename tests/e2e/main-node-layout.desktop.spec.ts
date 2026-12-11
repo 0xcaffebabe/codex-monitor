@@ -122,6 +122,7 @@ test('the Main Node composer opens a centered reference dialog without resizing 
 test('activity headings count visible reasoning and use the latest recorded activity time in both details', async ({
   page, signedIn: _signedIn, local,
 }, info) => {
+  await local.stop();
   const base = Date.now() - 30_000;
   const add = local.data.hist.prepare('INSERT INTO thread_items VALUES(?,?,?,?,?,?,?,?)');
   local.data.hist.prepare('DELETE FROM thread_items WHERE thread_id=? AND rollout_ordinal>=3').run(ids.modern);
@@ -142,6 +143,7 @@ test('activity headings count visible reasoning and use the latest recorded acti
   item(11, 'commandExecution', 12);
   item(12, 'agentMessage');
   item(13, 'reasoning');
+  await local.start();
   const list = await openMainNodeList(page, local.id);
   await list.getByRole('link', { name: localTitle, exact: true }).click();
 

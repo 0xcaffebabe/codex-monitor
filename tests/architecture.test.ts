@@ -19,6 +19,15 @@ function inspect(files: Record<string, string>) {
   }
 }
 
+test('architecture confines recent session snapshots to the authenticated gateway', () => {
+  const errors = inspect({
+    'server/workspaces/recent-sessions.ts': 'export class RecentSessionCache {}',
+    'server/workspaces/gateway.ts': 'import "./recent-sessions.js";',
+    'server/source.ts': 'import "./workspaces/recent-sessions.js";',
+  });
+  assert.deepEqual(errors, ['server/source.ts:1: recent session snapshots belong to the authenticated workspace gateway']);
+});
+
 test('architecture rejects unreachable frontend implementations while allowing shared contracts', () => {
   assert.deepEqual(
     inspect({

@@ -1,5 +1,5 @@
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import type { Agent } from 'node:http';
 import { PassThrough, Readable } from 'node:stream';
 import { checkServerIdentity, type ConnectionOptions as TlsOptions } from 'node:tls';
@@ -34,6 +34,8 @@ import {
 } from '../notifications/events.js';
 import { limitMarkdown } from '../notifications/markdown-limit.js';
 import { HostResourceSampler } from './resources.js';
+import { readRecentSessions } from './recent-sessions.js';
+import { RECENT_SESSION_INTERVAL_MS, RECENT_SESSION_TTL_MS } from '../transport/recent-sessions.js';
 import { HOST_RESOURCE_INTERVAL_MS } from '../../src/workspaces.js';
 import type { ClientUpdateChannel, UpdateStatus } from './update-channel.js';
 
@@ -82,6 +84,8 @@ export class MonitorClient {
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
   private resourceTimer?: ReturnType<typeof setInterval>;
+  private recentSessionTimer?: ReturnType<typeof setInterval>;
+  private recentSessionRead?: Promise<void>;
   private delay: number;
   private requests = new Map<string, ActiveRequest>();
   private larkSnapshotReads = 0;
@@ -322,6 +326,7 @@ export class MonitorClient {
               approvalStatus: true,
               workspaceProcessCleanup: this.runtime.supportsProcessCleanup,
               clientUpdate: this.options.updates ? true : undefined,
+              recentSessions: true,
             },
             version: PROTOCOL_VERSION,
             hostname: os.hostname(),
@@ -349,6 +354,7 @@ export class MonitorClient {
               socket,
               process.platform === 'win32' && !!frame.capabilities.hostUptime,
             );
+          if (frame.capabilities?.recentSessions) this.startRecentSessionReporting(socket);
           this.options.onStatus?.('connected');
         } else if (!this.ready) throw new Error('Handshake required');
         else if (frame.type === 'client-update' && this.updateReporting && this.options.updates) {
@@ -503,6 +509,7 @@ export class MonitorClient {
       clearTimeout(handshake);
       clearInterval(this.heartbeat);
       clearInterval(this.resourceTimer);
+      clearInterval(this.recentSessionTimer);
       this.ready = false;
       this.turnWait = false;
       this.managedTurnWaits = false;
@@ -549,6 +556,42 @@ export class MonitorClient {
     void report();
     this.resourceTimer = setInterval(report, HOST_RESOURCE_INTERVAL_MS);
     this.resourceTimer.unref();
+  }
+  private startRecentSessionReporting(socket: WebSocket) {
+    const connectedAt = performance.now();
+    let published = new Map<string, string>();
+    const isCurrent = () => this.socket === socket && this.ready && !this.stopped;
+    const canSend = () => isCurrent() && socket.bufferedAmount <= CHUNK_BYTES;
+    const report = () => {
+      if (this.recentSessionRead || !canSend()) return;
+      const started = performance.now();
+      const { source, getReconnect, supportsProcessCleanup } = this.runtime;
+      this.recentSessionRead = readRecentSessions(source, getReconnect, supportsProcessCleanup, Date.now())
+        .then(async (sessions) => {
+          if (!canSend() || performance.now() - started >= RECENT_SESSION_TTL_MS || (!published.size && !sessions.length)) return;
+          const next = new Map<string, string>();
+          const changed = new Map<string, string>();
+          for (const detail of sessions) {
+            const { session, version } = detail.page;
+            const fingerprint = createHash('sha256').update(JSON.stringify(detail)).digest('hex');
+            next.set(session.id, fingerprint);
+            if (published.get(session.id) !== fingerprint) changed.set(session.id, version);
+          }
+          for (const id of published.keys()) {
+            if (!next.has(id)) changed.set(id, '');
+          }
+          await sendFrame(socket, { type: 'recent-sessions', sampledAfterMs: Math.round(started - connectedAt), sessions });
+          if (!isCurrent()) return;
+          published = next;
+          // Forwarded SSE chunks follow this report on the same ordered connection.
+          this.runtime.publishSessionUpdates(changed);
+        })
+        .catch(() => {})
+        .finally(() => { this.recentSessionRead = undefined; });
+    };
+    this.recentSessionTimer = setInterval(report, RECENT_SESSION_INTERVAL_MS);
+    this.recentSessionTimer.unref();
+    report();
   }
   private async forwardLarkReply(
     socket: WebSocket,
@@ -735,6 +778,7 @@ export class MonitorClient {
     clearTimeout(this.reconnectTimer);
     clearInterval(this.heartbeat);
     clearInterval(this.resourceTimer);
+    clearInterval(this.recentSessionTimer);
     const socket = this.socket;
     if (socket && socket.readyState !== WebSocket.CLOSED) {
       await new Promise<void>((resolve) => {
@@ -745,6 +789,7 @@ export class MonitorClient {
     await proxyClosed;
     await this.notificationConfiguration;
     await this.reporter.close();
+    await this.recentSessionRead;
     await this.runtime.close();
   }
 }

@@ -333,6 +333,7 @@ export function MainNodeLinkedOverview({
               child={selectedChild}
               parent={!!selectedParentId}
               parentSummary={selectedParent}
+              parentProgress={selectedGroup?.progress}
               headerLocations={headerLocations}
               online={!!selectedWorkspace?.online}
               enabled={!split}
@@ -582,7 +583,7 @@ function ChildRow({ child, selected, onOpen }: {
 }
 
 function MainNodeOverviewDetail({
-  selection, target, child, parent, parentSummary, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
+  selection, target, child, parent, parentSummary, parentProgress, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
   user, canSend, composeUrl, taskWatches, onClose, onRefresh, onOpenChild, onOpenCurrent,
 }: {
   selection: OverviewSelection;
@@ -590,6 +591,7 @@ function MainNodeOverviewDetail({
   child?: MainNodeOverviewChild;
   parent: boolean;
   parentSummary?: MainNodeSession;
+  parentProgress?: MainNodeLatestActivity;
   headerLocations?: ReadonlyMap<string, string>;
   online: boolean;
   enabled: boolean;
@@ -615,10 +617,24 @@ function MainNodeOverviewDetail({
   const detail = useSessionDetail(sessionId, workspaceId, {
     poll: true, enabled: online && enabled, turnId,
   });
+  const outside = parent && detail.page && !isMainNodeSession(detail.page.session, target.projectPath);
+  const page = outside ? undefined : detail.page;
   const transferred = !!parentSummary?.managingSessionId;
-  const scope = executionDetailScope(binding, detail.page, transferred);
+  const scope = executionDetailScope(binding, page, transferred);
   const canHandle = (parent || !!child) && scope.canHandle;
-  const interaction = useExecutionInteraction(workspaceId, sessionId, online && enabled && user.role === 'admin' && canHandle);
+  const interaction = useExecutionInteraction(workspaceId, sessionId,
+    online && enabled && user.role === 'admin' && canHandle);
+  const childSession = child && mainNodeChildSession(child);
+  const summary = parent ? parentSummary : childSession;
+  const title = summary?.title || (summary ? '未命名会话' : `${parent ? '主会话' : '目标会话'} ${sessionId.slice(0, 8)}`);
+  const turnActivity = binding?.state === 'turn' ? binding.activity : undefined;
+  const progress = execution ? turnActivity?.latestActivity :
+    parent ? parentProgress : childSession?.latestActivity;
+  const parentActivity = parent ? page?.session ?? parentSummary : undefined;
+  const summaryActivity = execution ? turnActivity : summary;
+  const displayActivity = parentActivity ? mainNodeSessionPresentation(parentActivity, parentSummary?.executionActivity) :
+    scope.display ?? (!page && summaryActivity
+      ? { status: summaryActivity.status, updatedAt: summaryActivity.updatedAt ?? 0 } : undefined);
   let readOnlyReason: string | undefined;
   if (!parent) {
     if (transferred) readOnlyReason = transferredExecutionReason;
@@ -632,8 +648,6 @@ function MainNodeOverviewDetail({
     if (mobile) panel.current?.querySelector<HTMLButtonElement>('.back-button')?.focus({ preventScroll: true });
     else setRecordsOpen(false);
   }, [mobile]);
-  const outside = parent && detail.page && !isMainNodeSession(detail.page.session, target.projectPath);
-  const page = outside ? undefined : detail.page;
   const count: ExecutionCountProps = parentSummary
     ? sessionExecutionCount(parentSummary, online, false)
     : { state: online ? 'loading' : 'source-offline' };
@@ -646,14 +660,20 @@ function MainNodeOverviewDetail({
       <Detail
         user={user}
         page={page}
+        summary={{ title, project: summary?.project ?? (parent ? target.projectName : undefined) }}
+        preview={progress && (
+          <section className="linked-overview-preview" aria-label={execution ? '执行轮次进展' : '全览最新进展'}>
+            <h2>{execution ? '本轮进展' : '最新进展'}</h2>
+            <p>{progress.text}</p>
+          </section>
+        )}
         workspaceId={workspaceId}
         workspaceName={workspaceName}
         showWorkspaceInHeader={!parent}
         headerLocations={headerLocations}
         pendingInteraction={interaction}
         showSessionStatusWithPending
-        displayActivity={parent && page ? mainNodeSessionPresentation(page.session, parentSummary?.executionActivity) :
-          execution ? scope.display : undefined}
+        displayActivity={displayActivity}
         connected={online}
         offline={!online}
         reconnect={online ? page?.reconnect : undefined}

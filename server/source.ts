@@ -2,7 +2,8 @@ import { existsSync, statSync } from 'node:fs';
 import type { MainNodeExecutionCount, MainNodeExecutionTurn } from '../src/control-types.js';
 import {
   latestTimelineActivity, summarizeTimelineActivity,
-  type SessionContext, type SessionOutline, type SessionPage, type SessionTurnActivity, type SessionTurnTiming, type TimelineEvent,
+  type RecentSessionDetail, type SessionContext, type SessionOutline, type SessionPage,
+  type SessionTurnActivity, type SessionTurnTiming, type TimelineEvent,
 } from '../src/types.js';
 import { metadataFromRollout } from './context.js';
 import { localImage, normalizeImagePath } from './media.js';
@@ -27,6 +28,10 @@ import { historyTurnTiming } from './source/turn-timing.js';
 import { historyUserMessageTime } from './source/user-message-time.js';
 
 export { validId } from './source/session.js';
+type TimelinePositions = Pick<RecentSessionDetail, 'rows' | 'live'> & { ambiguousCursor?: boolean };
+const projectEvent = (event: TimelineEvent) => withMessageFiles(withMessageImages(event));
+const rolloutHistory = (session: InternalSession) =>
+  session.statusSource === 'rollout' && session.historyMode === 'legacy';
 /** Coordinates metadata, persisted history and rollout readers. */
 export class CodexSource {
   private databases: SourceDatabases;
@@ -67,6 +72,19 @@ export class CodexSource {
   }
   attentionSessions(since: number) {
     return this.index.attentionSessions(since);
+  }
+  async recentDetailCandidates(since: number, limit: number) {
+    const { running, waiting } = await this.attentionSessions(since);
+    const byActivity = (a: InternalSession, b: InternalSession) => b.updatedAt - a.updatedAt;
+    const active = [...running, ...waiting].sort(byActivity).slice(0, limit);
+    if (active.length === limit) return active;
+    // Older indexes learn the active status from the rollout itself.
+    const selected = new Set(active.map(({ id }) => id));
+    const legacy = (await this.index.notificationSessions()).filter((session) =>
+      !session.archived && !session.subagent && rolloutHistory(session) &&
+      !selected.has(session.id) && session.updatedAt >= since,
+    ).sort(byActivity);
+    return [...active, ...legacy.slice(0, limit - active.length)];
   }
   get(id: string) {
     return this.index.get(id);
@@ -218,11 +236,7 @@ export class CodexSource {
   }
   activity(id: string): { turnId: string; compacting: boolean; running: boolean } | undefined {
     if (!validId(id) || (this.scope && !this.scope.allows(id)) || !this.databases.history) return;
-    const turn = this.databases.history
-      .prepare(
-        'SELECT turn_id,status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
-      )
-      .get(id);
+    const turn = this.latestHistoryTurn(id);
     if (!turn) return;
     const itemType = this.databases.historyColumns.has('item_type')
       ? 'item_type'
@@ -243,6 +257,11 @@ export class CodexSource {
           )
           .get(id, turn.turn_id!),
     };
+  }
+  private latestHistoryTurn(id: string) {
+    return this.databases.history?.prepare(
+      'SELECT turn_id,status FROM thread_turns WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1',
+    ).get(id);
   }
   async version(id: string) {
     const s = await this.get(id);
@@ -288,6 +307,7 @@ export class CodexSource {
   }
   private async readTimelinePage(
     s: InternalSession, before: number | undefined, limit: number, compact = false, turnId?: string,
+    positions?: TimelinePositions,
   ) {
     const { id } = s;
     const project = compact ? activityItemSql : displayItemSql;
@@ -319,9 +339,15 @@ export class CodexSource {
           .all(id, ...(turnId ? [turnId] : []), before ?? Number.MAX_SAFE_INTEGER, limit + 1, id);
         if (compact) total = rows.length;
         const hasMore = rows.length > limit;
+        if (positions && hasMore && rows[limit - 1].rollout_ordinal === rows[limit].rollout_ordinal)
+          positions.ambiguousCursor = true;
         if (hasMore) rows.pop();
         rows.reverse();
         for (const row of rows) {
+          const position: TimelinePositions['rows'][number] | undefined = positions && {
+            ordinal: Number(row.rollout_ordinal), timestamp: Number(row.created_at_ms),
+          };
+          if (position) positions?.rows.push(position);
           try {
             const e = normalizeItem(
               JSON.parse(String(row.item_json)),
@@ -337,6 +363,7 @@ export class CodexSource {
                   ? Number(row.completed_at_ms) - Number(row.started_at_ms)
                   : undefined;
               events.push(e);
+              if (position) position.event = e;
             }
           } catch {
             warnings.push('一条执行记录无法解析，已跳过。');
@@ -379,6 +406,7 @@ export class CodexSource {
                   }
                   if (i >= 0) events[i] = e;
                   else events.push(e);
+                  positions?.live.push(e);
                 }
               } catch {}
             }
@@ -390,7 +418,8 @@ export class CodexSource {
         total = 0;
       }
     }
-    if (!total && !compact) {
+    const usedRollout = !total && !compact;
+    if (usedRollout) {
       const parsed = await this.rollouts.read(s);
       turnTiming = parsed.turnTiming;
       hasComputerUse = parsed.events.some((event) => event.computerUse);
@@ -400,6 +429,10 @@ export class CodexSource {
       const start = Math.max(0, end - limit);
       events = events.slice(start, end);
       next = start > 0 ? start : null;
+      if (positions) {
+        positions.rows = events.map((event, index) => ({ ordinal: start + index, timestamp: event.timestamp, event }));
+        positions.live = [];
+      }
       if (s.statusSource === 'rollout') s.status = parsed.status;
       if (!this.rollouts.safeFile(s.file))
         warnings.push('此会话的本地记录文件不存在或不在允许的会话目录内。');
@@ -410,24 +443,51 @@ export class CodexSource {
       for (const event of pending) {
         if (events.some((e) => e.id === event.id)) continue;
         events.push(event);
+        positions?.live.push(event);
       }
       orderByTimestamp = true;
     }
     if (orderByTimestamp) events.sort((a, b) => a.timestamp - b.timestamp);
-    return { events, total, next, turnTiming, hasComputerUse, warnings };
+    return { events, total, next, turnTiming, hasComputerUse, warnings, usedRollout };
   }
   async detail(id: string, before?: number, limit = 70, turnId?: string): Promise<SessionPage | null> {
     const s = await this.get(id);
     if (!s) return null;
-    const { events, total, next, turnTiming, hasComputerUse, warnings } =
-      await this.readTimelinePage(s, before, limit);
-    const version = await this.version(id);
+    const timeline = await this.readTimelinePage(s, before, limit);
+    return { ...await this.detailMetadata(s, timeline, turnId), events: timeline.events.map(projectEvent) };
+  }
+  async recentDetail(id: string, limit: number): Promise<RecentSessionDetail | undefined> {
+    const indexed = await this.get(id);
+    if (!indexed || indexed.archived || !this.allowsSession(id)) return;
+    // Background probes can project a legacy rollout status without changing the session index.
+    const s = { ...indexed };
+    if (s.status !== 'running' && s.status !== 'waiting' && !rolloutHistory(s)) return;
+    const positions: TimelinePositions = { rows: [], live: [] };
+    const timeline = await this.readTimelinePage(s, undefined, limit, false, undefined, positions);
+    // A temporary SQLite fallback can change cursor domains as soon as SQLite is readable again.
+    if (positions.ambiguousCursor || (timeline.usedRollout && s.historyMode !== 'legacy')) return;
+    const page = await this.detailMetadata(s, timeline);
+    if (s.statusSource === 'history') {
+      const turn = this.latestHistoryTurn(id);
+      if (!turn || turn.turn_id !== s.latestTurn || !['inProgress', 'in_progress'].includes(String(turn.status))) return;
+    }
+    if (page.session.status !== 'running' && page.session.status !== 'waiting') return;
+    return {
+      page,
+      rows: positions.rows.map(({ event, ...row }) => event ? { ...row, event: projectEvent(event) } : row),
+      live: positions.live.map(projectEvent),
+    };
+  }
+  private async detailMetadata(
+    s: InternalSession, { events, total, next, turnTiming, hasComputerUse, warnings }: Awaited<ReturnType<CodexSource['readTimelinePage']>>,
+    turnId?: string,
+  ): Promise<Omit<SessionPage, 'events'>> {
+    const version = await this.version(s.id);
     const metadata = await this.rolloutMetadata(s);
     const activity = turnId ? await this.executionTurnActivity(s, turnId).catch(() => undefined) : undefined;
     return {
       session: publicSession(s),
       reasoningEffort: s.reasoningEffort ?? metadata?.reasoningEffort,
-      events: events.map((event) => withMessageFiles(withMessageImages(event))),
       total,
       before: next,
       version,

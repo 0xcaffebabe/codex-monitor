@@ -380,6 +380,29 @@
 }
 
 .linked-overview-detail .timeline { padding-inline: var(--session-gutter); }
+.linked-overview-preview {
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 12px;
+  background: var(--surface2);
+  overflow-wrap: anywhere;
+}
+.linked-overview-preview h2 {
+  margin: 0 0 6px;
+  color: var(--muted);
+  font-size: var(--font-meta);
+  font-weight: 600;
+}
+.linked-overview-preview p { margin: 0; }
+.linked-overview-detail .timeline-loading {
+  flex-direction: row;
+  justify-content: flex-start;
+  min-height: 0;
+  padding: 12px 0;
+  text-align: start;
+}
+.linked-overview-detail .timeline-loading svg { flex: 0 0 16px; width: 16px; }
+.linked-overview-detail .timeline-loading p { margin: 0; }
 .linked-overview-detail .detail-panel { min-height: 0; }
 .linked-overview-detail .main-node-detail-topbar { flex: none; }
 

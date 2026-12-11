@@ -25,11 +25,14 @@ import { SessionInformation } from './SessionInformation';
 import { SessionTurnTimer } from './SessionTurnTimer';
 import type { DetailProps } from './useTimeline';
 
+export type DetailSummary = { title: string; project?: string };
+
 export function DetailHeader({
   page,
   onBack,
   backLabel = '返回会话列表',
   session,
+  summary,
   displayActivity,
   pendingStatus,
   showSessionStatusWithPending,
@@ -54,6 +57,7 @@ export function DetailHeader({
   creationTitle,
 }: Pick<DetailProps, 'page' | 'onBack'> & {
   session?: Session;
+  summary?: DetailSummary;
   displayActivity?: Pick<Session, 'status' | 'updatedAt'>;
   pendingStatus?: 'pending-approval' | 'pending-input';
   showSessionStatusWithPending?: boolean;
@@ -88,11 +92,13 @@ export function DetailHeader({
   creationTitle?: string;
 }) {
   const [showInfo, setShowInfo] = useState(false);
+  const project = session?.project ?? summary?.project;
   const location = mobile && !overview && !showWorkspace
-    ? session?.project || workspaceName
-    : [workspaceName, session?.project].filter(Boolean).join(' · ');
+    ? project || workspaceName
+    : [workspaceName, project].filter(Boolean).join(' · ');
   const desktopOwnerLabel = 'Codex 桌面端持有';
-  const title = creationTitle || overview?.title || session?.title || '读取会话…';
+  const title = creationTitle || overview?.title ||
+    (session ? session.title || '未命名会话' : summary?.title || '读取会话…');
   const resize = overview?.resize;
   const compactOwner = mobile || !!overview;
   const lastActiveAt = displayActivity?.updatedAt ?? overview?.lastActiveAt;
@@ -101,7 +107,7 @@ export function DetailHeader({
     lastActiveAt > 0 && lastActiveAt <= 8.64e15 ? new Date(lastActiveAt) : undefined;
 
   return (
-    <header className={cx('detail-header', session && !overview && 'session-detail-header')}>
+    <header className={cx('detail-header', (session || summary) && !overview && 'session-detail-header')}>
       <div className="detail-heading-row">
         {overview?.leading}
         {onBack && <button type="button" className="icon-button back-button" title={backLabel} onClick={onBack}>
@@ -111,7 +117,7 @@ export function DetailHeader({
           <div className="detail-title-row">
             {overview ? <h3 title={title}>{title}</h3> : <h1 title={title}>{title}</h1>}
           </div>
-          {!creationTitle && (session || overview) && (
+          {!creationTitle && (session || summary || overview) && (
             <div className={cx('detail-heading-meta', !!locations?.size && 'with-locations')}>
               {offline ? <span>离线</span> : status && <Status status={status} />}
               {!offline && showSessionStatusWithPending && pendingStatus && <Status status={pendingStatus} />}

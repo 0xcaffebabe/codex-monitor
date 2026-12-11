@@ -30,6 +30,7 @@ for (const viewport of [
 
       const { detail, draft } = session;
       await draft.fill('请用简短结论。');
+      await expect(detail.locator('#event-user-1')).toContainText('请核对导出报告。');
       const quoteUser = await expectQuoteBesideCopy(detail.locator('#event-user-1'), true);
       await quoteUser.tap();
       const afterUser = '请用简短结论。\n\n' + quotedUser;

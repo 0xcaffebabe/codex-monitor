@@ -101,6 +101,7 @@ flowchart TD
 | Main Node 分屏与底栏运行入口 | useMainNodeRunningSessions / MainNodeOverview | 共用配置项目的运行查询与总数。分屏复用普通全览的面板跟踪，执行明细随记录窗口挂载与取消 |
 | 工作空间运行计数 | useWorkspaceRunningSessions / useSessionList | 共用全项目运行查询。成功结果提供分空间总数，未同步、离线或读取失败的空间显示未知 |
 | 会话历史与阅读锚点 | useSessionDetail / DetailLoader、useTimeline | 全览的每个面板独立持有同一套 hooks，隐藏或离线停止详情轮询，放大沿用该面板状态 |
+| 正在执行的会话近期详情 | Client 本地会话读取器、Server WorkspaceGateway / RecentSessionCache | 协商后按当前连接上报，Server 按工作空间和线程索引内存窗口，中心鉴权后读取。历史分页沿用 Client 卷宗的原始游标，结束、断开、过期及 Server 重启淘汰对应窗口 |
 
 ## 技术方案清单与兼容约束
 

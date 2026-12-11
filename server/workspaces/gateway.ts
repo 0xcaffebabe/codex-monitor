@@ -9,6 +9,7 @@ import type { Identity } from '../authorization.js';
 import type { ServerMaintenance } from '../maintenance/routes.js';
 import { buildCommitAt } from '../build-info.js';
 import { admin, fail } from '../http/access.js';
+import { sessionDetailQuery } from '../http/session-detail-query.js';
 import { OperationError, sendOperation, type OperationActor } from '../http/operation.js';
 import {
   CHUNK_BYTES,
@@ -24,6 +25,9 @@ import {
   type Frame,
 } from '../transport/protocol.js';
 import { WorkspaceStore } from './store.js';
+import { validId } from '../source/session.js';
+import { RecentSessionCache } from './recent-sessions.js';
+import { RECENT_SESSION_TTL_MS } from '../transport/recent-sessions.js';
 import type { NotificationService } from '../notifications/service.js';
 import type { NotificationPolicy } from '../notifications/events.js';
 import type { NotificationAttachmentRef, NotificationAttachmentResult } from '../notifications/attachments.js';
@@ -62,6 +66,7 @@ type Pending = {
   authorize: Grant;
   timer: ReturnType<typeof setTimeout>;
   started: boolean;
+  changedSession?: string;
   waiting: boolean;
   bodyAck?: { resolve: () => void; reject: (error: Error) => void };
   drainAck?: () => void;
@@ -98,6 +103,11 @@ type Peer = {
   clientUpdate: boolean;
   attachments: Map<string, (frame: Frame) => void>;
   resources: (HostResourceSample & { receivedAt: number }) | null;
+  recentSessions?: {
+    welcomedAt: number;
+    lastSample: number;
+    mutations: Map<string, { at: number; version?: string }>;
+  };
   pending: Map<string, Pending>;
   grants: Map<string, Grant>;
   notificationPolicies: Map<
@@ -126,6 +136,7 @@ export class WorkspaceGateway {
   onWorkspaceDisconnected?: (workspaceId: string) => void;
   authorizeManagedResume?: (workspaceId: string, sessionId: string, requestId: string, userId: string) => boolean;
   private peers = new Map<string, Peer>();
+  private recentSessions = new RecentSessionCache();
   private clientUpdates = new Map<string, { id: string; startedAt: number; status: ClientUpdateStatus }>();
   private wss = new WebSocketServer({
     noServer: true,
@@ -155,6 +166,7 @@ export class WorkspaceGateway {
     }, 15000);
     this.timer.unref();
     this.authorizationTimer = setInterval(() => {
+      this.recentSessions.expire(performance.now());
       for (const peer of this.peers.values())
         for (const [id, request] of peer.pending)
           if (!request.authorize()) this.unauthorized(peer, id, request);
@@ -194,6 +206,7 @@ export class WorkspaceGateway {
     });
   }
   disconnect(id: string) {
+    this.recentSessions.forget(id);
     const peer = this.peers.get(id);
     if (peer) {
       peer.ready = false;
@@ -346,6 +359,8 @@ export class WorkspaceGateway {
             (frame.platform === 'win32' || frame.platform === 'darwin') &&
             !!frame.capabilities?.workspaceProcessCleanup;
           peer.clientUpdate = id !== 'local' && !!frame.capabilities?.clientUpdate;
+          if (frame.capabilities?.recentSessions)
+            peer.recentSessions = { welcomedAt: performance.now(), lastSample: -1, mutations: new Map() };
           clearTimeout(handshake);
           void sendFrame(socket, {
             type: 'welcome',
@@ -360,6 +375,7 @@ export class WorkspaceGateway {
               ...(peer.turnWait && { turnWait: true }),
               ...(peer.turnWait && this.authorizeManagedResume && { managedTurnWaits: true }),
               clientUpdate: true,
+              ...(peer.recentSessions && { recentSessions: true }),
             },
           })
             .then(() => this.sendNotificationPolicy(peer, this.notifications.policy(), false))
@@ -376,6 +392,7 @@ export class WorkspaceGateway {
       clearTimeout(handshake);
       if (this.peers.get(id) === peer) {
         this.peers.delete(id);
+        this.recentSessions.forget(id);
         this.onWorkspaceDisconnected?.(id);
       }
       for (const [requestId, request] of peer.pending)
@@ -396,6 +413,28 @@ export class WorkspaceGateway {
     startServerChannel(socket, key, proof);
   }
   private receive(peer: Peer, frame: Frame) {
+    if (frame.type === 'recent-sessions') {
+      if (this.closed || !peer.ready || this.peers.get(peer.workspaceId) !== peer || !this.store.get(peer.workspaceId)) return;
+      const report = peer.recentSessions;
+      if (!report || frame.sampledAfterMs <= report.lastSample) return;
+      const now = performance.now();
+      // Compare elapsed time since the same handshake on both peers, independent of wall clock skew.
+      const sampledAt = report.welcomedAt + frame.sampledAfterMs;
+      if (sampledAt > now + RECENT_SESSION_TTL_MS || sampledAt + RECENT_SESSION_TTL_MS <= now) return;
+      report.lastSample = frame.sampledAfterMs;
+      for (const [id, mutation] of report.mutations) {
+        if (now - mutation.at >= RECENT_SESSION_TTL_MS) report.mutations.delete(id);
+      }
+      const sessions = frame.sessions.filter(({ page: { session, version } }) => {
+        const mutation = report.mutations.get(session.id);
+        if (!mutation) return true;
+        if (sampledAt <= mutation.at || version === mutation.version) return false;
+        report.mutations.delete(session.id);
+        return true;
+      });
+      this.recentSessions.replace(peer.workspaceId, sessions, Math.min(sampledAt, now) + RECENT_SESSION_TTL_MS);
+      return;
+    }
     if (frame.type === 'client-update-status') {
       const update = this.clientUpdate(peer.workspaceId);
       if (peer.clientUpdate && this.peers.get(peer.workspaceId) === peer &&
@@ -496,6 +535,18 @@ export class WorkspaceGateway {
     } else if (frame.type === 'response') {
       if (request.started) throw new Error('Duplicate response');
       request.started = true;
+      if (request.changedSession && peer.recentSessions && frame.status >= 200 && frame.status < 300) {
+        const id = request.changedSession;
+        const version = this.recentSessions.forgetSession(peer.workspaceId, id);
+        const { mutations } = peer.recentSessions;
+        const previous = mutations.get(id);
+        mutations.delete(id);
+        if (mutations.size >= 32) {
+          const oldest = mutations.keys().next().value;
+          if (oldest !== undefined) mutations.delete(oldest);
+        }
+        mutations.set(id, { at: performance.now(), version: version ?? previous?.version });
+      }
       request.sink.start(frame.status, frame.headers);
     } else if (frame.type === 'data') {
       if (!request.started || request.waiting) throw new Error('Invalid chunk sequence');
@@ -895,6 +946,9 @@ export class WorkspaceGateway {
     body: Buffer,
     binary = false,
   ) {
+    const pathname = input.path.split('?')[0];
+    if (input.method === 'POST') request.changedSession = /^\/api\/sessions\/([^/]+)\/(?:messages|commands)$/.exec(pathname)?.[1];
+    if (input.method === 'PUT') request.changedSession = /^\/api\/sessions\/([^/]+)\/title$/.exec(pathname)?.[1];
     try {
       await sendFrame(peer.socket, {
         type: 'request', id, grantId, ...input,
@@ -1138,10 +1192,22 @@ export class WorkspaceGateway {
       return fail(res, 404, '工作空间接口不存在');
     if (!mayAccessRoute(req.identity!, req.method, route))
       return fail(res, 403, '此操作需要管理员权限');
-    if (peer.pending.size >= MAX_REQUESTS) return fail(res, 429, '工作空间请求过多，请稍后重试');
     const upload = req.method === 'POST' && pathname === '/api/uploads';
     const binary = !!req.is('application/octet-stream');
     if (binary && !upload) return fail(res, 415, '二进制内容仅支持附件上传');
+    const threadId = req.method === 'GET' && /^\/api\/sessions\/([^/]+)$/.exec(pathname)?.[1];
+    if (threadId && validId(threadId)) {
+      const query = sessionDetailQuery.safeParse(req.query);
+      if (query.success && !query.data.turnId) {
+        const page = this.recentSessions.read(id, threadId, query.data.before, query.data.limit ?? 70);
+        if (page) {
+          res.setHeader('Cache-Control', 'no-store');
+          res.setHeader('X-Codex-Monitor-Detail', 'recent');
+          return res.json(page);
+        }
+      }
+    }
+    if (peer.pending.size >= MAX_REQUESTS) return fail(res, 429, '工作空间请求过多，请稍后重试');
     const userId = req.identity!.user.id;
     if (upload) {
       const release = this.acquireUpload(userId);
@@ -1208,6 +1274,7 @@ export class WorkspaceGateway {
   }
   close() {
     this.closed = true;
+    this.recentSessions.clear();
     clearInterval(this.timer);
     clearInterval(this.authorizationTimer);
     for (const peer of this.peers.values()) {

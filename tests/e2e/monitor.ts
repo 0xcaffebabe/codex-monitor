@@ -103,6 +103,9 @@ async function startMonitor(defer: Cleanup) {
       get control() {
         return control;
       },
+      get source() {
+        return active!.source;
+      },
     };
   }
 

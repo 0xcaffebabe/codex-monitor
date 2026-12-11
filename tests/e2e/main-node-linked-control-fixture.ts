@@ -158,13 +158,18 @@ export async function verifyLinkedChildControl(
   await expect(append).toBeEnabled();
   await child.stop();
   await expect(overview.detail.getByText('工作空间已离线，等待重新连接。', { exact: true })).toBeVisible();
+  await expect(timeline.getByText(nextProgress, { exact: true })).toBeAttached();
   await expect(connecting).toHaveCount(0);
   await expect(input).toHaveValue(draft);
   await expect(composer.getByRole('button', { name: '发送消息', exact: true })).toBeDisabled();
   const unavailable = '隔离节点暂时无法读取控制状态。';
   await page.route((url) => url.pathname === childPath + '/control', (route) =>
     route.fulfill({ status: 503, json: { error: unavailable } }), { times: 1 });
+  const reconnectedDetail = page.waitForResponse((response) =>
+    response.ok() && new URL(response.url()).pathname === childPath);
   await child.start();
+  await reconnectedDetail;
+  await expect(timeline.getByText(nextProgress, { exact: true })).toBeAttached();
   await expect(composer.getByText(unavailable, { exact: true })).toBeVisible();
   await expect(settings).toHaveCount(0);
   await press(composer.getByTitle('刷新发送状态', { exact: true }));

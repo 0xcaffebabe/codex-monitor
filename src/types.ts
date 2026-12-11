@@ -183,6 +183,13 @@ export interface SessionPage {
   reconnect?: SessionReconnect;
 }
 
+/** Client's display projection, with the original exclusive history cursors. */
+export type RecentSessionDetail = {
+  page: Omit<SessionPage, 'events' | 'selectedTurn'>;
+  rows: { ordinal: number; timestamp: number; event?: TimelineEvent }[];
+  live: TimelineEvent[];
+};
+
 export type SessionProcessSelection = { pid: number; token: string };
 export type SessionProcess = SessionProcessSelection & { name: string };
 export type SessionProcessPreview = { revision: string; processes: SessionProcess[] };

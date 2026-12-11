@@ -1,12 +1,19 @@
 import type { Locator } from '@playwright/test';
 import { ids } from '../fixture.js';
 import { verifyLinkedChildControl } from './main-node-linked-control-fixture.js';
+import { verifySlowLinkedDetail } from './main-node-linked-latency-fixture.js';
 import {
   exactTurn, expectOverviewWidth, longGoalObjective, overviewUI, setupLinkedOverview, titles,
 } from './main-node-linked-overview-fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('recent session detail opens across a slow workspace on desktop', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  await verifySlowLinkedDetail({ page, local, monitor }, false, info);
+});
 
 test('linked overview child keeps sending across dispatches on desktop', async ({
   page, local, monitor, signedIn: _signedIn,
@@ -291,6 +298,7 @@ test('the linked overview automatically loads older messages after opening an ex
   await expect(message(childMessage(25))).toHaveCount(0);
   const parentAnchor = anchorOf(parentMessage(106));
   const parentOffset = await atTop(parentAnchor);
+  await timeline.press('Home');
   await expect(message(parentMessage(105))).toBeAttached();
   await expect.poll(() => anchorOffset(parentAnchor)).toBeCloseTo(parentOffset, 0);
   await expect(message(childMessage(65))).toHaveCount(0);

@@ -7,6 +7,7 @@ import { NOTIFICATION_ATTACHMENT_LIMIT } from '../notifications/attachments.js';
 import { LARK_REPLY_MAX_BYTES, LARK_REPLY_MAX_ATTACHMENTS, LARK_REPLY_MAX_ERROR_LENGTH } from '../notifications/lark-replies.js';
 import { helpSnapshotSchema } from '../notifications/help-snapshot.js';
 import { nowReadSchema, nowResultSchema } from '../notifications/now-snapshot.js';
+import { recentSessionReport } from './recent-sessions.js';
 
 export const PROTOCOL_VERSION = 3;
 export const MAX_BODY = 20 * 1024 * 1024;
@@ -50,6 +51,7 @@ export const hostResourceSchema: z.ZodType<HostResourceSample> = z
   .strict();
 export const frameSchema = z.discriminatedUnion('type', [
   z.object({ type: z.literal('host-resources'), sample: hostResourceSchema }).strict(),
+  recentSessionReport,
   z.object({ type: z.literal('client-update'), id }).strict(),
   z.object({
     type: z.literal('client-update-status'),
@@ -161,6 +163,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       approvalStatus: z.boolean().optional(),
       workspaceProcessCleanup: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
+      recentSessions: z.boolean().optional(),
     }).optional(),
   }),
   z.object({
@@ -176,6 +179,7 @@ export const frameSchema = z.discriminatedUnion('type', [
       turnWait: z.boolean().optional(),
       managedTurnWaits: z.boolean().optional(),
       clientUpdate: z.boolean().optional(),
+      recentSessions: z.boolean().optional(),
     }).optional(),
   }),
   z.object({

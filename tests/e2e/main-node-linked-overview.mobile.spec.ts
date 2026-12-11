@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { ids } from '../fixture.js';
 import { verifyLinkedChildControl } from './main-node-linked-control-fixture.js';
+import { verifySlowLinkedDetail } from './main-node-linked-latency-fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, longGoalObjective, overviewUI, progressText, setupLinkedOverview, titles,
@@ -8,6 +9,12 @@ import {
 } from './main-node-linked-overview-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('recent session detail opens across a slow workspace on mobile', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  await verifySlowLinkedDetail({ page, local, monitor }, true, info);
+});
 
 test('linked overview child keeps sending across dispatches on mobile', async ({
   page, local, monitor, signedIn: _signedIn,
