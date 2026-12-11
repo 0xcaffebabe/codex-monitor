@@ -7,6 +7,7 @@ test('the Main Node homepage and workspace navigation stay reachable at 320 pixe
   page,
   signedIn,
   local,
+  monitor,
 }, info) => {
   await page.setViewportSize({ width: 320, height: 720 });
   await page.goto('/');
@@ -40,6 +41,52 @@ test('the Main Node homepage and workspace navigation stay reachable at 320 pixe
   }
   await mainNodeShortcut.tap();
   await expect(page).toHaveURL(/\/main-node$/);
+  await new MainNodeShortcutsPage(page).setMainProject(local.id);
+  await page.getByRole('button', { name: '任务台操作', exact: true }).tap();
+  await signedIn.account.logOut();
+  await page.goto('/login');
+  await expect(signedIn.account.signInHeading).toBeVisible();
+  await signedIn.account.logIn(monitor.credentials);
+  await expect(page).toHaveURL('/main-code');
+
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  const linkedList = overview.getByRole('region', { name: '主子会话列表' });
+  const parent = linkedList.getByRole('button', { name: localTitle, exact: true });
+  await expect(parent).toBeVisible();
+  await expect(overview.getByRole('button', { name: '分屏', exact: true })).toHaveCount(0);
+  await page.reload();
+  await expect(parent).toBeVisible();
+  await page.goto('/');
+  await expect(page).toHaveURL('/main-code');
+  await expect(parent).toBeVisible();
+  await page.goto('/main-node');
+  await expect(parent).toBeVisible();
+
+  const dock = page.getByRole('navigation', { name: '任务导航', exact: true });
+  const sessions = dock.getByRole('button', { name: '会话', exact: true });
+  await parent.tap();
+  await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
+  await expect(linkedList).toBeHidden();
+  await overview.getByRole('button', { name: '会话', exact: true }).tap();
+  await expect(parent).toBeFocused();
+  await expect(page).toHaveURL('/main-node');
+
+  const exit = overview.getByRole('button', { name: '退出全览', exact: true });
+  await exit.tap();
+  await expect(page).toHaveURL('/main-node?overview=0');
+  const list = page.getByRole('region', { name: '主会话列表', exact: true });
+  await list.getByRole('link', { name: localTitle, exact: true }).tap();
+  await expect(signedIn.session.heading(localTitle)).toBeVisible();
+  await sessions.tap();
+  await expect(page).toHaveURL('/main-node?overview=0');
+  await expect(list.getByRole('button', { name: '全览', exact: true })).toBeVisible();
+  await expect(overview).toBeHidden();
+
+  await page.goto('/main-node?overview=1');
+  await expect(parent).toBeVisible();
+  await exit.tap();
+  await expect(page).toHaveURL('/main-node?overview=0');
+  await expect(list).toBeVisible();
 });
 
 for (const viewport of [
@@ -72,7 +119,7 @@ for (const viewport of [
       ),
     );
     await page.setViewportSize(viewport);
-    await page.goto('/main-node');
+    await page.goto('/main-node?overview=0');
     const desk = new MainNodeShortcutsPage(page);
     await desk.setMainProject(local.id);
     await page.reload();

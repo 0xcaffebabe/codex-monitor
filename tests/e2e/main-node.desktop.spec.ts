@@ -63,7 +63,7 @@ test('Main Node opens and handles executions in place on the recorded workspace 
     executionEvent(target.id, { target: ids.legacy, at: firstDispatch - 1000 }),
     executionEvent(source.id, { tool: 'append', at: firstDispatch - 2000 }),
   );
-  await page.goto(mainNode);
+  await page.goto(mainNode + '?overview=0');
   await page.getByRole('button', { name: '配置工作空间和项目' }).click();
   await saveTarget(page, source.id);
   await page.getByTitle('关闭设置').click();
@@ -229,12 +229,15 @@ test('Main Node opens and handles executions in place on the recorded workspace 
   await expect(detail.getByText('测试回复：核对主会话继续输入')).toBeVisible();
 });
 
-test('root login opens the Main Node homepage and explicit session links survive login', async ({
+test('root login opens the Main Code overview and explicit views survive login', async ({
   page,
-  signedIn: { account, session },
+  signedIn: { account, newSession, session, workspace },
   monitor,
   local,
 }) => {
+  await page.goto('/main-code');
+  await expect(page.getByRole('heading', { name: '尚未配置 Main Node' })).toBeVisible();
+  await new MainNodeShortcutsPage(page).setMainProject(local.id);
   await account.logOut();
   await expect(account.signInHeading).toBeVisible();
   await page.goto('/');
@@ -242,35 +245,63 @@ test('root login opens the Main Node homepage and explicit session links survive
   await expect(page).toHaveURL('/');
   await account.logIn(monitor.credentials);
   await expect(page).toHaveURL('/main-code');
-  await expect(page.getByRole('heading', { name: mainHeading })).toBeVisible();
-  await page.getByRole('button', { name: '配置工作空间和项目' }).click();
-  await saveTarget(page, local.id);
-  await page.getByTitle('关闭设置').click();
-  await page.getByRole('region', { name: '主会话列表' })
-    .getByRole('link', { name: localTitle, exact: true }).click();
-  await expect(page).toHaveURL((url) =>
-    url.pathname === '/main-code' && url.searchParams.get('session') === ids.modern,
-  );
-  await expect(session.heading(localTitle)).toBeVisible();
+  const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  const linkedList = overview.getByRole('region', { name: '主子会话列表' });
+  await expect(linkedList.getByRole('button', { name: localTitle, exact: true })).toBeVisible();
+  await expect(overview.getByRole('button', { name: '分屏', exact: true })).toBeVisible();
+  const exit = overview.getByRole('button', { name: '退出全览', exact: true });
+  await exit.click();
+  await expect(page).toHaveURL('/main-code?overview=0');
+  await page.reload();
+  const list = page.getByRole('region', { name: '主会话列表' });
+  const row = list.getByRole('link', { name: localTitle, exact: true });
+  await expect(row).toBeVisible();
+  await expect(overview).toBeHidden();
+  await list.getByRole('button', { name: '全览', exact: true }).click();
+  await expect(page).toHaveURL('/main-code?overview=1');
+  await expect(linkedList).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL('/main-code?overview=0');
+  await expect(row).toBeVisible();
+  await page.goForward();
+  await expect(page).toHaveURL('/main-code?overview=1');
+  await expect(linkedList).toBeVisible();
+  await exit.click();
+  await expect(page).toHaveURL('/main-code?overview=0');
+  await expect(row).toBeVisible();
 
-  const legacyLink = new URL(page.url());
-  legacyLink.pathname = '/main-node';
-  await account.logOut();
-  await expect(account.signInHeading).toBeVisible();
-  await page.goto(legacyLink.href);
-  await expect(account.signInHeading).toBeVisible();
-  await account.logIn(monitor.credentials);
-  await expect(page).toHaveURL(legacyLink.href);
+  const signInAt = async (url: string) => {
+    await account.logOut();
+    await page.goto(url);
+    await expect(account.signInHeading).toBeVisible();
+    await account.logIn(monitor.credentials);
+    await expect(page).toHaveURL(url);
+  };
+  const sessionLink = (await row.getAttribute('href'))!.replace('/main-code', '/main-node');
+  await signInAt(sessionLink);
   await expect(session.heading(localTitle)).toBeVisible();
+  await expect(overview).toBeHidden();
 
-  const workspaceLink = `/?workspace=${local.id}&session=${ids.modern}&view=all`;
-  await account.logOut();
-  await expect(account.signInHeading).toBeVisible();
-  await page.goto(workspaceLink);
-  await expect(account.signInHeading).toBeVisible();
-  await account.logIn(monitor.credentials);
-  await expect(page).toHaveURL(workspaceLink);
+  await signInAt(sessionLink + '&overview=1');
+  await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
+  await exit.click();
+  await expect(page).toHaveURL(sessionLink);
+
+  const newMainLink = `/main-code?workspace=${local.id}&project=${projectId}&view=new`;
+  await signInAt(newMainLink);
+  await expect(page.getByRole('region', { name: '新建主会话', exact: true })).toBeVisible();
+  await expect(overview).toBeHidden();
+
+  const workspaceLink = `/?workspace=${local.id}&session=${ids.modern}&view=attention&result=turn-1`;
+  await signInAt(workspaceLink);
   await expect(session.heading(localTitle)).toBeVisible();
+  await expect(page.getByRole('region', { name: '本轮结果', exact: true })
+    .getByRole('button', { name: '定位本轮记录', exact: true })).toBeVisible();
+
+  await signInAt(`/?workspace=${local.id}&view=all`);
+  await expect(workspace.sessionListHeading).toBeVisible();
+  await signInAt(`/?workspace=${local.id}&view=new`);
+  await expect(newSession.draft).toBeVisible();
 });
 
 test('the workspace topbar opens Main Node before a project is configured', async ({
@@ -350,6 +381,8 @@ test('Main Node persists a fixed project and creates and continues only on that 
   await expect(config(page).getByRole('link', { name: '打开 Main Node 任务台' })).toHaveCount(0);
   await page.getByTitle('关闭设置').click();
   await signedIn.workspace.mainNodeShortcut.click();
+  await page.getByRole('button', { name: '退出全览', exact: true }).click();
+  await expect(page).toHaveURL('/main-node?overview=0');
   await expect(page.getByRole('heading', { name: mainHeading })).toBeVisible();
   const list = page.getByRole('region', { name: '主会话列表' });
   await expect(list.getByRole('link', { name: targetTitle })).toBeVisible();
@@ -483,7 +516,7 @@ test('Main Node retains loaded history and drafts on disconnect and discards the
   local,
 }) => {
   const target = await monitor.addWorkspace('调度节点', targetTitle);
-  await page.goto(mainNode);
+  await page.goto(mainNode + '?overview=0');
   await page.getByRole('button', { name: '配置工作空间和项目' }).click();
   await saveTarget(page, target.id);
   await page.getByTitle('关闭设置').click();
@@ -508,7 +541,7 @@ test('Main Node retains loaded history and drafts on disconnect and discards the
   await page.getByRole('button', { name: '系统设置' }).click();
   await saveTarget(page, local.id);
   await page.getByTitle('关闭设置').click();
-  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page).toHaveURL('/main-node?overview=0');
   await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
   await expect(editor).toHaveCount(0);
   await page.goto(originalLink);
@@ -571,6 +604,9 @@ test('viewers can read the configured project and see when it becomes unavailabl
   const returnToWorkspace = page.getByRole('link', { name: '返回工作空间' });
   await returnToWorkspace.click();
   await signedIn.workspace.mainNodeShortcut.click();
+  const linkedOverview = page.getByRole('dialog', { name: '任务全览', exact: true });
+  await expect(linkedOverview.getByRole('button', { name: localTitle, exact: true })).toBeVisible();
+  await linkedOverview.getByRole('button', { name: '退出全览', exact: true }).click();
   await page.getByRole('link', { name: localTitle }).click();
   await expect(
     page.getByRole('region', { name: '会话详情' }).getByRole('heading', { name: localTitle }),

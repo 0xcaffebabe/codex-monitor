@@ -13,7 +13,7 @@ test('the configured Main Node desktop header keeps one row and its actions reac
   const name = '用于验证单行标题的工作空间名称'.repeat(4);
   const source = await monitor.addWorkspace(name, '测试桌面任务台项目');
   const desk = new MainNodeShortcutsPage(page);
-  await page.goto('/main-node');
+  await page.goto('/main-node?overview=0');
   await desk.setMainProject(source.id);
   const header = page.locator('.main-node-header');
   const target = header.getByRole('group', { name: 'Main Node 工作空间和项目' });
@@ -155,7 +155,7 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
   remote.control.projects = async () => [...projects, alternate];
 
   const desk = new MainNodeShortcutsPage(page);
-  await page.goto('/main-node');
+  await page.goto('/main-node?overview=0');
   await desk.setMainProject(local.id);
   await expect(desk.trigger('create')).toHaveCount(1);
   await expect(desk.startMainSession).toBeHidden();
@@ -179,7 +179,7 @@ test('Main Node creates and continues sessions in the chosen workspace and keeps
   await desk.closeButton('create').click();
   await expect(create).toBeHidden();
   await expect(desk.trigger('create')).toBeFocused();
-  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page).toHaveURL('/main-node?overview=0');
 
   await desk.openProjectSession();
   await expect(project).toBeChecked();

@@ -183,6 +183,7 @@ test('Main Node uses the session drawer and keeps child previews accessible at n
   await page.goto(`/?workspace=${local.id}&view=all`);
   await signedIn.workspace.mainNodeShortcut.click();
   await expect(page).toHaveURL(/\/main-node$/);
+  await page.getByRole('button', { name: '退出全览', exact: true }).click();
   const main = list.getByRole('link', { name: localTitle });
   await main.click();
   const url = page.url();
@@ -226,7 +227,7 @@ test('Main Node uses the session drawer and keeps child previews accessible at n
   await expect(page).toHaveURL(url);
   await expect(heading).toBeVisible();
   await page.goBack();
-  await expect(page).toHaveURL(/\/main-node$/);
+  await expect(page).toHaveURL('/main-node?overview=0');
   await expect(main).toBeVisible();
   await page.goBack();
   await expect(signedIn.workspace.sessionListHeading).toBeVisible();

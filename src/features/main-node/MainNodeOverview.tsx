@@ -24,7 +24,6 @@ export function MainNodeOverview({
   workspaces,
   list,
   selected,
-  executionTopbar,
   canSend,
   composeUrl,
   taskWatches,
@@ -33,6 +32,7 @@ export function MainNodeOverview({
   sessionList,
   renderDialogs,
   onOpenSession,
+  onSelectSession,
   onClose,
 }: {
   user: User;
@@ -41,7 +41,6 @@ export function MainNodeOverview({
   workspaces: ManagedWorkspace[];
   list: ReturnType<typeof useMainNodeRunningSessions>;
   selected?: string;
-  executionTopbar?: (workspaceId: string, label: string) => ReactNode;
   canSend: boolean;
   composeUrl: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
@@ -50,6 +49,7 @@ export function MainNodeOverview({
   sessionList: ReactNode;
   renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
   onOpenSession: (sessionId: string) => void;
+  onSelectSession: (sessionId: string) => void;
   onClose: () => void;
 }) {
   const [ready, setReady] = useState(false);
@@ -117,6 +117,7 @@ export function MainNodeOverview({
         id: `main-node.${target.revision}`,
         tasks,
         initialTask: selected ? JSON.stringify([target.workspaceId, selected]) : undefined,
+        onSelectSession,
         total: list.total,
         empty,
         loadMore: loadMore ? () => void list.loadList(true) : undefined,
@@ -150,7 +151,6 @@ export function MainNodeOverview({
                   workspaces={workspaces}
                   user={user}
                   taskWatches={taskWatches}
-                  executionTopbar={executionTopbar}
                 />
               ),
             })}
@@ -198,7 +198,6 @@ type OverviewExecutionProps = {
   workspaces: ManagedWorkspace[];
   user: User;
   taskWatches: ReturnType<typeof useTaskWatches>;
-  executionTopbar?: (workspaceId: string, label: string) => ReactNode;
 };
 
 function OverviewExecutionPopover(props: OverviewExecutionProps) {
@@ -219,7 +218,7 @@ function OverviewExecutionPopover(props: OverviewExecutionProps) {
 }
 
 function OverviewExecutionList({
-  session, count, transferred, revision, online, workspaces, user, taskWatches, executionTopbar,
+  session, count, transferred, revision, online, workspaces, user, taskWatches,
 }: OverviewExecutionProps) {
   const [execution, setExecution] = useState<ExecutionSelection>();
   const workspace = execution && workspaces.find(({ id }) => id === execution.workspaceId);
@@ -242,7 +241,6 @@ function OverviewExecutionList({
           taskWatches={taskWatches}
           transferred={transferred}
           onClose={() => setExecution(undefined)}
-          mobileTopbar={executionTopbar?.(execution.workspaceId, workspace?.name ?? execution.workspaceName)}
         />
       )}
     </>

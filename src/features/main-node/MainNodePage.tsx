@@ -15,6 +15,7 @@ import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
 import {
   closeMainNodeOverview,
+  mainNodeListUrl,
   navigateMainNode,
   openMainNodeOverview,
   openWorkspaceSession,
@@ -62,7 +63,7 @@ function follow(
 }
 
 function returnToMainNodeList() {
-  navigateMainNode(location.pathname);
+  navigateMainNode(mainNodeListUrl());
 }
 
 export default function MainNodePage({ user, onLogout }: { user: User; onLogout: () => void }) {
@@ -330,14 +331,13 @@ function MainNodeWorkspace({
   const taskWatches = useTaskWatches(admin);
   const project = useMainNodeProject(target, online, admin);
   const canSend = admin && settingsAvailable && online && !!project?.available;
-  const [splitOverview, setSplitOverview] = useState(false);
+  const [splitRequested, setSplitRequested] = useState(false);
+  const splitOverview = !mobile && splitRequested;
   const [creatingInOverview, setCreatingInOverview] = useState(false);
   useEffect(() => {
-    if (!overview) {
-      setSplitOverview(false);
-      setCreatingInOverview(false);
-    }
-  }, [overview]);
+    if (!overview || mobile) setSplitRequested(false);
+    if (!overview) setCreatingInOverview(false);
+  }, [mobile, overview]);
   const draftActive = admin && (creating || creatingInOverview);
   const list = useMainNodeSessionList(target, workspace, draftActive, !overview || splitOverview || creatingInOverview);
   const overviewSearchRef = useRef<HTMLInputElement>(null);
@@ -527,8 +527,8 @@ function MainNodeWorkspace({
           headerActions={overviewActions}
           renderDialogs={overviewDialogs}
           split={splitOverview}
-          onSplit={() => setSplitOverview(true)}
-          renderSplit={(current) => (
+          onSplit={mobile ? undefined : () => setSplitRequested(true)}
+          renderSplit={(current, onSelectSession) => (
             <MainNodeOverview
               user={user}
               target={target}
@@ -536,7 +536,6 @@ function MainNodeWorkspace({
               workspaces={workspaces}
               list={runningList}
               selected={current ?? selected}
-              executionTopbar={executionTopbar}
               canSend={canSend}
               composeUrl={composeUrl}
               taskWatches={taskWatches}
@@ -569,12 +568,13 @@ function MainNodeWorkspace({
                       />
                     )}
                   </Popover>
-                  <button type="button" className="secondary linked-overview-return" onClick={() => setSplitOverview(false)}>
+                  <button type="button" className="secondary linked-overview-return" onClick={() => setSplitRequested(false)}>
                     返回全览列表
                   </button>
                 </>
               }
               onOpenSession={openOverviewSession}
+              onSelectSession={onSelectSession}
               onClose={closeMainNodeOverview}
             />
           )}

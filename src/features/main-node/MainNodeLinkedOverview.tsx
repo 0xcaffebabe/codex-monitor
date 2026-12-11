@@ -110,9 +110,9 @@ export function MainNodeLinkedOverview({
   headerContext: ReactNode;
   headerActions: ReactNode;
   renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
-  renderSplit: (selected?: string) => ReactNode;
+  renderSplit: (selected: string | undefined, onSelectSession: (sessionId: string) => void) => ReactNode;
   split: boolean;
-  onSplit: () => void;
+  onSplit?: () => void;
   mobileTopbar?: (workspaceId: string, workspaceName: string) => ReactNode;
   onClose: () => void;
 }) {
@@ -207,9 +207,11 @@ export function MainNodeLinkedOverview({
           {headerContext}
           <div className="linked-overview-actions">
             {headerActions}
-            <button type="button" className="secondary" onClick={onSplit}>
-              <Columns2 size={16} aria-hidden="true" /> 分屏
-            </button>
+            {onSplit && (
+              <button type="button" className="secondary" onClick={onSplit}>
+                <Columns2 size={16} aria-hidden="true" /> 分屏
+              </button>
+            )}
             <button ref={exit} className="secondary" type="button" aria-label="退出全览" onClick={onClose}>
               <X size={17} aria-hidden="true" /><span>退出全览</span>
             </button>
@@ -360,7 +362,7 @@ export function MainNodeLinkedOverview({
         </div>
       </div>
       {split
-        ? renderSplit(selection?.parentId)
+        ? renderSplit(selection?.parentId, selectParent)
         : renderDialogs(({ session }) => {
             selectParent(session.id);
             list.refresh();

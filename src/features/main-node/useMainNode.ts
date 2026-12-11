@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from '
 import { api, ApiError } from '../../api';
 import type { MainNodeSettings, MainNodeTarget, Project } from '../../control-types';
 import type { Session } from '../../types';
-import { navigateMainNode, subscribeNavigation, workspaceUrl } from '../../workspace-scope';
+import { mainNodeListUrl, navigateMainNode, subscribeNavigation, workspaceUrl } from '../../workspace-scope';
 
 export function useMainNode() {
   const [settings, setSettings] = useState<MainNodeSettings>();
@@ -14,7 +14,7 @@ export function useMainNode() {
     pending.current?.abort();
     const current = next.target?.revision ?? '';
     if (revision.current !== undefined && current !== revision.current)
-      navigateMainNode(location.pathname, true);
+      navigateMainNode(mainNodeListUrl(), true);
     revision.current = current;
     setSettings(next);
     setError('');
@@ -65,6 +65,9 @@ export function useMainNodeSelection(target?: MainNodeTarget | null) {
   const invalid = !!target && (!matches || (!!session && !sessionIdPattern.test(session)));
   const selected = target && !invalid ? session : undefined;
   const creating = !!target && !invalid && !selected && params.get('view') === 'new';
+  const overviewParam = params.get('overview');
+  const overview = !!target &&
+    (overviewParam === '1' || (overviewParam === null && !selected && !creating && !invalid));
   function link(id?: string, newSession = false) {
     if (!target || (!id && !newSession)) return location.pathname;
     const next = new URLSearchParams({ workspace: target.workspaceId, project: target.projectId });
@@ -72,7 +75,7 @@ export function useMainNodeSelection(target?: MainNodeTarget | null) {
     else next.set('view', 'new');
     return location.pathname + '?' + next;
   }
-  return { search, selected, creating, invalid, overview: !!target && params.get('overview') === '1', link };
+  return { selected, creating, invalid, overview, link };
 }
 
 export function useMainNodeProject(target: MainNodeTarget, online: boolean, admin: boolean) {

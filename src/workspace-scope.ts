@@ -49,9 +49,10 @@ export function subscribeNavigation(listener: () => void) {
 export const isOverviewRoute = () => location.pathname === overviewPath;
 export const isMainNodeRoute = () =>
   location.pathname === mainNodePath || location.pathname === defaultHomePath;
+export const mainNodeListUrl = () => location.pathname + '?overview=0';
 
 export function navigateMainNode(url: string, replace = false) {
-  if (url === location.pathname + location.search) return;
+  if (url === location.pathname + location.search + location.hash) return;
   if (replace) history.replaceState(null, '', url);
   else history.pushState(null, '', url);
   window.dispatchEvent(new Event(navigationEvent));
@@ -61,18 +62,19 @@ export function openMainNodeOverview() {
   const params = new URLSearchParams(location.search);
   if (params.get('overview') === '1') return;
   params.set('overview', '1');
-  history.pushState({ openedFromMainNode: true }, '', location.pathname + '?' + params);
+  history.pushState({ openedFromMainNode: true }, '', location.pathname + '?' + params + location.hash);
   window.dispatchEvent(new Event(navigationEvent));
 }
 
 export function closeMainNodeOverview() {
-  if (history.state?.openedFromMainNode === true) {
+  const params = new URLSearchParams(location.search);
+  if (params.get('overview') === '1' && history.state?.openedFromMainNode === true) {
     history.back();
     return;
   }
-  const params = new URLSearchParams(location.search);
-  params.delete('overview');
-  navigateMainNode(location.pathname + (params.size ? '?' + params : ''), true);
+  if (params.get('session')) params.delete('overview');
+  else params.set('overview', '0');
+  navigateMainNode(location.pathname + (params.size ? '?' + params : '') + location.hash, true);
 }
 
 export function openOverview() {

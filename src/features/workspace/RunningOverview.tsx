@@ -23,7 +23,6 @@ import type { ManagedWorkspace } from '../../workspaces';
 import type { AttentionSession, AttentionWorkspace } from '../../attention-types';
 import { Popover } from '../../shared/ui/Popover';
 import { Status } from '../../shared/ui/Status';
-import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
@@ -54,6 +53,7 @@ type RunningOverviewProps = {
     id: string;
     tasks: OverviewTask[];
     initialTask?: string;
+    onSelectSession: (sessionId: string) => void;
     total: number;
     empty: ReactNode;
     loadMore?: () => void;
@@ -124,7 +124,6 @@ function RunningOverview({
   onManageWorkspaces,
   catalog,
 }: RunningOverviewProps) {
-  const projectMobile = useMediaQuery('(max-width: 760px)') && !!catalog;
   const active = catalog?.tasks ?? overviewTasks(groups);
   const runningCount = catalog?.total ?? runningTasks(groups).length;
   const unavailable = groups.filter(({ fresh }) => !fresh).map(({ workspace }) => workspace.name);
@@ -183,7 +182,7 @@ function RunningOverview({
   const activePage = Math.min(page ?? initialPage, pageCount - 1);
   const start = activePage * pageSize;
   const visible = tasks.slice(start, start + pageSize);
-  const focusMode = projectMobile || layout === 'focus';
+  const focusMode = layout === 'focus';
   const expandedTask = focusMode ? undefined : tasks.find((task) => taskKey(task) === expanded);
   const singleTask = focusMode ? selectedTask : expandedTask;
   const shownTasks = catalog && !size.width ? [] : singleTask ? [singleTask] : visible;
@@ -213,9 +212,14 @@ function RunningOverview({
     return () => clearTimeout(timer);
   }, [notice]);
 
+  function selectTask(task: RunningTask | undefined) {
+    setSelected(task && taskKey(task));
+    if (task) catalog?.onSelectSession(task.session.id);
+  }
+
   function showTask(task: RunningTask) {
     trackTask(task);
-    setSelected(taskKey(task));
+    selectTask(task);
     setExpanded(undefined);
     setPage(0);
   }
@@ -226,7 +230,7 @@ function RunningOverview({
       setPage(Math.floor(Math.max(0, selectedIndex) / pageSize));
     } else {
       const main = expandedTask ?? (visible.includes(selectedTask) ? selectedTask : visible[0]);
-      setSelected(main && taskKey(main));
+      selectTask(main);
     }
     setExpanded(undefined);
     changeLayout(focusMode ? 'grid' : 'focus');
@@ -313,17 +317,15 @@ function RunningOverview({
         {catalog?.headerContext}
         <div className="running-overview-actions">
           {catalog?.headerActions}
-          {!projectMobile && (
-            <button
-              type="button"
-              aria-label={focusMode ? '切换到分屏' : '切换到主会话'}
-              title={focusMode ? '切换到分屏' : '切换到主会话'}
-              onClick={switchLayout}
-            >
-              {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
-              <span>{focusMode ? '分屏' : '主会话'}</span>
-            </button>
-          )}
+          <button
+            type="button"
+            aria-label={focusMode ? '切换到分屏' : '切换到主会话'}
+            title={focusMode ? '切换到分屏' : '切换到主会话'}
+            onClick={switchLayout}
+          >
+            {focusMode ? <LayoutGrid size={16} aria-hidden="true" /> : <Columns2 size={16} aria-hidden="true" />}
+            <span>{focusMode ? '分屏' : '主会话'}</span>
+          </button>
           {!catalog && (
             <WorkspaceActions
               admin={user.role === 'admin'}
@@ -354,7 +356,7 @@ function RunningOverview({
               return (
                 <button key={key} type="button" title={title}
                   aria-current={taskKey(selectedTask) === key ? 'true' : undefined}
-                  onClick={() => setSelected(key)}
+                  onClick={() => selectTask(task)}
                 >
                   <strong>{title}</strong>
                   <span className="running-overview-list-meta">
@@ -468,7 +470,10 @@ function RunningOverview({
                     : undefined}
                   taskWatches={taskWatches}
                   onRefresh={onRefresh}
-                  onExpand={() => setExpanded(expanded === key ? undefined : key)}
+                  onExpand={() => {
+                    setExpanded(expanded === key ? undefined : key);
+                    if (expanded !== key) catalog?.onSelectSession(session.id);
+                  }}
                   onOpen={() => onOpenSession(task.workspace.id, session.id)}
                   options={options}
                   onDismiss={() => {
@@ -477,7 +482,7 @@ function RunningOverview({
                     if (selectedTask && taskKey(selectedTask) === key) {
                       const index = tasks.indexOf(saved);
                       const next = tasks[index + 1] ?? tasks[index - 1];
-                      setSelected(next && taskKey(next));
+                      selectTask(next);
                     }
                   }}
                 />

@@ -18,7 +18,7 @@ export function checkMainNodeLayout(width: number, height: number) {
     appendExecutions(local.data.home, ids.modern, executionEvent(node.id));
     appendContextUsage(node.data.home, ids.modern, 90_000, 120_000);
     for (let index = 1; index <= 29; index += 1) node.data.append(`执行日志验收第 ${index} 条`);
-    await page.goto('/main-code');
+    await page.goto('/main-code?overview=0');
     const desk = new MainNodeShortcutsPage(page);
     await desk.setMainProject(local.id);
     await page.getByRole('link', { name: localTitle, exact: true }).click();
@@ -94,7 +94,7 @@ export function checkMainNodeLayout(width: number, height: number) {
     await execution.getByRole('button', { name: '关闭执行会话详情', exact: true }).click();
     await expect(entry).toBeFocused();
 
-    await page.goto('/main-code');
+    await page.goto('/main-code?overview=0');
     await desk.openMainSession();
     const draft = page.getByRole('region', { name: '新建主会话', exact: true });
     const permission = draft.getByRole('combobox', { name: '新会话权限' });
@@ -142,7 +142,6 @@ export function checkMainNodeOverview(width: number, height: number) {
     page, signedIn: _signedIn, local,
   }, info) => {
     test.setTimeout(65000);
-    const mobile = width <= 760;
     const other = '检查旧版本会话解析';
     const historyTitle = '同项目初始已完成的历史会话';
     const project = path.join(local.data.root, 'project');
@@ -168,24 +167,15 @@ export function checkMainNodeOverview(width: number, height: number) {
     const header = overview.locator('.running-overview-header');
     const scope = header.getByRole('group', { name: 'Main Node 工作空间和项目' });
     const count = header.locator('.running-overview-scope');
-    const globalMenu = header.getByRole('button', { name: '任务台操作', exact: true });
     const exit = header.getByRole('button', { name: '退出全览', exact: true });
     const create = header.getByRole('button', { name: '新建会话', exact: true });
-    const nav = overview.getByRole('navigation', { name: '全览会话' });
-    const option = (title: string) => nav.getByRole('button').filter({ hasText: title });
     const pane = (title: string) => overview.getByRole('region', { name: `本机工作空间 · ${title}`, exact: true });
     const first = pane(localTitle);
     const second = pane(other);
-    const select = async (title: string) => {
-      if (mobile) await option(title).tap();
-      await expect(pane(title).getByRole('region', { name: '会话时间线' })).toBeVisible();
-    };
     const openAction = async (name: string) => {
-      if (mobile) await globalMenu.tap();
       const button = header.getByRole('button', { name, exact: true });
       await expect(button).toBeInViewport({ ratio: 1 });
-      if (mobile) await button.tap();
-      else await button.click();
+      await button.click();
     };
     await expect(count).toHaveText('2 个运行中');
     await expect(scope).toContainText('本机工作空间 / work');
@@ -193,13 +183,11 @@ export function checkMainNodeOverview(width: number, height: number) {
     await expect(pane(historyTitle)).toHaveCount(0);
     await expect(exit).toBeInViewport({ ratio: 1 });
     await expect(create).toBeInViewport({ ratio: 1 });
-    await select(localTitle);
-    if (!mobile) {
-      await expect(header.getByRole('button', { name: '切换到主会话' })).toBeVisible();
-      const move = first.getByRole('button', { name: `调整 ${localTitle} 的顺序` });
-      await move.press('ArrowRight');
-      await expect(overview.locator('.running-overview-pane').getByRole('heading')).toHaveText([other, localTitle]);
-    }
+    await expect(first.getByRole('region', { name: '会话时间线' })).toBeVisible();
+    await expect(header.getByRole('button', { name: '切换到主会话' })).toBeVisible();
+    const move = first.getByRole('button', { name: `调整 ${localTitle} 的顺序` });
+    await move.press('ArrowRight');
+    await expect(overview.locator('.running-overview-pane').getByRole('heading')).toHaveText([other, localTitle]);
     expect(reads).toHaveLength(0);
     await captureMainNodeList(page, info, `main-node-overview-${width}`);
     const sidebar = header.getByRole('button', { name: '主会话列表', exact: true });
@@ -232,20 +220,17 @@ export function checkMainNodeOverview(width: number, height: number) {
     await historyPane.getByRole('button', { name: '移出全览', exact: true }).click();
     await expect(historyPane).toHaveCount(0);
 
-    await select(localTitle);
     finish.run('completed', now, ids.modern);
     await expect(count).toHaveText('1 个运行中');
     await expect(first.locator('.detail-heading-meta').getByText('已完成', { exact: true })).toBeVisible();
     await expect(first.getByText('请开发一个实时会话监控应用。', { exact: true })).toBeVisible();
-    if (mobile) await expect(option(localTitle)).toHaveAttribute('aria-current', 'true');
     await expect(first.getByRole('button', { name: '移出全览', exact: true })).toBeInViewport({ ratio: 1 });
     await first.getByRole('button', { name: '移出全览', exact: true }).click();
     await expect(first).toHaveCount(0);
     await expect(second.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
-    finish.run(width === 320 ? 'interrupted' : 'failed', now, ids.legacy);
+    finish.run('failed', now, ids.legacy);
     await expect(count).toHaveText('0 个运行中');
-    const terminalStatus = width === 320 ? '已中断' : '执行失败';
-    await expect(second.locator('.detail-heading-meta').getByText(terminalStatus, { exact: true })).toBeVisible();
+    await expect(second.locator('.detail-heading-meta').getByText('执行失败', { exact: true })).toBeVisible();
     await expect(second.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
     await expect(first).toHaveCount(0);
     await captureMainNodeList(page, info, `retained-main-session-${width}`);

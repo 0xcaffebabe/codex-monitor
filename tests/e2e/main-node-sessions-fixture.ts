@@ -3,7 +3,7 @@ import { projectId } from '../control-fixture.js';
 import { expect } from './monitor.js';
 
 export async function openMainNodeList(page: Page, workspaceId: string) {
-  await page.goto('/main-node');
+  await page.goto('/main-node?overview=0');
   await page.getByRole('button', { name: '配置工作空间和项目' }).click();
   const settings = page.getByRole('region', { name: 'Main Node 配置' });
   await settings.getByLabel('Main Node 工作空间').selectOption(workspaceId);

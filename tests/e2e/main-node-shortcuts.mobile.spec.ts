@@ -12,7 +12,7 @@ test('Main Node shortcuts fit and open their dialogs with touch at 320 pixels', 
 }, info) => {
   const desk = new MainNodeShortcutsPage(page);
   await page.setViewportSize({ width: 320, height: 720 });
-  await page.goto('/main-node');
+  await page.goto('/main-node?overview=0');
   await desk.setMainProject(local.id);
   const menu = desk.toolbar.getByRole('button', { name: '任务台操作', exact: true });
   const create = page.getByRole('button', { name: '新建会话', exact: true });
@@ -35,7 +35,7 @@ test('Main Node shortcuts fit and open their dialogs with touch at 320 pixels', 
     await desk.closeButton(action).tap();
     await expect(desk.dialog(action)).toBeHidden();
     await expect(page.getByRole('link', { name: localTitle })).toBeVisible();
-    await expect(page).toHaveURL(/\/main-node$/);
+    await expect(page).toHaveURL('/main-node?overview=0');
   }
   await menu.tap();
   await expect(page.getByRole('button', { name: '退出登录', exact: true })).toHaveCount(0);

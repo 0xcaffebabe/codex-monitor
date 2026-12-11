@@ -73,15 +73,10 @@ test('390px Main Node shows Sub2API windows and opens the cached accounts by tou
     await desk.screenshot(info, 'main-node-sub2api-390-usage');
     await desk.closeButton('usage').tap();
 
-    await overview.getByRole('button', { name: '分屏', exact: true }).tap();
-    const split = page.getByRole('dialog', { name: '任务全览', exact: true });
-    const splitSummary = split.getByRole('button', { name: 'Sub2API 用量', exact: true });
-    await expect(splitSummary).toContainText('7 天 54%');
-    await expect(splitSummary).toBeInViewport({ ratio: 1 });
-    await splitSummary.tap();
-    await expect(split.getByRole('dialog', { name: 'Sub2API 用量', exact: true })).toContainText(
-      'Codex Plus',
-    );
+    await expect(overview.getByRole('button', { name: '分屏', exact: true })).toHaveCount(0);
+    await expect(summary).toContainText('7 天 54%');
+    await summary.tap();
+    await expect(popup).toContainText('Codex Plus');
   } finally {
     await upstream.close();
   }

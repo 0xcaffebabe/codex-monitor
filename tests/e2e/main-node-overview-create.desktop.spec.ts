@@ -12,7 +12,7 @@ test('the Main Node overview create button opens a modal over the current list a
   await writeMemoryIndex(project, fixtureMemoryTopics.slice(0, 2));
   await page.goto('/main-code');
   await new MainNodeShortcutsPage(page).setMainProject(local.id);
-  await page.getByRole('button', { name: '全览', exact: true }).click();
+  await page.goto('/main-code');
   const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
   const list = overview.getByRole('region', { name: '主子会话列表' });
   const search = list.getByRole('searchbox');

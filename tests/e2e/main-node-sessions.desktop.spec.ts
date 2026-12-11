@@ -204,7 +204,7 @@ test('Main Node groups and searches scoped history beyond two pages', async ({
     await captureMainNodeList(page, info, 'main-node-filtered-after-usage');
   });
   await page.goBack();
-  await expect(page).toHaveURL(/\/main-node$/u);
+  await expect(page).toHaveURL('/main-node?overview=0');
   await expect(search).toHaveValue(` ${keyword.toLowerCase()} `);
   await expect(archived).not.toHaveAttribute('aria-current', 'page');
 

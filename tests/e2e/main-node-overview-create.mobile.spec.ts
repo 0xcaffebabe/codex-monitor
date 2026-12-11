@@ -6,8 +6,8 @@ import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-for (const [width, height, split] of [[390, 844, false], [320, 720, true]] as const) {
-  test(`Main Node creates inside the ${split ? 'split' : 'linked'} overview at ${width}px`, { tag: '@quick' }, async ({
+for (const [width, height, pickTopics] of [[390, 844, false], [320, 720, true]] as const) {
+  test(`Main Node creates inside the mobile overview at ${width}px`, { tag: '@quick' }, async ({
     page, local, signedIn: _signedIn,
   }, info) => {
     await writeMemoryIndex(path.join(local.data.root, 'project'));
@@ -29,11 +29,10 @@ for (const [width, height, split] of [[390, 844, false], [320, 720, true]] as co
     await pagePicker.getByRole('button', { name: '关闭选择记忆主题' }).tap();
     await expect(memoryTrigger(creationPage)).toBeFocused();
     await page.goto('/main-node');
-
     const overview = overviewUI(page);
-    await overview.open();
-    if (split) await overview.dialog.getByRole('button', { name: '分屏', exact: true }).tap();
-    else await overview.search.fill(localTitle);
+    await expect(overview.list).toBeVisible();
+    await expect(overview.dialog.getByRole('button', { name: '分屏', exact: true })).toHaveCount(0);
+    await overview.search.fill(localTitle);
     const create = overview.dialog.getByRole('button', { name: '新建会话', exact: true });
     const form = page.getByRole('dialog', { name: '新建主会话', exact: true });
     const url = page.url();
@@ -45,19 +44,19 @@ for (const [width, height, split] of [[390, 844, false], [320, 720, true]] as co
     await expectOverviewWidth(page, width);
     await form.getByRole('button', { name: '关闭新建主会话' }).tap();
     await expect(create).toBeFocused();
-    if (!split) await expect(overview.search).toHaveValue(localTitle);
+    await expect(overview.search).toHaveValue(localTitle);
     await expect(page).toHaveURL(url);
     await create.tap();
     const picker = await openMemoryPicker(form);
     const options = picker.getByRole('checkbox');
     await expect(options).toHaveCount(3);
-    if (split) {
+    if (pickTopics) {
       await options.nth(0).tap();
       await options.nth(1).tap();
       await options.nth(2).tap();
       await options.nth(1).tap();
     }
-    await expect(picker.getByRole('checkbox', { checked: true })).toHaveCount(split ? 2 : 0);
+    await expect(picker.getByRole('checkbox', { checked: true })).toHaveCount(pickTopics ? 2 : 0);
     await expectMemoryWidth(page, form, picker);
     await captureMainNodeList(page, info, 'main-node-memory-overview-' + width);
     await picker.getByRole('button', { name: '关闭选择记忆主题' }).tap();
@@ -69,7 +68,7 @@ for (const [width, height, split] of [[390, 844, false], [320, 720, true]] as co
     expect(response.status()).toBe(200);
     const { threadId } = await response.json();
     const [sent] = fixtureUserMessages(local.data, threadId);
-    if (split) {
+    if (pickTopics) {
       expect(sent.startsWith(first + '\n\n')).toBe(true);
       for (const topic of [fixtureMemoryTopics[0], fixtureMemoryTopics[2]])
         for (const value of Object.values(topic)) expect(sent).toContain(value);
@@ -80,11 +79,9 @@ for (const [width, height, split] of [[390, 844, false], [320, 720, true]] as co
     }
     await captureMemoryPrompt(info, sent);
     await expect(form).toHaveCount(0);
-    await expect(overview.dialog.getByRole('heading', { name: first, exact: !split })).toBeVisible();
+    await expect(overview.detail.getByRole('heading', { name: first, exact: !pickTopics })).toBeVisible();
     await expect(page).toHaveURL(url);
-    if (!split) {
-      await overview.detail.getByRole('button', { name: '返回任务全览' }).tap();
-      await expect(overview.search).toHaveValue(localTitle);
-    }
+    await overview.detail.getByRole('button', { name: '返回任务全览' }).tap();
+    await expect(overview.search).toHaveValue(localTitle);
   });
 }
