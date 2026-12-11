@@ -6,6 +6,7 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
   signedIn: { browserPage: page, usage },
   local,
 }, info) => {
+  test.setTimeout(45000);
   const upstream = await sub2ApiFixture();
   const first = sub2ApiGate();
   upstream.behavior.holdAccounts = first.promise;
@@ -16,6 +17,10 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     await page.getByRole('button', { name: '全览', exact: true }).click();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
     const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
+    const toDark = overview.getByRole('button', { name: '切换深色模式', exact: true });
+    const toLight = overview.getByRole('button', { name: '切换浅色模式', exact: true });
+    const theme = page.locator('html');
+    await expect(toDark).toBeVisible();
     await expect(summary).toHaveCount(0);
     await overview.getByRole('button', { name: '系统设置', exact: true }).click();
     await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).click();
@@ -56,6 +61,17 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     await page.keyboard.press('Escape');
     await expect(popup).toBeHidden();
     await expect(summary).toBeFocused();
+    const heading = overview.getByRole('heading', { name: '任务全览', exact: true });
+    const [headingBox, toggleBox] = await Promise.all([heading.boundingBox(), toDark.boundingBox()]);
+    expect(toggleBox!.x).toBeGreaterThan(headingBox!.x + headingBox!.width);
+    expect(toggleBox!.x + toggleBox!.width).toBeLessThan(triggerBox!.x);
+    await toDark.press('Enter');
+    await expect(theme).toHaveAttribute('data-theme', 'dark');
+    await expect(toLight).toBeFocused();
+    await page.reload();
+    await expect(toLight).toBeVisible();
+    await expect(theme).toHaveAttribute('data-theme', 'dark');
+    await expect(summary).toContainText('7 天 54%');
 
     await overview.getByRole('button', { name: localTitle, exact: true }).click();
     await expect(overview.getByRole('heading', { name: localTitle, exact: true })).toBeVisible();
@@ -83,6 +99,17 @@ test('Main Code shows the cached Sub2API maxima before the workspace button and 
     await summary.click();
     await expect(popup.getByRole('status')).toContainText('HTTP 503');
     await expect(popup.locator('time')).toHaveAttribute('datetime', collectedAt!);
+    await popup.getByRole('button', { name: '关闭Sub2API 用量' }).click();
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
+    await overview.getByRole('button', { name: '新建会话', exact: true }).click({ trial: true });
+    await summary.click({ trial: true });
+    await expect(toLight).toBeInViewport();
+    await desk.screenshot(info, 'main-code-theme-split-1440-dark');
+    await toLight.click();
+    await expect(theme).toHaveAttribute('data-theme', 'light');
+    await page.reload();
+    await expect(toDark).toBeVisible();
+    await expect(theme).toHaveAttribute('data-theme', 'light');
   } finally {
     first.resolve();
     await upstream.close();

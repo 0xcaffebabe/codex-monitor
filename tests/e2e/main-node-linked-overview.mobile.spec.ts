@@ -199,8 +199,8 @@ for (const { width, height, route } of [
     await expect(overview.row(titles.archivedChild)).toHaveCount(0);
     await overview.childFilters(titles.parent).getByRole('button', { name: '全部', exact: true }).tap();
     await expectLinkedLocations(overview, true);
-    await expectOverviewRowLayout(parent);
-    await expectOverviewRowLayout(approval);
+    await expectOverviewRowLayout(parent, true);
+    await expectOverviewRowLayout(approval, true);
     await expectOverviewWidth(page, width);
     await captureMainNodeList(page, info, `main-node-linked-overview-${width}`);
 

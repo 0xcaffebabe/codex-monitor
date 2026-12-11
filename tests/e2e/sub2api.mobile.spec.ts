@@ -2,10 +2,11 @@ import { sub2ApiAdminKey, sub2ApiFixture } from '../sub2api-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('390px Main Node shows Sub2API windows and opens the cached accounts by touch', async ({
+test('Main Node keeps the theme, Sub2API and actions together at 320px and 390px', async ({
   signedIn: { browserPage: page, usage },
   local,
 }, info) => {
+  test.setTimeout(60000);
   await page.setViewportSize({ width: 390, height: 844 });
   const upstream = await sub2ApiFixture();
   try {
@@ -25,46 +26,71 @@ test('390px Main Node shows Sub2API windows and opens the cached accounts by tou
     await usage.closeSettings();
 
     const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
-    await expect(summary).toContainText('5 小时 18.5%');
-    await expect(summary).toContainText('7 天 54%');
-    await expect(summary.getByText('Sub2API', { exact: true })).toBeVisible();
-    await expect(summary).toBeInViewport({ ratio: 1 });
-    await expect(actions).toBeInViewport({ ratio: 1 });
-    await expect(overview.getByRole('button', { name: '退出全览', exact: true })).toBeInViewport({
-      ratio: 1,
-    });
-    await desk.screenshot(info, 'main-node-sub2api-390');
-    await summary.tap();
+    const toDark = overview.getByRole('button', { name: '切换深色模式', exact: true });
+    const toLight = overview.getByRole('button', { name: '切换浅色模式', exact: true });
+    const heading = overview.getByRole('heading', { name: '任务全览', exact: true });
+    const exit = overview.getByRole('button', { name: '退出全览', exact: true });
+    const theme = page.locator('html');
     const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
-    await expect(popup.getByRole('table', { name: '各订阅账号用量' })).toContainText(
-      'Claude subscription',
-    );
-    await expect(popup.locator('time')).toBeVisible();
     const close = popup.getByRole('button', { name: '关闭Sub2API 用量', exact: true });
-    const [triggerBox, popupBox, closeBox, titleBox] = await Promise.all([
-      summary.boundingBox(),
-      popup.boundingBox(),
-      close.boundingBox(),
-      overview.getByRole('heading', { name: '任务全览', exact: true }).boundingBox(),
-    ]);
-    expect(triggerBox!.height).toBeGreaterThanOrEqual(44);
-    expect(closeBox!.height).toBeGreaterThanOrEqual(44);
-    expect(popupBox!.x).toBeGreaterThanOrEqual(12);
-    expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(378);
-    const titleOffset = Math.abs(
-      titleBox!.y + titleBox!.height / 2 - (triggerBox!.y + triggerBox!.height / 2),
-    );
-    expect(titleOffset).toBeLessThanOrEqual(1);
-    expect(await overview.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(
-      true,
-    );
-    await info.attach('390px geometry', {
-      body: JSON.stringify({ triggerBox, popupBox, closeBox, titleBox, titleOffset }, null, 2),
-      contentType: 'application/json',
-    });
-    await desk.screenshot(info, 'main-node-sub2api-390-panel');
-    await close.tap();
-    await expect(summary).toBeFocused();
+    for (const { width, height } of [{ width: 320, height: 720 }, { width: 390, height: 844 }]) {
+      await page.setViewportSize({ width, height });
+      await expect(theme).toHaveAttribute('data-theme', 'light');
+      await expect(summary).toContainText('5 小时 18.5%');
+      await expect(summary).toContainText('7 天 54%');
+      await expect(summary.getByText('Sub2API', { exact: true })).toBeVisible();
+      const controls = [heading, toDark, summary, actions, exit];
+      for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
+      const boxes = await Promise.all(controls.map(async (control) => (await control.boundingBox())!));
+      const [titleBox, toggleBox, triggerBox] = boxes;
+      for (const [index, box] of boxes.entries()) {
+        expect(Math.abs(box.y + box.height / 2 - (titleBox.y + titleBox.height / 2))).toBeLessThanOrEqual(1);
+        if (index) expect(box.x).toBeGreaterThanOrEqual(boxes[index - 1].x + boxes[index - 1].width);
+      }
+      expect(toggleBox).toMatchObject({ width: 44, height: 44 });
+      expect(triggerBox.height).toBeGreaterThanOrEqual(44);
+      expect(await overview.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+
+      await toDark.tap();
+      await expect(theme).toHaveAttribute('data-theme', 'dark');
+      await expect(overview.locator('.linked-overview')).toHaveCSS('background-color', 'rgb(32, 32, 32)');
+      await page.reload();
+      await expect(toLight).toBeInViewport({ ratio: 1 });
+      await expect(theme).toHaveAttribute('data-theme', 'dark');
+      await expect(summary).toContainText('7 天 54%');
+      await desk.screenshot(info, `main-node-theme-${width}-dark`);
+
+      await summary.tap();
+      await expect(popup.getByRole('table', { name: '各订阅账号用量' })).toContainText('Claude subscription');
+      await expect(popup.locator('time')).toBeVisible();
+      const [popupBox, closeBox] = await Promise.all([popup.boundingBox(), close.boundingBox()]);
+      expect(closeBox!.height).toBeGreaterThanOrEqual(44);
+      expect(popupBox!.x).toBeGreaterThanOrEqual(12);
+      expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(width - 12);
+      await info.attach(`${width}px geometry`, {
+        body: JSON.stringify({ titleBox, toggleBox, triggerBox, popupBox, closeBox }, null, 2),
+        contentType: 'application/json',
+      });
+      await close.tap();
+      await expect(summary).toBeFocused();
+
+      await actions.tap();
+      const menu = overview.getByRole('dialog', { name: '任务台操作', exact: true });
+      await expect(menu.getByRole('button', { name: '系统设置', exact: true })).toBeVisible();
+      await menu.getByRole('button', { name: '关闭任务台操作' }).tap();
+      await toLight.tap();
+      await expect(theme).toHaveAttribute('data-theme', 'light');
+      await page.reload();
+      await expect(toDark).toBeVisible();
+      await expect(theme).toHaveAttribute('data-theme', 'light');
+      await expect(summary).toContainText('7 天 54%');
+      await desk.screenshot(info, `main-node-theme-${width}-light`);
+
+      await exit.tap();
+      await expect(overview).toBeHidden();
+      await page.getByRole('button', { name: '全览', exact: true }).tap();
+      await expect(overview).toBeVisible();
+    }
     await actions.tap();
     await page.getByRole('button', { name: '用量统计', exact: true }).tap();
     await desk.dialog('usage').getByRole('button', { name: 'Sub2API', exact: true }).tap();

@@ -136,8 +136,8 @@ export async function verifyTurnProgress(
   const activeTool = bChild.locator('.linked-overview-meta').getByRole('button', { name: /^执行过程/ });
   await expect(latestTool.locator('time')).toHaveAttribute('datetime', new Date(firstEnd - 10000).toISOString());
   await expect(aChild.locator('.linked-overview-progress time')).toHaveAttribute('datetime', new Date(secondProgressAt).toISOString());
-  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(secondUpdatedAt).toISOString());
-  await expect(fallbackRow.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(fallbackUpdatedAt).toISOString());
+  await expect(aChild.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(secondUpdatedAt).toISOString());
+  await expect(fallbackRow.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(fallbackUpdatedAt).toISOString());
   await expect(groupOf(parentA).locator('.linked-overview-child .linked-overview-title')).toHaveText([child, fallbackTitle]);
   expect(reads).toEqual([]);
   const back = overview.detail.getByRole('button', { name: width === 320 ? '返回任务全览' : '关闭会话详情' });
@@ -167,7 +167,7 @@ export async function verifyTurnProgress(
     await expect(button).toHaveAccessibleName(/^执行过程，最后一次工具调用 /u);
     await expect(button.locator('time')).toHaveAttribute('datetime', new Date(lastToolAt).toISOString());
   }
-  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(sessionUpdatedAt).toISOString());
+  await expect(aChild.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(sessionUpdatedAt).toISOString());
   await expect(a).not.toContainText('待处理');
   await expect(aChild).toContainText(secondText);
   await expect(bChild).toContainText(secondText);
@@ -222,7 +222,7 @@ export async function verifyTurnProgress(
   await overview.childFilters(parentB).getByRole('button', { name: '已结束', exact: true }).click();
   await expect(bChild.getByText('已完成', { exact: true })).toBeVisible();
   await expect(bChild).toContainText(thirdText);
-  await expect(bChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
+  await expect(bChild.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
   await expect(activeTool.locator('time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
   await activeTool.click();
   await expect(overview.detail.locator('.activity-group[open]').filter({ has: page.locator('[id$="tool-t3"]') })).toBeVisible();
@@ -244,7 +244,7 @@ export async function verifyTurnProgress(
   await expect(bChild).toContainText(thirdText);
   await expect(bChild.getByText('进行中', { exact: true })).toBeVisible();
   await expect(aChild).toContainText(thirdText);
-  await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
+  await expect(aChild.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
   await b.getByRole('button', { name: parentB, exact: true }).click();
   const actions = width <= 760 ? overview.dialog.getByRole('navigation', { name: '任务导航' }) : overview.detail;
   await actions.getByRole('button', { name: '子会话', exact: true }).click();

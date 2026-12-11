@@ -352,21 +352,29 @@ export async function expectLinkedLocations(overview: ReturnType<typeof overview
   }
 }
 
-export async function expectOverviewRowLayout(row: Locator) {
+export async function expectOverviewRowLayout(row: Locator, titleClipped?: boolean) {
+  await expect(row.getByRole('cell')).toHaveCount(2);
   const layout = await row.evaluate((element) => {
     const name = element.querySelector('.linked-overview-name')!;
-    const title = name.querySelector('.linked-overview-title')!.getBoundingClientRect();
+    const titleRow = name.querySelector('.linked-overview-title-row')!;
+    const title = titleRow.querySelector('.linked-overview-title')!;
+    const titleBounds = title.getBoundingClientRect();
+    const activity = titleRow.querySelector('.linked-overview-title-activity')!;
+    const activityBounds = activity.getBoundingClientRect();
     const positions = Array.from(name.querySelectorAll('.status, .linked-overview-location'),
       (item) => item.getBoundingClientRect());
-    const activity = element.querySelector('.linked-overview-time')!.getBoundingClientRect();
+    const gap = activityBounds.left - titleBounds.right;
     return {
       metadataCount: positions.length,
-      metadataBelowTitle: positions.every((bounds) => bounds.top >= title.bottom),
-      activityAtRight: activity.left >= name.getBoundingClientRect().right,
+      metadataBelowTitle: positions.every((bounds) => bounds.top >= titleBounds.bottom),
+      activityFollowsTitle: gap >= 0 && gap <= 12 && activityBounds.top >= titleBounds.top && activityBounds.bottom <= titleBounds.bottom,
+      activityFits: activityBounds.right <= titleRow.getBoundingClientRect().right && activity.scrollWidth === activity.clientWidth,
+      titleClipped: title.scrollWidth > title.clientWidth,
     };
   });
   expect(layout.metadataCount).toBeGreaterThan(1);
-  expect(layout).toMatchObject({ metadataBelowTitle: true, activityAtRight: true });
+  expect(layout).toMatchObject({ metadataBelowTitle: true, activityFollowsTitle: true, activityFits: true });
+  if (titleClipped !== undefined) expect(layout.titleClipped).toBe(titleClipped);
 }
 
 export async function verifyOverviewProgress(
@@ -396,13 +404,16 @@ export async function verifyOverviewProgress(
   }));
   await overview.open();
   await expect(page.locator('html')).toHaveAttribute('data-theme', dark ? 'dark' : 'light');
+  await expect(overview.childFilters(titles.parent).locator('..')).toHaveAttribute('colspan', '2');
   if (sideBySide) {
     const { row, title } = sessions[width === 1873 ? 1 : 0];
-    await row.getByRole('button', { name: title, exact: true }).click();
+    const button = row.getByRole('button', { name: title, exact: true });
+    await button.click();
     await expect(overview.detail.getByRole('heading', { name: title })).toBeVisible();
     await expect(row).toHaveAttribute('data-selected', 'true');
     await expect(row).toHaveCSS('outline-style', 'solid');
-    await expect(overview.list.getByRole('columnheader')).toHaveCount(width === 1120 ? 0 : 3);
+    await expect(button).toHaveAttribute('aria-current', 'true');
+    await expect(overview.list.getByRole('columnheader')).toHaveCount(width === 1120 ? 0 : 2);
   }
   for (const { body, tool, row, data } of sessions) {
     await expect(body).toHaveText('会话仍在执行');
@@ -415,8 +426,10 @@ export async function verifyOverviewProgress(
     const recorded = data.hist.prepare("SELECT started_at_ms FROM thread_items WHERE thread_id=? AND item_id='tool-fail'").get(ids.modern)!;
     await expect(tool.locator('time')).toHaveAttribute('datetime', new Date(Number(recorded.started_at_ms)).toISOString());
     await expect(row.locator('.linked-overview-progress button')).toHaveCount(0);
-    await expect(row.locator('.linked-overview-time')).toContainText('分钟前');
+    await expect(row.locator('.linked-overview-title-row time')).toContainText('分钟前');
   }
+  await expectOverviewRowLayout(sessions[0].row, true);
+  await expectOverviewRowLayout(sessions[1].row, false);
 
   const measure = () => Promise.all(sessions.map(({ body }) => body.evaluate((element) => {
     const rect = element.getBoundingClientRect();
@@ -449,7 +462,7 @@ export async function verifyOverviewProgress(
     await expect(body).toContainText(`${label}已检查。`);
     const recorded = data.hist.prepare('SELECT created_at_ms FROM thread_items WHERE thread_id=? ORDER BY rollout_ordinal DESC LIMIT 1').get(ids.modern)!;
     await expect(body.locator('time')).toHaveAttribute('datetime', new Date(Number(recorded.created_at_ms)).toISOString());
-    await expect(row.locator('.linked-overview-time')).toHaveText('刚刚');
+    await expect(row.locator('.linked-overview-title-row time')).toHaveText('刚刚');
   }
   const short = await measure();
 

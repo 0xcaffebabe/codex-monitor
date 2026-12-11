@@ -10,6 +10,7 @@ import {
 import { cx } from '../../shared/format';
 import { Brand } from '../../shared/ui/Brand';
 import { Popover } from '../../shared/ui/Popover';
+import { ThemeToggle } from '../../shared/ui/ThemeToggle';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
 import type { ManagedWorkspace } from '../../workspaces';
@@ -66,7 +67,12 @@ function returnToMainNodeList() {
   navigateMainNode(mainNodeListUrl());
 }
 
-export default function MainNodePage({ user, onLogout }: { user: User; onLogout: () => void }) {
+export default function MainNodePage({ user, onLogout, dark, setDark }: {
+  user: User;
+  onLogout: () => void;
+  dark: boolean;
+  setDark: (value: boolean) => void;
+}) {
   const { settings, error, applySettings, refresh } = useMainNode();
   const workspaceModel = useWorkspaces(user.id, { syncSelection: false });
   const mobile = useMediaQuery('(max-width: 760px)');
@@ -241,6 +247,7 @@ export default function MainNodePage({ user, onLogout }: { user: User; onLogout:
           overviewContext={targetControls}
           overviewActions={
             <>
+              <ThemeToggle dark={dark} setDark={setDark} />
               {admin && <Sub2ApiUsageSummary revision={sub2ApiRevision} />}
               {shortcuts()}
             </>

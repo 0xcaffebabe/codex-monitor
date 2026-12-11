@@ -267,8 +267,8 @@ export function MainNodeLinkedOverview({
                 <table className="linked-overview-table" aria-label="任务全览会话" role="table">
                   <thead role="rowgroup">
                     <tr role="row">
-                      {['会话', '最新进展', '最近活动'].map((title) =>
-                        <th scope="col" role="columnheader" key={title}>{title}</th>)}
+                      <th scope="col" role="columnheader">会话</th>
+                      <th scope="col" role="columnheader">最新进展</th>
                     </tr>
                   </thead>
                   {groups.map((group) => {
@@ -288,7 +288,7 @@ export function MainNodeLinkedOverview({
                           onOpen={(button, eventId) => selectParent(id, button, eventId)} />
                         {openGroup && !!children.length && (
                           <tr className="linked-overview-child-filters" role="row">
-                            <td colSpan={3} role="cell">
+                            <td colSpan={2} role="cell">
                               <div className="linked-overview-filters" role="group" aria-label={`筛选 ${parent.title || '未命名会话'} 的子会话`}>
                                 {childFilters.map(([value, label]) => (
                                   <button key={value} type="button" aria-pressed={childFilter === value}
@@ -441,10 +441,24 @@ function blockerReason(blocker: MainNodeOverviewBlocker) {
   return blocker.reason || (blocker.kind === 'approval' ? '等待读取待审批操作' : '等待在 Codex 客户端答复');
 }
 
-function RecentActivity({ value }: { value?: number }) {
-  return value && value > 0
-    ? <time dateTime={new Date(value).toISOString()} title={date(value)}>{relative(value)}</time>
-    : <span aria-label="最近活动未知">—</span>;
+function OverviewTitle({ title, updatedAt, selected, onOpen }: {
+  title: string;
+  updatedAt?: number;
+  selected: boolean;
+  onOpen?: (anchor: HTMLButtonElement) => void;
+}) {
+  return (
+    <div className="linked-overview-title-row">
+      {onOpen ? (
+        <button type="button" className="linked-overview-title" title={title} aria-current={selected ? 'true' : undefined}
+          onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
+      ) : <span className="linked-overview-title" title={title}>{title}</span>}
+      {updatedAt && updatedAt > 0 ? (
+        <time className="linked-overview-title-activity" dateTime={new Date(updatedAt).toISOString()}
+          title={date(updatedAt)}>{relative(updatedAt)}</time>
+      ) : <span className="linked-overview-title-activity" aria-label="最近活动未知">—</span>}
+    </div>
+  );
 }
 
 function ToolCallButton({ call, onOpen }: {
@@ -464,25 +478,20 @@ function ToolCallButton({ call, onOpen }: {
   );
 }
 
-function OverviewCells({ progress, updatedAt }: {
-  progress: MainNodeLatestActivity | string; updatedAt?: number;
-}) {
+function ProgressCell({ progress }: { progress: MainNodeLatestActivity | string }) {
   const { text, markdown, occurredAt } = typeof progress === 'string' ? { text: progress } : progress;
   return (
-    <>
-      <td role="cell" className="linked-overview-progress">
-        <div className="linked-overview-progress-text" title={text}>
-          {!!occurredAt && (
-            <>
-              <time className="linked-overview-progress-at" dateTime={new Date(occurredAt).toISOString()}
-                title={new Date(occurredAt).toLocaleString('zh-CN', { hourCycle: 'h23' })}>{time(occurredAt)}</time>{' '}
-            </>
-          )}
-          {markdown ? <MarkdownPreview text={markdown} /> : text}
-        </div>
-      </td>
-      <td role="cell" className="linked-overview-time"><RecentActivity value={updatedAt} /></td>
-    </>
+    <td role="cell" className="linked-overview-progress">
+      <div className="linked-overview-progress-text" title={text}>
+        {!!occurredAt && (
+          <>
+            <time className="linked-overview-progress-at" dateTime={new Date(occurredAt).toISOString()}
+              title={new Date(occurredAt).toLocaleString('zh-CN', { hourCycle: 'h23' })}>{time(occurredAt)}</time>{' '}
+          </>
+        )}
+        {markdown ? <MarkdownPreview text={markdown} /> : text}
+      </div>
+    </td>
   );
 }
 
@@ -533,8 +542,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
           </button>
         ) : <span className="linked-overview-expand-space" />}
         <div>
-          <button type="button" className="linked-overview-title" title={title}
-            aria-current={selected ? 'true' : undefined} onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
+          <OverviewTitle title={title} updatedAt={display.updatedAt} selected={selected} onOpen={onOpen} />
           <div className="linked-overview-meta">
             {overviewStatus(status, state?.label)}
             {deliveries.filter((delivery) => delivery !== state).map(({ label }) => (
@@ -553,7 +561,7 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
           </div>
         </div>
       </td>
-      <OverviewCells progress={progress} updatedAt={display.updatedAt} />
+      <ProgressCell progress={progress} />
     </tr>
   );
 }
@@ -580,10 +588,8 @@ function ChildRow({ child, selected, onOpen }: {
   return (
     <tr className="linked-overview-child" role="row" data-row-status={rowStatus} data-selected={selected}>
       <td className="linked-overview-name" role="cell">
-        {workspaceName ? (
-          <button type="button" className="linked-overview-title" title={title} aria-current={selected ? 'true' : undefined}
-            onClick={(event) => onOpen(event.currentTarget)}>{title}</button>
-        ) : <span title={title}>{title}</span>}
+        <OverviewTitle title={title} updatedAt={session?.updatedAt} selected={selected}
+          onOpen={workspaceName ? onOpen : undefined} />
         <div className="linked-overview-meta">
           {overviewStatus(status, unavailable)}
           {blocker && <span title={blockerReason(blocker)}>{overviewStatus(pending)}</span>}
@@ -592,7 +598,7 @@ function ChildRow({ child, selected, onOpen }: {
           <span className="linked-overview-location" title={location}>{location}</span>
         </div>
       </td>
-      <OverviewCells progress={progress} updatedAt={session?.updatedAt} />
+      <ProgressCell progress={progress} />
     </tr>
   );
 }

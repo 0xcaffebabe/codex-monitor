@@ -57,7 +57,7 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   await expect(child.getByText('已完成', { exact: true })).toBeVisible();
   await expect(child).toContainText(previousProgress);
   await expect(child).not.toContainText('上次确认轮次');
-  await expect(child.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(previousActivityAt).toISOString());
+  await expect(child.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(previousActivityAt).toISOString());
   await expect(child).not.toContainText('轮次同步中');
 
   const startedAt = Date.now();
@@ -77,7 +77,7 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   await overview.childFilters(parentTitle).getByRole('button', { name: '进行中', exact: true }).click();
   await expect(child.getByText('进行中', { exact: true })).toBeVisible();
   await expect(child).toContainText(progress);
-  await expect(child.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(startedAt).toISOString());
+  await expect(child.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(startedAt).toISOString());
   await expect(child).not.toContainText('上次确认轮次');
   await expect(parent).toContainText('1 进行中');
   await expect(parent).not.toContainText('消息排队中');
@@ -94,7 +94,7 @@ test('Main Node uses session activity when a queued desktop delivery succeeds wi
   await expect(overview.filters.getByRole('button', { name: '进行中 0', exact: true })).toBeVisible();
   await overview.filters.getByRole('button', { name: /^全部/ }).click();
   await expect(parent.getByText('已完成', { exact: true })).toBeVisible();
-  await expect(parent.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(endedAt).toISOString());
+  await expect(parent.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(endedAt).toISOString());
   await overview.childFilters(parentTitle).getByRole('button', { name: '已结束', exact: true }).click();
   await expect(child.getByText('已完成', { exact: true })).toBeVisible();
   await expect(child).toContainText(completed);

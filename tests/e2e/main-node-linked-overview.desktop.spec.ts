@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { appendFile } from 'node:fs/promises';
 import path from 'node:path';
 import type { MainNodeOverviewBase } from '../../src/control-types.js';
+import { date } from '../../src/shared/format.js';
 import { executionLog } from '../execution-fixture.js';
 import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
@@ -195,7 +196,9 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(parent).toContainText('1 待处理');
   await expect(parent.getByText('进行中', { exact: true })).toBeVisible();
   await expect(parent.getByText('主轮次已结束，托管等待子会话', { exact: true })).toBeVisible();
-  await expect(parent.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(fixture.childTime).toISOString());
+  const parentActivity = parent.locator('.linked-overview-title-row time');
+  await expect(parentActivity).toHaveAttribute('datetime', new Date(fixture.childTime).toISOString());
+  await expect(parentActivity).toHaveAttribute('title', date(fixture.childTime));
   await expect(reviewer.getByText('待审批', { exact: true })).toBeVisible();
   await expect(reviewer.getByTitle(approvalReason, { exact: true })).toBeVisible();
   const runningBackground = await runner.locator('.status.running').evaluate((badge) => getComputedStyle(badge).backgroundColor);
@@ -247,9 +250,9 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   expect(recordsRead).toEqual([]);
   const headers = overview.list.getByRole('columnheader');
   const expectTableLayout = async (name: string) => {
-    await expect(headers).toHaveText(['会话', '最新进展', '最近活动']);
+    await expect(headers).toHaveText(['会话', '最新进展']);
     const widths = await headers.evaluateAll((cells) => cells.map((cell) => cell.getBoundingClientRect().width));
-    expect(widths[1]).toBeGreaterThan(widths[0]);
+    expect(widths[0]).toBeCloseTo((widths[0] + widths[1]) * 0.36, 1);
     await info.attach(name, { body: JSON.stringify(widths), contentType: 'application/json' });
     await expectOverviewRowLayout(parent);
     await expectOverviewRowLayout(runner);
@@ -342,6 +345,8 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await parent.getByRole('button', { name: /^展开/ }).click();
   const offline = parent.locator('..').locator('.linked-overview-child').filter({ hasText: '目标节点离线' });
   await expect(offline.locator('.linked-overview-location')).toHaveText(Array(3).fill('mac-mini 构建节点'));
+  await expect(offline.locator('.linked-overview-title-row [aria-label="最近活动未知"]')).toHaveText(Array(3).fill('—'));
+  await expect(offline.locator('.linked-overview-title-row time')).toHaveCount(0);
   await expect(parent.getByText('mac-mini 构建节点', { exact: true })).toHaveCount(1);
   const nodeStatus = overview.list.getByRole('button', { name: '工作空间同步状态', exact: true });
   await expect(nodeStatus).toHaveText('节点异常');
@@ -373,7 +378,12 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   const archived = overview.row(titles.archived);
   await expect(archived).toBeVisible();
   await expect(archived.getByRole('button', { name: /^折叠/ })).toHaveAttribute('aria-expanded', 'true');
-  await expect(overview.row(titles.archivedChild)).toBeVisible();
+  const archivedChild = overview.row(titles.archivedChild);
+  await expect(archivedChild).toBeVisible();
+  const archivedAt = Number(fixture.runner.data.state.prepare('SELECT updated_at_ms FROM threads WHERE id=?').get(ids.archived)?.updated_at_ms);
+  const archivedActivity = archivedChild.locator('.linked-overview-title-row time');
+  await expect(archivedActivity).toHaveAttribute('datetime', new Date(archivedAt).toISOString());
+  await expect(archivedActivity).toHaveText(date(archivedAt));
   await expect(overview.filters.getByRole('button', { name: '已归档 1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(overview.search).toBeFocused();
   await captureMainNodeList(page, info, 'main-node-linked-archive-search-1340');
@@ -422,7 +432,7 @@ test('Main Node overview sorts parents by user sends before pagination and prese
   );
   local.data.hist.prepare("UPDATE thread_turns SET status='inProgress',completed_at=NULL WHERE thread_id=?").run(ids.modern);
   local.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(activityAt, ids.modern);
-  await expect(parent.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(activityAt).toISOString());
+  await expect(parent.locator('.linked-overview-title-row time')).toHaveAttribute('datetime', new Date(activityAt).toISOString());
   await expect(parentTitles).toHaveText(parentOrder);
 
   const childProgress = '执行节点已重新核对报告预览。';

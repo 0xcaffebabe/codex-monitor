@@ -3,11 +3,9 @@ import {
   ArrowUpRight,
   Layers3,
   LoaderCircle,
-  Moon,
   ListTodo,
   Monitor,
   Settings2,
-  Sun,
   X,
 } from 'lucide-react';
 import { useState } from 'react';
@@ -15,6 +13,7 @@ import { cx, relative } from '../../shared/format';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import { Brand } from '../../shared/ui/Brand';
 import { Status } from '../../shared/ui/Status';
+import { ThemeToggle } from '../../shared/ui/ThemeToggle';
 import { navigateWorkspace } from '../../workspace-scope';
 import type { ManagedWorkspace } from '../../workspaces';
 import { SessionScope } from './SessionScope';
@@ -199,13 +198,7 @@ export function Sidebar({
             {user.username}
             <small>{user.role === 'admin' ? '管理员' : '只读访问者'}</small>
           </span>
-          <button
-            className="icon-button"
-            title={dark ? '切换浅色模式' : '切换深色模式'}
-            onClick={() => setDark(!dark)}
-          >
-            {dark ? <Sun size={16} /> : <Moon size={16} />}
-          </button>
+          <ThemeToggle dark={dark} setDark={setDark} />
         </div>
       </div>
     </aside>

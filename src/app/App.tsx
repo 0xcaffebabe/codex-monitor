@@ -23,7 +23,7 @@ export function App() {
   if (user && isMainNodeRoute()) {
     return (
       <Suspense fallback={<div className="full-loader" role="status">正在打开 Main Node…</div>}>
-        <MainNodePage key={user.id} user={user} onLogout={logout} />
+        <MainNodePage key={user.id} user={user} onLogout={logout} dark={dark} setDark={setDark} />
       </Suspense>
     );
   }
