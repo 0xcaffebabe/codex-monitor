@@ -41,6 +41,8 @@ const requestKey = ({ workspaceId, requestId }: TurnWaitTarget) => `${workspaceI
 
 /** The Server owns verified dispatches and terminal reports awaiting publication. */
 export class MainNodeTasks {
+  private readonly deliveredDispatchOrigins;
+
   constructor(
     private readonly db: DatabaseSync,
     private readonly waits: Pick<TurnWaits, 'snapshot' | 'outcome' | 'requestsForTurn'>,
@@ -87,6 +89,11 @@ export class MainNodeTasks {
       session_id TEXT NOT NULL, turn_id TEXT NOT NULL, result TEXT NOT NULL,
       PRIMARY KEY (workspace_id, session_id, turn_id)
     );`);
+    this.deliveredDispatchOrigins = db.prepare(`SELECT DISTINCT d.workspace_id AS workspaceId, d.session_id AS sessionId
+      FROM turn_wait_requests r
+      JOIN main_node_task_dispatches d ON d.target_workspace_id=r.workspace_id AND d.request_id=r.request_id
+      WHERE r.workspace_id=? AND r.session_id=? AND r.delivery_state='succeeded'
+        AND (d.workspace_id<>r.workspace_id OR d.session_id<>r.session_id)`);
   }
 
   managementAddress(workspaceId: string, sessionId: string, turnId?: string) {
@@ -197,12 +204,12 @@ export class MainNodeTasks {
       .run(Date.now(), target.workspaceId, target.requestId, ...address(origin));
   }
 
-  isExecutionTurn(turn: WorkspaceTurn) {
-    const linked = this.db.prepare(`SELECT 1 FROM main_node_task_dispatches
-      WHERE target_workspace_id=? AND request_id=?`);
-    return this.waits
-      .requestsForTurn(turn)
-      .some(({ requestId }) => linked.get(turn.workspaceId, requestId));
+  isChildSession(workspaceId: string, sessionId: string) {
+    const origins = this.deliveredDispatchOrigins.all(workspaceId, sessionId) as Omit<WorkspaceTurn, 'turnId'>[];
+    if (origins.some((origin) => origin.workspaceId !== workspaceId)) return true;
+    if (!origins.length || this.resolveManager?.(workspaceId, sessionId)) return false;
+    // A historical dispatch to the session that took over its origin is now within the parent.
+    return origins.some((origin) => this.resolveManager?.(workspaceId, origin.sessionId)?.sessionId !== sessionId);
   }
 
   /** Called in the same transaction that persists the outcome and any delivery receipts. */

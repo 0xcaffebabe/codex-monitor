@@ -721,6 +721,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 全览使用首次登记顺序确定最新派发批次，明确更新的主轮次可取代旧批次。仅会话 ID 的送达回执通过原工作空间和会话 ID 关联当前子会话。同批独立请求保留各自结果，详情、通知和托管仍可按原地址回查。旧账本用原轮次终态或明确拒绝补充时序，旧 Client 回退到原未确认列表。见 [ADR-050](decisions.md#adr-050-main-node-全览按工作空间逐步加载)。
 - mac-mini 的 `npm run check:quick` 通过生产构建、343 模块架构检查、3 项单元及接口和 4 项 Chromium。定向检查通过 21 项单元及接口和 27 项桌面及手机 Chromium，覆盖标签与行色切换、最新排队与待处理、历史失败回查、晚到回执、同批独立失败、取消、补发、旧账本和旧 Client。隔离报告见 `/private/tmp/codex-monitor-check-j1wni0/playwright-report`。生产全览、Safari 和手机真机待复验。
 
+## G105 已确认子会话的独立结束通知
+
+- Server 以核验派发和成功送达回执中的工作空间与会话 ID 确认子会话，涵盖只有会话 ID 的回执和子会话后续轮次。同工作空间接手沿用主会话管理归属。自派发、只有排队记录及同 ID 的独立工作空间按原通知规则处理。见 [ADR-049](decisions.md#adr-049-main-node-私聊按主轮次结束投递)。
+- 已确认子会话的成功、失败和中断仍进入轮次账本，供等待、托管续跑、审批和父会话汇总使用。两端停止独立结束通知，测试同时核对关注过的子会话、父会话失败链接、独立对照、待审批及待答复。重启回归覆盖历史暂存报告、晚到回执和重复终态。飞书请求由隔离替身计数。
+- macOS 上首轮定向 `npm run check:quick` 通过生产构建、343 模块架构检查、65 项单元及接口和 8 项桌面及移动 Chromium，用时 97.2 秒。后续共用检出中的并行全览改动触发 `MainNodeLinkedOverview.tsx` 读取 `MainNodeOverviewGroup.latestProcess` 的 TypeScript 错误。用 `a2b235e` 加本批补丁的独立源码快照复验，生产构建、68 项单元及接口和 12 项 Chromium 通过，用时 100.4 秒。报告见 `/private/tmp/codex-monitor-check-zSkKQ1/playwright-report`。生产 Server 升级、真实飞书投递、Safari、手机真机、Windows 和 Linux 待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

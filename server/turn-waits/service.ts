@@ -42,6 +42,8 @@ export class TurnWaits {
       WHERE turn_id IS NULL AND candidate_turn_id IS NOT NULL;
     CREATE INDEX IF NOT EXISTS turn_wait_by_turn ON turn_wait_requests(workspace_id, session_id, turn_id)
       WHERE turn_id IS NOT NULL;
+    CREATE INDEX IF NOT EXISTS turn_wait_delivered_sessions ON turn_wait_requests(workspace_id, session_id)
+      WHERE delivery_state='succeeded';
     CREATE TABLE IF NOT EXISTS turn_wait_outcomes (
       workspace_id TEXT NOT NULL REFERENCES monitor_workspaces(id) ON DELETE CASCADE,
       session_id TEXT NOT NULL, turn_id TEXT NOT NULL, status TEXT NOT NULL, finished_at INTEGER NOT NULL,

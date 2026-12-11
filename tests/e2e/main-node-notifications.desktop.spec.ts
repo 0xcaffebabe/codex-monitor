@@ -6,6 +6,7 @@ import type { DesktopControl } from '../../server/desktop.js';
 import { mainNodeOriginHeader } from '../../server/main-node-permissions.js';
 import { larkCardFromMarkdown } from '../../server/notifications/lark.js';
 import type { LarkReplyListener } from '../../server/notifications/lark-replies.js';
+import type { CompletionNotificationSnapshot } from '../../src/types.js';
 import { ids } from '../fixture.js';
 import { projectId } from '../control-fixture.js';
 import { expect, test } from './monitor.js';
@@ -91,8 +92,8 @@ async function configureNotifications(
 }
 
 for (const fails of [false, true]) {
-  test(fails ? 'Main Node keeps child failures and approvals independent of unwatched main replies'
-    : 'Main Node sends two main replies while their shared execution is still running', async ({
+  test(fails ? 'Main Node summarizes silent child failures and sends approval reminders'
+    : 'Main Node sends both parent replies and keeps child completions silent across turns', async ({
     page,
     monitor,
     local,
@@ -262,6 +263,16 @@ for (const fails of [false, true]) {
         const content = body.elements[0]?.content ?? '';
         return content.includes('result=' + turnId) && content.includes('workspace=' + workspace);
       });
+    const outcomes = service.auth.db.prepare(`SELECT status FROM turn_wait_outcomes
+      WHERE workspace_id=? AND session_id=? AND turn_id=?`);
+    const expectSilentEnd = async (peer: typeof left, turnId: string, status: 'completed' | 'failed') => {
+      await expect.poll(() => outcomes.get(peer.id, ids.modern, turnId)?.status).toBe(status);
+      await service.notifications.poll();
+      const key = `${peer.id}:${ids.modern}:${turnId}`;
+      expect(service.notifications.store.has(key)).toBe(false);
+      expect(service.notifications.completions.pendingId(key)).toBeUndefined();
+      expect(cards(peer.id, turnId)).toHaveLength(0);
+    };
     const notices = page.getByRole('region', { name: '任务通知' });
     const parentNotice = notices
       .locator('article')
@@ -304,23 +315,26 @@ for (const fails of [false, true]) {
       )).toBe(true);
     }
     finish(left, leftTurn);
-    await expect(notices.getByRole('link', { name: '查看已完成会话：子会话甲' })).toBeVisible();
-    await expect.poll(() => cards(left.id, leftTurn)[0]?.[1].header?.template).toBe('grey');
+    await expectSilentEnd(left, leftTurn, 'completed');
+    await expect(notices.getByRole('link', { name: /查看.*会话：子会话甲/ })).toHaveCount(0);
     if (!fails) await expect(noticeForTurn(followUp).getByText('任务已完成')).toBeVisible();
     await expect(noticeForTurn(parent)).toHaveCount(0);
     expect(cards(local.id, parent)).toHaveLength(fails ? 0 : 1);
 
-    // This target's active turn predates the queued delivery. Its completion
-    // retains the ordinary policy and leaves the parent waiting for the next turn.
+    // Keep the queued send blocked until the independent outcome has been reported.
     const unrelated = latest(right);
-    finish(right, unrelated);
+    right.control.compacting = true;
+    finish(right, unrelated, fails ? 'failed' : 'completed');
+    const independentNotice = notices.getByRole('link', { name: /查看.*会话：子会话乙/ });
+    await expect(independentNotice).toBeVisible();
+    await expect.poll(() => cards(right.id, unrelated)[0]?.[1].header?.template).toBe(fails ? 'red' : 'green');
+    expect((await rpc('get_request_receipt', rightRequest)).state).toBe('queued');
+    right.control.compacting = false;
     await expect.poll(latest.bind(null, right)).not.toBe(unrelated);
     const rightTurn = latest(right);
     await expect
       .poll(async () => (await rpc('get_request_receipt', rightRequest))?.state)
       .toBe('succeeded');
-    if (!fails)
-      await expect.poll(() => cards(right.id, unrelated)[0]?.[1].header?.template).toBe('green');
     if (fails) {
       const approval = new AbortController();
       const pending = right.control.approvals.request(
@@ -344,6 +358,10 @@ for (const fails of [false, true]) {
             ),
           )
           .toBe(true);
+        const waiting = await rpc('wait_for_turns', { requests: [rightRequest], timeoutMs: 5000 });
+        expect(waiting.results).toEqual([expect.objectContaining({
+          ...rightRequest, turnId: rightTurn, status: 'blocked', blocker: { kind: 'approval', id: expect.any(String) },
+        })]);
         await expect(parentNotice).toHaveCount(0);
       } finally {
         approval.abort();
@@ -353,9 +371,7 @@ for (const fails of [false, true]) {
     finish(right, rightTurn, fails ? 'failed' : 'completed');
 
     await expect(noticeForTurn(parent).getByText(fails ? '任务失败' : '任务已完成')).toBeVisible();
-    await expect
-      .poll(() => cards(right.id, rightTurn)[0]?.[1].header?.template)
-      .toBe(fails ? 'red' : 'grey');
+    await expectSilentEnd(right, rightTurn, fails ? 'failed' : 'completed');
     if (fails) {
       await expect(parentNotice.getByText('1 个子任务未成功')).toBeVisible();
       const issue = await parentNotice.getByRole('link', { name: /子会话 / }).getAttribute('href');
@@ -363,14 +379,16 @@ for (const fails of [false, true]) {
       expect(params.get('workspace')).toBe(right.id);
       expect(params.get('result')).toBe(rightTurn);
     }
-    await service.notifications.poll();
     expect(cards(local.id, parent)).toHaveLength(fails ? 0 : 1);
     expect(cards(local.id, followUp)).toHaveLength(fails ? 0 : 1);
-    expect(cards(left.id, leftTurn)).toHaveLength(1);
-    expect((await rpc('get_request_receipt', leftRequest)).turnId).toBe(leftTurn);
+    const waited = await rpc('wait_for_turns', { requests: [leftRequest, rightRequest], timeoutMs: 5000 });
+    expect(waited.results).toEqual([
+      expect.objectContaining({ ...leftRequest, turnId: leftTurn, status: 'completed' }),
+      expect.objectContaining({ ...rightRequest, turnId: rightTurn, status: fails ? 'failed' : 'completed' }),
+    ]);
 
+    const [messageId, original] = cards(right.id, unrelated)[0]!;
     if (!fails) {
-      const [messageId, original] = cards(left.id, leftTurn)[0]!;
       const reply = (text: string, token?: string) =>
         action!({
           app_id: appId,
@@ -386,29 +404,36 @@ for (const fails of [false, true]) {
         });
       const sendCount = left.control.sends;
       const rightSendCount = right.control.sends;
-      expect((await reply('继续子会话甲'))?.toast?.type).toBe('success');
+      expect((await reply('继续子会话乙'))?.toast?.type).toBe('success');
       await expect.poll(() => updated.get(messageId)?.header).toEqual(original.header);
-      expect(left.control.sends).toBe(sendCount + 1);
-      expect(right.control.sends).toBe(rightSendCount);
-      await expect.poll(() => cards(left.id, latest(left))[0]?.[1].header?.template).toBe('green');
+      expect(left.control.sends).toBe(sendCount);
+      expect(right.control.sends).toBe(rightSendCount + 1);
+      const continued = latest(right);
+      expect(continued).not.toBe(rightTurn);
+      await expectSilentEnd(right, continued, 'completed');
       service.auth.db
         .prepare('UPDATE notification_lark_messages SET delivery_id=NULL WHERE message_id=?')
         .run(messageId);
       expect((await reply('再核对一次', 'fixture-update-token'))?.toast?.type).toBe('success');
       await expect.poll(() => fallbackUpdate?.header).toEqual(original.header);
-      expect(left.control.sends).toBe(sendCount + 2);
-      read!({
-        app_id: appId,
-        reader: { reader_id: { open_id: recipient } },
-        message_id_list: [messageId],
-      });
-      await expect
-        .poll(() =>
-          service.notifications.completions.pendingId(left.id + ':' + ids.modern + ':' + leftTurn),
-        )
-        .toBeUndefined();
-      await expect(noticeForTurn(parent)).toHaveCount(1);
+      expect(right.control.sends).toBe(rightSendCount + 2);
+      expect(latest(right)).not.toBe(continued);
+      await expectSilentEnd(right, latest(right), 'completed');
     }
+    expect(sent.size).toBe(fails ? 2 : 3);
+    await expect(independentNotice).toHaveCount(1);
+    read!({
+      app_id: appId,
+      reader: { reader_id: { open_id: recipient } },
+      message_id_list: [messageId],
+    });
+    await expect(independentNotice).toHaveCount(0);
+    await expect(noticeForTurn(parent)).toHaveCount(1);
+    const response = await page.request.get('/api/notifications/completions', { headers: admin });
+    expect(response.ok(), await response.text()).toBe(true);
+    const snapshot: CompletionNotificationSnapshot = await response.json();
+    expect(snapshot.notifications).toHaveLength(fails ? 1 : 2);
+    expect(snapshot.notifications.map(({ workspaceId }) => workspaceId)).toEqual(fails ? [local.id] : [local.id, local.id]);
   });
 }
 
@@ -600,6 +625,8 @@ test('a managed create after two rejected appends sends the original reply and t
     expect.soft(JSON.stringify(card)).not.toMatch(/子任务未成功|投递失败 ·/);
     expect(JSON.stringify(card)).not.toContain(ids.legacy);
   }
+  expect(cards).toHaveLength(2);
+  await expect(page.getByRole('link', { name: '查看已完成会话：在新会话验证登录与试读' })).toHaveCount(0);
   for (const [i, append] of failedAppends.entries())
     expect(await rpc('get_request_receipt', append)).toEqual(failedReceipts[i]);
 });

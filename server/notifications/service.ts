@@ -749,7 +749,7 @@ export class NotificationService {
         const task = this.mainNodeTasks?.defer(workspace, event, canSend ? config.inputSince : undefined);
         const interrupted = event.kind === 'session.interrupted';
         if (!task && !interrupted && !('waitOnly' in event && event.waitOnly)) {
-          const notification = this.completions.record(workspace, event);
+          const notification = this.recordBrowserTurnEnd(workspace, event);
           if (notification) pending.push(notification);
         }
         if (!canSend || task === 'resume' || (interrupted && !task)) continue;
@@ -787,12 +787,21 @@ export class NotificationService {
     else this.monitorErrors.delete(workspace.id);
     return true;
   }
+  private recordBrowserTurnEnd(
+    workspace: { id: string; name: string },
+    event: TurnEndEvent,
+    aggregate?: Exclude<MainNodeDelivery, 'origin'>,
+  ) {
+    if (!this.mainNodeTasks?.isChildSession(workspace.id, event.sessionId))
+      return this.completions.record(workspace, event, aggregate);
+  }
   private queueTurnEnd(
     config: NotificationConfig,
     workspace: { id: string; name: string },
     event: TurnEndEvent,
     mainNode?: MainNodeDelivery,
   ) {
+    if (this.mainNodeTasks?.isChildSession(workspace.id, event.sessionId)) return;
     const failed = typeof mainNode === 'object' ? mainNode.failed : event.kind === 'session.failed';
     if (!failed && config.completionMode === 'watched' &&
         !this.store.watched(workspace.id, event.sessionId, event.occurredAt)) {
@@ -814,10 +823,7 @@ export class NotificationService {
     const target = projectPath ? this.readMainNode?.().target : undefined;
     let larkSuccessTemplate: NonNullable<PendingDelivery['larkSuccessTemplate']> | undefined;
     if (event.kind === 'session.completed' && !aggregate?.failed) {
-      if (mainNode) larkSuccessTemplate = 'purple';
-      else if (this.mainNodeTasks?.isExecutionTurn({ workspaceId: workspace.id, sessionId: event.sessionId, turnId: event.turnId }))
-        larkSuccessTemplate = 'grey';
-      else if (target?.workspaceId === workspace.id && target.projectPath === projectPath)
+      if (mainNode || (target?.workspaceId === workspace.id && target.projectPath === projectPath))
         larkSuccessTemplate = 'purple';
     }
     this.store.enqueue({
@@ -960,7 +966,7 @@ export class NotificationService {
         const { failed, finishedAt, ...summary } = result;
         const aggregate = { result: summary, failed, finishedAt };
         if (browser) {
-          const notification = this.completions.record(workspace, event, aggregate);
+          const notification = this.recordBrowserTurnEnd(workspace, event, aggregate);
           if (notification) pending.push(notification);
         }
         if (lark) return queueLark(workspace, lark.event, lark.generation, aggregate);
