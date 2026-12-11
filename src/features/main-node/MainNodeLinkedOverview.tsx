@@ -6,6 +6,7 @@ import {
   type MainNodeOverviewChild,
   type MainNodeOverviewFilter,
   type MainNodeOverviewGroup,
+  type MainNodeSession,
   type MainNodeTarget,
 } from '../../control-types';
 import { date, relative } from '../../shared/format';
@@ -18,13 +19,17 @@ import type { useTaskWatches } from '../attention/useTaskWatches';
 import { Detail } from '../session/SessionDetail';
 import { useSessionDetail } from '../session/useSessionDetail';
 import type { RunningTask } from '../workspace/running-overview-model';
+import { TaskDock } from '../workspace/TaskDock';
 import { ExecutionCount, executionCountDescription, sessionExecutionCount, type ExecutionCountProps } from './ExecutionCount';
 import { executionDeliveryLabel } from './execution-delivery';
-import { MainNodeExecutionRecords } from './MainNodeExecutionRecords';
+import { MainNodeExecutionRecords, MainNodeExecutionTrigger } from './MainNodeExecutionRecords';
 import { mainNodeChildSession, matchesMainNodeChildFilter, type MainNodeChildFilter } from './main-node-overview-model';
 import { isMainNodeSession } from './useMainNode';
 import { executionDetailScope, useExecutionInteraction, type ExecutionSelection } from './useMainNodeExecutions';
 import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } from './useMainNodeOverview';
+import { useMainNodeRunningSessions } from './useMainNodeSessionList';
+
+type RunningList = ReturnType<typeof useMainNodeRunningSessions>;
 
 const filters: Record<MainNodeOverviewFilter, string> = {
   all: '全部', pending: '待处理', running: '进行中', archived: '已归档',
@@ -78,6 +83,7 @@ export function MainNodeLinkedOverview({
     parentId: linkedSession, sessionId: linkedSession, workspaceId: target.workspaceId, workspaceName: parentName,
   } : undefined);
   const detailOnly = mobile && !!selection;
+  const runningList = useMainNodeRunningSessions(target, workspace, detailOnly && !split);
   const dialog = useRef<HTMLDialogElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const previousTop = useRef(0);
@@ -111,6 +117,9 @@ export function MainNodeLinkedOverview({
   }, [selection]);
 
   const selectedGroup = groups?.find(({ parent }) => parent.id === selection?.parentId);
+  const selectedParent = selectedGroup?.parent ?? (detailOnly && !split
+    ? runningList.sessions.find(({ id }) => id === selection.parentId) ?? list.findParent(selection.parentId)
+    : undefined);
   const selectedWorkspace = selection?.workspaceId === target.workspaceId
     ? workspace
     : workspaces.find(({ id }) => id === selection?.workspaceId);
@@ -126,7 +135,7 @@ export function MainNodeLinkedOverview({
       rowFocus.current = button ?? null;
       returnFocus.current = true;
     }
-    if (item.workspaceId !== target.workspaceId || item.sessionId !== item.parentId)
+    if (!mobile && (item.workspaceId !== target.workspaceId || item.sessionId !== item.parentId))
       setExpanded((previous) => ({ ...previous, [item.parentId]: true }));
     select(item);
   }
@@ -274,11 +283,13 @@ export function MainNodeLinkedOverview({
               selection={selection}
               target={target}
               group={selectedGroup}
+              parentSummary={selectedParent}
               online={!!selectedWorkspace?.online}
               enabled={!split}
               user={user}
               mobile={mobile}
               topbar={mobile && mobileTopbar?.(selection.workspaceId, selection.workspaceName)}
+              mobileNavigation={mobile && !split ? { runningList, onSelectParent: selectParent } : undefined}
               canSend={canSend}
               composeUrl={composeUrl}
               taskWatches={taskWatches}
@@ -495,16 +506,18 @@ function ChildRow({ child, selected, onOpen }: {
 }
 
 function MainNodeOverviewDetail({
-  selection, target, group, online, enabled, mobile, topbar, user, canSend, composeUrl,
+  selection, target, group, parentSummary, online, enabled, mobile, topbar, mobileNavigation, user, canSend, composeUrl,
   taskWatches, onClose, onRefresh, onOpenChild,
 }: {
   selection: OverviewSelection;
   target: MainNodeTarget;
   group?: MainNodeOverviewGroup;
+  parentSummary?: MainNodeSession;
   online: boolean;
   enabled: boolean;
   mobile: boolean;
   topbar: ReactNode;
+  mobileNavigation?: { runningList: RunningList; onSelectParent: (id: string) => void };
   user: User;
   canSend: boolean;
   composeUrl: string;
@@ -523,17 +536,19 @@ function MainNodeOverviewDetail({
   const detail = useSessionDetail(sessionId, workspaceId, {
     poll: true, enabled: online && enabled, turnId: binding?.state === 'turn' ? binding.turnId : undefined,
   });
-  const scope = executionDetailScope(binding, detail.page, !!group?.parent.managingSessionId);
+  const scope = executionDetailScope(binding, detail.page, !!parentSummary?.managingSessionId);
   const interaction = useExecutionInteraction(workspaceId, sessionId, online && enabled && user.role === 'admin' && scope.canHandle);
   const [notice, setNotice] = useState('');
+  const [recordsOpen, setRecordsOpen] = useState(false);
   const panel = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     if (mobile) panel.current?.querySelector<HTMLButtonElement>('.back-button')?.focus({ preventScroll: true });
+    else setRecordsOpen(false);
   }, [mobile]);
   const outside = parent && detail.page && !isMainNodeSession(detail.page.session, target.projectPath);
   const page = outside ? undefined : detail.page;
-  const count: ExecutionCountProps = group
-    ? sessionExecutionCount(group.parent, online, false)
+  const count: ExecutionCountProps = parentSummary
+    ? sessionExecutionCount(parentSummary, online, false)
     : { state: online ? 'loading' : 'source-offline' };
   function refresh() {
     if (online && enabled) void detail.loadDetail(sessionId);
@@ -549,7 +564,7 @@ function MainNodeOverviewDetail({
         showWorkspaceInHeader={!parent}
         pendingInteraction={interaction}
         showSessionStatusWithPending
-        displayActivity={parent && page ? mainNodeSessionPresentation(page.session, group?.parent.executionActivity) :
+        displayActivity={parent && page ? mainNodeSessionPresentation(page.session, parentSummary?.executionActivity) :
           scope.display}
         connected={online}
         offline={!online}
@@ -570,7 +585,7 @@ function MainNodeOverviewDetail({
         onLoadAnchor={detail.loadAnchor}
         onBack={mobile ? onClose : undefined}
         backLabel="返回任务全览"
-        headerActions={(parent && page || !mobile) && (
+        headerActions={!mobile && (
           <>
             {parent && page && (
               <Popover label="子会话" panelLabel="执行记录" description={executionCountDescription(count)}
@@ -582,9 +597,9 @@ function MainNodeOverviewDetail({
                 )}
               </Popover>
             )}
-            {!mobile && <button type="button" className="icon-button" aria-label="关闭会话详情" onClick={onClose}>
+            <button type="button" className="icon-button" aria-label="关闭会话详情" onClick={onClose}>
               <X size={18} aria-hidden="true" />
-            </button>}
+            </button>
           </>
         )}
         onRetry={refresh}
@@ -592,6 +607,32 @@ function MainNodeOverviewDetail({
         onMessageSent={() => { refresh(); onRefresh(); }}
         notify={setNotice}
       />
+      {mobileNavigation && (
+        <TaskDock
+          mobile
+          runningList={mobileNavigation.runningList}
+          workspaceId={target.workspaceId}
+          selected={parent ? sessionId : undefined}
+          onSessions={onClose}
+          sessions={false}
+          onSelectSession={({ id }) => mobileNavigation.onSelectParent(id)}
+          scopeLabel={target.projectName}
+          trailingAction={parent && page && (
+            <MainNodeExecutionTrigger executionCount={count} open={recordsOpen} onOpen={() => setRecordsOpen(true)} />
+          )}
+        />
+      )}
+      {mobileNavigation && parent && page && (
+        <MainNodeExecutionRecords
+          revision={target.revision}
+          sessionId={sessionId}
+          sessionTitle={page.session.title}
+          online={online}
+          executionCount={count}
+          sheet={{ open: recordsOpen, onClose: () => setRecordsOpen(false) }}
+          onOpen={(item) => { setRecordsOpen(false); onOpenChild(item); }}
+        />
+      )}
       {notice && <div className="toast" role="status" onClick={() => setNotice('')}>{notice}</div>}
     </div>
   );

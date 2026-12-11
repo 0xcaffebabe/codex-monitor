@@ -94,6 +94,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await parent.getByRole('button', { name: titles.parent, exact: true }).click();
   await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
   await expect(overview.list).toBeVisible();
+  await expect(overview.dialog.getByRole('navigation', { name: '任务导航' })).toHaveCount(0);
   expect(details.every((entry) => entry.endsWith(`/${local.id}/sessions/${ids.modern}`))).toBe(true);
   const parentProcess = parent.getByRole('button', { name: /执行过程/ });
   await expect(parentProcess).toHaveAccessibleName(/^执行过程 2 次工具调用 \d{2}:\d{2}:\d{2} ~ \d{2}:\d{2}:\d{2}$/u);

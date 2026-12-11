@@ -1,5 +1,5 @@
 import { ChevronRight, LayoutGrid, Layers3, ListTodo, Radio, X } from 'lucide-react';
-import { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { cx, relative } from '../../shared/format';
 import { workspaceSessionKey, type WorkspaceSession } from './session-list-model';
 import type { useSessionList } from './useSessionList';
@@ -35,6 +35,7 @@ export function TaskDock({
   trailingAction?: ReactNode;
 }) {
   const [opened, setOpened] = useState(false);
+  const dialogId = useId();
   const trigger = useRef<HTMLButtonElement>(null);
   const dialog = useRef<HTMLDialogElement>(null);
   const { sessions: running, total, listWarningLabels, pendingWorkspaceNames, listBusy, loadList } =
@@ -96,7 +97,7 @@ export function TaskDock({
           aria-description={`${total} 个运行中的会话`}
           aria-haspopup="dialog"
           aria-expanded={opened}
-          aria-controls={opened ? 'running-sessions' : undefined}
+          aria-controls={opened ? dialogId : undefined}
           title={mobile ? undefined : '运行中的会话'}
           onClick={() => {
             setOpened(true);
@@ -113,8 +114,8 @@ export function TaskDock({
         <dialog
           ref={dialog}
           className="running-sessions-dialog"
-          id="running-sessions"
-          aria-labelledby="running-sessions-heading"
+          id={dialogId}
+          aria-labelledby={`${dialogId}-heading`}
           onCancel={(event) => {
             if (event.target !== event.currentTarget) return;
             event.preventDefault();
@@ -126,7 +127,7 @@ export function TaskDock({
         >
           <div className="running-sessions-inner">
             <header>
-              <h2 id="running-sessions-heading">运行中的会话</h2>
+              <h2 id={`${dialogId}-heading`}>运行中的会话</h2>
               <span title={scopeLabel}>{scopeLabel}</span>
               {!mobile && onOpenOverview && (
                 <button

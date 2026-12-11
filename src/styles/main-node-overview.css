@@ -437,6 +437,15 @@
 
 @media (max-width: 760px) {
   .linked-overview-dialog { height: 100dvh; padding-block: env(safe-area-inset-top) env(safe-area-inset-bottom); }
+  .linked-overview-dialog:has(.linked-overview-detail > .mobile-task-dock) {
+    padding-inline: env(safe-area-inset-left) env(safe-area-inset-right);
+    padding-bottom: 0;
+  }
+  .linked-overview-detail > .main-node-detail-topbar {
+    --workspace-safe-top: 0px;
+    --mobile-topbar-height: 48px;
+  }
+  .linked-overview-detail > .mobile-task-dock { flex: none; }
   .linked-overview-header { flex-wrap: wrap; gap: 4px 8px; padding: 4px 10px 6px; }
   .linked-overview-header > .main-node-target { order: 1; flex: 1 0 100%; }
   .linked-overview-actions { gap: 3px; }

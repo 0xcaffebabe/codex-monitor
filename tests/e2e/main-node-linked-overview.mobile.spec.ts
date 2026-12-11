@@ -1,9 +1,42 @@
+import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
-  expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, overviewUI, setupLinkedOverview, titles,
+  expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, overviewUI, progressText, setupLinkedOverview, titles,
   verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
+
+async function expectDetailDock(
+  overview: ReturnType<typeof overviewUI>, showChildren: boolean, safeArea: { top: number; bottom: number },
+) {
+  const dock = overview.dialog.getByRole('navigation', { name: '任务导航' });
+  const buttons = dock.getByRole('button');
+  const names = ['会话', '查看运行中的会话', ...(showChildren ? ['子会话'] : [])];
+  await expect(buttons).toHaveCount(names.length);
+  for (const [index, name] of names.entries()) await expect(buttons.nth(index)).toHaveAccessibleName(name);
+  await expect(overview.detail.getByRole('textbox', { name: '发送给 Codex 的消息' })).toBeInViewport({ ratio: 1 });
+  const bounds = await dock.evaluate((element) => {
+    const detail = element.parentElement!;
+    const timeline = detail.querySelector('.timeline-scroll')!.getBoundingClientRect();
+    const composer = detail.querySelector('.message-composer')!.getBoundingClientRect();
+    const topbar = detail.querySelector('.main-node-detail-topbar')!.getBoundingClientRect();
+    const dock = element.getBoundingClientRect();
+    const buttons = Array.from(element.querySelectorAll('button'), (button) => button.getBoundingClientRect());
+    return {
+      top: topbar.top,
+      topbarHeight: topbar.height,
+      bottom: innerHeight - dock.bottom,
+      safePadding: dock.bottom - Math.max(...buttons.map(({ bottom }) => bottom)),
+      timelineHeight: timeline.height,
+      panesInOrder: timeline.bottom <= composer.top && composer.bottom <= dock.top,
+      buttonsInOneRow: buttons.every((button) => button.top === buttons[0].top && button.height >= 44),
+    };
+  });
+  expect(bounds).toMatchObject({
+    top: safeArea.top, topbarHeight: 48, bottom: 0, safePadding: safeArea.bottom, panesInOrder: true, buttonsInOneRow: true,
+  });
+  expect(bounds.timelineHeight).toBeGreaterThan(0);
+}
 
 for (const width of [320, 390] as const) {
   test(`Main Node retains workspace rows and retries a timed-out refresh at ${width} CSS pixels`, async ({
@@ -18,14 +51,23 @@ for (const { width, height, route } of [
   { width: 390, height: 844, route: '/main-code' },
   { width: 320, height: 720, route: '/main-node' },
 ] as const) {
-  test(`Main Node linked overview and detail return at ${width} CSS pixels`, async ({
+  test(`Main Node linked overview detail dock and return at ${width} CSS pixels`, async ({
     page, local, monitor, signedIn: _signedIn,
   }, info) => {
     test.setTimeout(50000);
     await page.setViewportSize({ width, height });
     await setupLinkedOverview({ page, local, monitor }, route, 24);
+    local.data.hist.prepare('INSERT INTO thread_turns VALUES(?, ?, 1, ?, ?, NULL)')
+      .run(ids.legacy, 'alternate-parent', 'inProgress', Math.floor(Date.now() / 1000));
+    const safeArea = width === 390 ? { top: 47, bottom: 34 } : { top: 0, bottom: 0 };
+    if (safeArea.bottom) {
+      const browser = await page.context().newCDPSession(page);
+      await browser.send('Emulation.setSafeAreaInsetsOverride', { insets: safeArea });
+      await browser.detach();
+    }
     const overview = overviewUI(page);
     await overview.open();
+    const overviewUrl = page.url();
     const parent = overview.row(titles.parent);
     const approval = overview.row(titles.approval);
     await expect(parent.getByText('进行中', { exact: true })).toBeVisible();
@@ -39,15 +81,92 @@ for (const { width, height, route } of [
     await expectOverviewWidth(page, width);
     await captureMainNodeList(page, info, `main-node-linked-overview-${width}`);
 
-    await approval.getByRole('button', { name: titles.approval, exact: true }).tap();
+    const searchText = 'DSS 人员显示';
+    const runningFilter = overview.filters.getByRole('button', { name: /^进行中/ });
+    await runningFilter.tap();
+    await overview.search.fill(searchText);
+    const parentTitle = parent.getByRole('button', { name: titles.parent, exact: true });
+    await expect(parentTitle).toBeVisible();
+    await expect(overview.row(titles.noChildren)).toHaveCount(0);
+    const toggleParent = parent.getByRole('button', { name: /^(展开|折叠)/ });
+    await toggleParent.tap();
+    await expect(toggleParent).toHaveAttribute('aria-expanded', 'false');
+    await parentTitle.tap();
+    const dock = overview.dialog.getByRole('navigation', { name: '任务导航' });
+    const sessions = dock.getByRole('button', { name: '会话', exact: true });
+    const showRunning = dock.getByRole('button', { name: '查看运行中的会话' });
+    const showChildren = dock.getByRole('button', { name: '子会话', exact: true });
     const back = overview.detail.getByRole('button', { name: '返回任务全览' });
+    const editor = overview.detail.getByRole('textbox', { name: '发送给 Codex 的消息' });
+    await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
+    await expect(overview.detail.getByRole('button', { name: '子会话', exact: true })).toHaveCount(0);
+    await expect(showChildren).toHaveAccessibleDescription('4 条执行记录');
+    await expect(showRunning).toHaveAccessibleDescription('2 个运行中的会话');
+    await expectDetailDock(overview, true, safeArea);
+    await expectOverviewWidth(page, width);
+    await captureMainNodeList(page, info, `main-node-linked-parent-dock-${width}`);
+    await editor.fill('全览主会话草稿');
+
+    await showChildren.tap();
+    const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
+    const runner = records.getByRole('button', { name: titles.running, exact: true });
+    const closeRecords = records.getByRole('button', { name: '关闭执行记录' });
+    await expect(runner).toBeVisible();
+    await closeRecords.tap();
+    await expect(showChildren).toBeFocused();
+    await showChildren.tap();
+    await runner.tap();
+    await expect(records).toBeHidden();
+    await expect(overview.detail.getByRole('heading', { name: titles.running })).toBeVisible();
+    await expect(overview.detail.getByText(progressText, { exact: true })).toBeVisible();
+    await expect(editor).toHaveValue('');
+    await expectDetailDock(overview, false, safeArea);
+    await captureMainNodeList(page, info, `main-node-linked-child-dock-${width}`);
+
+    await showRunning.tap();
+    const running = overview.dialog.getByRole('dialog', { name: '运行中的会话', exact: true });
+    const runningParent = running.getByRole('button', { name: new RegExp(titles.parent) });
+    const otherParent = running.getByRole('button', { name: new RegExp(titles.noChildren) });
+    await expect(running.locator('.running-sessions-list').getByRole('button')).toHaveCount(2);
+    await expect(runningParent).not.toHaveAttribute('aria-current', 'page');
+    await running.getByRole('button', { name: '关闭运行中列表' }).tap();
+    await expect(showRunning).toBeFocused();
+    await showRunning.tap();
+    await otherParent.tap();
+    await expect(running).toBeHidden();
+    await expect(overview.detail.getByRole('heading', { name: titles.noChildren })).toBeVisible();
+    await expect(editor).toHaveValue('');
+    await expect(showChildren).toHaveAccessibleDescription('0 条执行记录');
+    await showChildren.tap();
+    await expect(records.getByText('此主会话暂无已确认的执行记录。')).toBeVisible();
+    await expect(runner).toHaveCount(0);
+    await closeRecords.tap();
+    await showRunning.tap();
+    await expect(otherParent).toHaveAttribute('aria-current', 'page');
+    await runningParent.tap();
+    await expect(overview.detail.getByRole('heading', { name: titles.parent })).toBeVisible();
+    await expect(showChildren).toHaveAccessibleDescription('4 条执行记录');
+    await expect(editor).toHaveValue('全览主会话草稿');
+    await back.tap();
+    await expect(parentTitle).toBeFocused();
+    await expect(overview.search).toHaveValue(searchText);
+    await expect(runningFilter).toHaveAttribute('aria-pressed', 'true');
+    await expect(toggleParent).toHaveAttribute('aria-expanded', 'false');
+    await toggleParent.tap();
+    await expect(overview.childFilters(titles.parent).getByRole('button', { name: '全部', exact: true }))
+      .toHaveAttribute('aria-pressed', 'true');
+    await expect(page).toHaveURL(overviewUrl);
+    await overview.search.clear();
+    await overview.filters.getByRole('button', { name: /^全部/ }).tap();
+
+    await approval.getByRole('button', { name: titles.approval, exact: true }).tap();
     await expect(back).toBeInViewport();
     await expect(overview.list).toBeHidden();
     await expect(overview.detail.getByRole('heading', { name: titles.approval })).toBeVisible();
     await expect(overview.detail.getByRole('button', { name: '允许本次' })).toBeVisible();
     await expectOverviewWidth(page, width);
     await captureMainNodeList(page, info, `main-node-linked-detail-${width}`);
-    await back.tap();
+    await sessions.tap();
     await expect(overview.list).toBeVisible();
     await expect(approval.getByRole('button', { name: titles.approval })).toBeFocused();
     await parent.getByRole('button', { name: /^折叠/ }).tap();
@@ -61,11 +180,14 @@ for (const { width, height, route } of [
     expect(position).toBeGreaterThan(0);
     await history.tap();
     await expect(overview.detail.getByRole('heading', { name: '历史验收 012' })).toBeVisible();
-    await page.goBack();
+    await sessions.tap();
     await expect(overview.detail).toHaveCount(0);
     await expect(overview.search).toHaveValue('历史验收');
     await expect(overview.filters.getByRole('button', { name: '已归档 24', exact: true })).toHaveAttribute('aria-pressed', 'true');
     await expect.poll(() => overview.scroll.evaluate((list) => list.scrollTop)).toBe(position);
+    await expect(history).toBeFocused();
+    await history.tap();
+    await page.goBack();
     await expect(history).toBeFocused();
     await overview.search.fill('归档交付附件');
     const archived = overview.row(titles.archived);

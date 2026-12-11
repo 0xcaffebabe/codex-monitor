@@ -237,7 +237,8 @@ export async function verifyTurnProgress(
   await expect(aChild).toContainText(thirdText);
   await expect(aChild.locator('.linked-overview-time time')).toHaveAttribute('datetime', new Date(thirdUpdatedAt).toISOString());
   await b.getByRole('button', { name: parentB, exact: true }).click();
-  await overview.detail.getByRole('button', { name: '子会话', exact: true }).click();
+  const actions = width <= 760 ? overview.dialog.getByRole('navigation', { name: '任务导航' }) : overview.detail;
+  await actions.getByRole('button', { name: '子会话', exact: true }).click();
   const records = overview.dialog.getByRole('dialog', { name: '执行记录', exact: true });
   await expect(records.getByText('投递 2 次', { exact: true })).toBeVisible();
   await expect(records.getByText('执行 1 轮', { exact: true })).toBeVisible();
