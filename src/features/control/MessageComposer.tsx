@@ -1,5 +1,8 @@
 import { Minimize2, Pause, Pencil, Play, RefreshCw, Square, Target, X } from 'lucide-react';
-import { useId, useLayoutEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import {
+  useCallback, useId, useImperativeHandle, useLayoutEffect, useRef, useState,
+  type MouseEvent, type Ref, type RefObject,
+} from 'react';
 import { createPortal } from 'react-dom';
 import { CommandButton } from './CommandButton';
 import { goalDuration, goalStatuses } from './goal';
@@ -12,8 +15,14 @@ import { ApprovalPanel } from './ApprovalPanel';
 import { currentWorkspace, workspaceUrl } from '../../workspace-scope';
 import { promptShortcuts } from './prompt-shortcuts';
 import { ContextUsageRing } from './ContextUsageRing';
+import type { TimelineEvent } from '../../types';
+
+export type MessageComposerHandle = {
+  quoteMessage?: (event: TimelineEvent) => void;
+};
 
 type ComposerProps = MessageComposerProps & {
+  ref?: Ref<MessageComposerHandle>;
   draftKey?: string;
   showApprovals?: boolean;
   overview?: {
@@ -36,10 +45,13 @@ function SessionMessageComposer(props: ComposerProps) {
   const [expanded, setExpanded] = useState(false);
   const dialog = useRef<HTMLDialogElement>(null);
   const expandButton = useRef<HTMLButtonElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null);
+  const focusAfterQuote = useRef(false);
   const restoreFocus = useRef(false);
   const titleId = useId();
   const anchorRef = overview?.anchor;
-  const full = !overview || expanded;
+  const compact = !!overview;
+  const full = !compact || expanded;
   const {
     state,
     canChangeModel,
@@ -82,6 +94,20 @@ function SessionMessageComposer(props: ComposerProps) {
     },
   };
   const form = usePromptForm(formProps);
+  const { canEdit, insertMessageQuote } = form;
+  const quoteMessage = useCallback(
+    (event: TimelineEvent) => {
+      if (!insertMessageQuote(event.kind === 'user' ? '用户' : 'Codex', event.text)) return;
+      focusAfterQuote.current = true;
+      if (compact) setExpanded(true);
+    },
+    [compact, insertMessageQuote],
+  );
+  useImperativeHandle(
+    props.ref,
+    () => ({ quoteMessage: canEdit ? quoteMessage : undefined }),
+    [canEdit, quoteMessage],
+  );
   useLayoutEffect(() => {
     const element = dialog.current;
     const anchor = anchorRef?.current;
@@ -102,9 +128,8 @@ function SessionMessageComposer(props: ComposerProps) {
     element.showModal();
     position();
     restoreFocus.current = true;
-    element
-      .querySelector<HTMLTextAreaElement>('textarea:not(:disabled)')
-      ?.focus({ preventScroll: true });
+    const editor = input.current;
+    if (editor && !editor.disabled) editor.focus({ preventScroll: true });
     const observer = new ResizeObserver(position);
     observer.observe(anchor);
     observer.observe(element);
@@ -117,6 +142,16 @@ function SessionMessageComposer(props: ComposerProps) {
       element.close();
     };
   }, [anchorRef, expanded]);
+  useLayoutEffect(() => {
+    if (!focusAfterQuote.current) return;
+    focusAfterQuote.current = false;
+    const editor = input.current;
+    if (!editor) return;
+    editor.focus({ preventScroll: true });
+    const end = editor.value.length;
+    editor.setSelectionRange(end, end);
+    editor.scrollTop = editor.scrollHeight;
+  }, [form.draft.prompt]);
 
   const controlHint = state?.reason || '正在连接 Codex…';
   const openGoal = (event: MouseEvent<HTMLButtonElement>) => {
@@ -148,6 +183,7 @@ function SessionMessageComposer(props: ComposerProps) {
   const composer = (
     <div
       className={'message-composer' + (!state?.available ? ' unavailable' : '')}
+      data-quoted-draft={/^> /m.test(form.draft.prompt) || undefined}
       aria-label="向会话发送消息"
     >
       <div className="composer-heading">
@@ -264,6 +300,7 @@ function SessionMessageComposer(props: ComposerProps) {
       <PromptFormFields
         {...formProps}
         form={form}
+        inputRef={input}
         projectFilesUrl={workspaceId ? workspaceUrl(sessionUrl + '/files', workspaceId) : sessionUrl + '/files'}
         currentPermissionMode={state?.permissionMode}
         promptShortcuts={promptShortcuts}

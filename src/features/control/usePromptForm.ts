@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { api, ApiError, post } from '../../api';
 import { useAttachmentPicker } from '../attachments/useAttachmentPicker';
 import { newRequestId } from './request-id';
@@ -89,6 +89,7 @@ export function usePromptForm({
   const [fullAccessConfirmed, setFullAccessConfirmed] = useState(false);
   const submitting = useRef(false);
   const uploading = useRef(false);
+  const canEdit = !busy && !draft.requestId;
   const attachments = draft.attachments ?? [];
   const goalCommand = allowGoal && /^\/goal(?:\s|$)/.test(draft.prompt.trimStart());
   const asGoal = allowGoal && (!!draft.asGoal || goalCommand);
@@ -159,6 +160,21 @@ export function usePromptForm({
   useEffect(() => {
     sessionStorage.setItem(storageKey, JSON.stringify(draft));
   }, [draft, storageKey]);
+  const insertMessageQuote = useCallback(
+    (role: '用户' | 'Codex', text: string) => {
+      if (!canEdit || submitting.current || currentRequest.current) return false;
+      const lines = text.split(/\r\n?|\n/).map((line) => (line ? `> ${line}` : '>'));
+      const quote = [`> **${role}**`, '>', ...lines].join('\n') + '\n\n';
+      setDraft((previous) => {
+        const { prompt } = previous;
+        const separator = !prompt || prompt.endsWith('\n\n')
+          ? '' : prompt.endsWith('\n') ? '\n' : '\n\n';
+        return { ...previous, prompt: prompt + separator + quote };
+      });
+      return true;
+    },
+    [canEdit],
+  );
   function accept(result: Receipt) {
     if (result.requestId && result.requestId !== currentRequest.current) return false;
     if (
@@ -398,6 +414,8 @@ export function usePromptForm({
     attachments,
     attachmentPicker,
     insertProjectFiles,
+    insertMessageQuote,
+    canEdit,
     submit,
     submitPresetPrompt,
     check,

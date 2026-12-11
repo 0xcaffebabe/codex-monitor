@@ -6,6 +6,7 @@ import {
   Code2,
   Copy,
   LoaderCircle,
+  Quote,
   SquareTerminal,
   XCircle,
 } from 'lucide-react';
@@ -21,6 +22,7 @@ export const EventCard = React.memo(function EventCard({
   sessionId,
   workspaceId,
   onCopy,
+  onQuote,
   onOpenFile,
   eventPrefix,
 }: {
@@ -28,6 +30,7 @@ export const EventCard = React.memo(function EventCard({
   sessionId?: string;
   workspaceId?: string;
   onCopy: (s: string) => void;
+  onQuote?: (event: TimelineEvent) => void;
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
   eventPrefix: string;
 }) {
@@ -129,13 +132,27 @@ export const EventCard = React.memo(function EventCard({
           <span className="phase">{browserTitle ? '浏览器操作完成' : '进展更新'}</span>
         )}
         <time>{time(e.timestamp)}</time>
-        <button
-          className="icon-button copy-message"
-          title="复制消息"
-          onClick={() => onCopy(browserTitle ?? e.text)}
-        >
-          <Copy size={14} />
-        </button>
+        <div className="message-actions">
+          {onQuote && (e.kind === 'user' || e.kind === 'assistant') && !browserTitle && e.text.trim() && (
+            <button
+              type="button"
+              className="icon-button"
+              title="引用消息"
+              aria-label="引用消息"
+              onClick={() => onQuote(e)}
+            >
+              <Quote size={14} aria-hidden="true" />
+            </button>
+          )}
+          <button
+            type="button"
+            className="icon-button"
+            title="复制消息"
+            onClick={() => onCopy(browserTitle ?? e.text)}
+          >
+            <Copy size={14} />
+          </button>
+        </div>
       </div>
       <div className="message-content">
         {markdown}

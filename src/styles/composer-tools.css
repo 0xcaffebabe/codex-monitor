@@ -506,3 +506,6 @@
     gap: 0;
   }
 }
+.message-composer[data-quoted-draft] > .prompt-form.accepts-attachments textarea {
+  height: 10em;
+}

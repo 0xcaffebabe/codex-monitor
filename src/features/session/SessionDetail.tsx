@@ -5,7 +5,7 @@ import { cx } from '../../shared/format';
 import { markdownExcerpt } from '../../shared/ui/markdown-excerpt';
 import { pendingStatus } from '../../shared/ui/Status';
 import { useMediaQuery } from '../../shared/useMediaQuery';
-import { MessageComposer } from '../control/MessageComposer';
+import { MessageComposer, type MessageComposerHandle } from '../control/MessageComposer';
 import { NewSessionComposer, type NewSessionOptions } from '../control/NewSessionComposer';
 import { useSessionControl } from '../control/useSessionControl';
 import { SessionBranchDialog } from '../git/GitBranchSelector';
@@ -159,6 +159,7 @@ export function Detail(
   const [filePreview, setFilePreview] = useState<{ sessionId: string; itemId: string; link: SessionFileLink }>();
   const [savingWatch, setSavingWatch] = useState(false);
   const [composerTarget, setComposerTarget] = useState<HTMLSpanElement | null>(null);
+  const [composerHandle, setComposerHandle] = useState<MessageComposerHandle | null>(null);
   useEffect(() => setComputerUseSession(''), [session?.id]);
   useEffect(() => setTerminalSession(''), [session?.id]);
   useEffect(() => setProcessSession(''), [session?.id]);
@@ -341,6 +342,7 @@ export function Detail(
             reconnect={props.reconnect}
             model={model}
             copied={actions.copied}
+            onQuote={composerHandle?.quoteMessage}
             onOpenFile={user.role === 'admin' ? openFile : undefined}
           >
             {!mobile && (
@@ -356,6 +358,7 @@ export function Detail(
           {threadId && (
             <MessageComposer
               key={threadId}
+              ref={setComposerHandle}
               user={user}
               threadId={threadId}
               workspaceId={workspaceId}

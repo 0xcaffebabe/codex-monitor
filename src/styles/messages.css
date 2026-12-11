@@ -48,8 +48,11 @@
   padding: 1px 5px;
   border-radius: 3px;
 }
-.copy-message {
+.message-actions {
+  display: flex;
+  gap: 4px;
   margin-left: auto;
+  flex-shrink: 0;
 }
 .message-content {
   margin: 5px 0 0;

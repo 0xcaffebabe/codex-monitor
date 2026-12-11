@@ -2,6 +2,7 @@ import { ArrowDown, Clock, Code2, LoaderCircle, MessageSquare, WifiOff } from 'l
 import type { ReactNode } from 'react';
 import type { SessionFileLink } from '../../file-preview-types';
 import { date, time } from '../../shared/format';
+import type { TimelineEvent } from '../../types';
 import { ActivityGroup } from './ActivityGroup';
 import { EventCard } from './EventCard';
 import { SessionImages } from './SessionImages';
@@ -20,11 +21,13 @@ export function Timeline({
   embedded = false,
   model,
   copied,
+  onQuote,
   onOpenFile,
   children,
 }: Pick<DetailProps, 'page' | 'loading' | 'syncing' | 'error' | 'connected' | 'reconnect'> & {
   model: TimelineModel;
   copied: (text: string) => void;
+  onQuote?: (event: TimelineEvent) => void;
   onOpenFile?: (itemId: string, file: SessionFileLink) => void;
   workspaceId?: string;
   historyEnabled?: boolean;
@@ -115,6 +118,7 @@ export function Timeline({
                     eventPrefix={eventPrefix}
                     event={block.event}
                     onCopy={copied}
+                    onQuote={onQuote}
                     onOpenFile={onOpenFile}
                   />
                 ) : null,

@@ -16,7 +16,7 @@
   .message-top time {
     font-size: var(--font-meta);
   }
-  .message-top .copy-message {
+  .message-actions .icon-button {
     width: 44px;
     height: 44px;
   }

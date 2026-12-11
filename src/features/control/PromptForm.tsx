@@ -1,5 +1,5 @@
 import { LoaderCircle, Monitor, RefreshCw, Send, SlidersHorizontal } from 'lucide-react';
-import { useRef } from 'react';
+import { useRef, type RefObject } from 'react';
 import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import { AttachmentPicker } from '../attachments/AttachmentPicker';
@@ -22,9 +22,14 @@ export function PromptForm(props: PromptFormProps) {
 
 export function PromptFormFields({
   form,
+  inputRef,
   ...props
-}: PromptFormProps & { form: ReturnType<typeof usePromptForm> }) {
-  const input = useRef<HTMLTextAreaElement>(null);
+}: PromptFormProps & {
+  form: ReturnType<typeof usePromptForm>;
+  inputRef?: RefObject<HTMLTextAreaElement | null>;
+}) {
+  const localInput = useRef<HTMLTextAreaElement>(null);
+  const input = inputRef ?? localInput;
   const isMobile = useMediaQuery('(max-width: 760px)');
   const {
     label,
@@ -61,6 +66,7 @@ export function PromptFormFields({
     attachments,
     attachmentPicker,
     insertProjectFiles,
+    canEdit,
     submit,
     submitPresetPrompt,
     check,
@@ -148,7 +154,7 @@ export function PromptFormFields({
               ? characterLimit + (draft.prompt.trimStart().startsWith('/goal') ? 6 : 0)
               : maxLength
           }
-          disabled={busy || !!draft.requestId}
+          disabled={!canEdit}
           rows={3}
           onChange={(event) =>
             setDraft((previous) => ({ ...previous, prompt: event.target.value }))
