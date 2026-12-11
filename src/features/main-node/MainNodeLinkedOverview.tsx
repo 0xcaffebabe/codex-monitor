@@ -1,5 +1,5 @@
 import { Activity, ChevronDown, ChevronRight, CircleAlert, Columns2, LoaderCircle, Server, X } from 'lucide-react';
-import { Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { Component, Fragment, useEffect, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   mainNodeSessionPresentation,
   type MainNodeLatestActivity,
@@ -7,6 +7,7 @@ import {
   type MainNodeOverviewChild,
   type MainNodeOverviewFilter,
   type MainNodeOverviewGroup,
+  type MainNodeOverviewPage,
   type MainNodeSession,
   type MainNodeTarget,
 } from '../../control-types';
@@ -56,6 +57,41 @@ const statusProgress = {
   idle: '等待下一轮',
   stale: '等待同步会话状态',
 };
+
+type OverviewScrollProps = {
+  scroll: RefObject<HTMLDivElement | null>;
+  page: MainNodeOverviewPage | undefined;
+  view: readonly unknown[];
+  active: boolean;
+  children: ReactNode;
+};
+
+class OverviewScroll extends Component<OverviewScrollProps, never, boolean | null> {
+  private followingBottom = false;
+
+  getSnapshotBeforeUpdate(previous: OverviewScrollProps) {
+    const { scroll, page, view, active } = this.props;
+    if (!active || !previous.active || view.some((value, index) => value !== previous.view[index])) return false;
+    if (previous.page === page) return null;
+    // Each poll can commit several table layouts. Read the old scroll range before each commit.
+    const element = scroll.current;
+    if (!element?.clientHeight) return false;
+    const range = element.scrollHeight - element.clientHeight;
+    // A partial result can briefly fit without a scrollbar.
+    return range > 0 ? range - element.scrollTop <= 1 : this.followingBottom;
+  }
+
+  componentDidUpdate(_previous: OverviewScrollProps, _state: never, followingBottom: boolean | null) {
+    if (followingBottom === null) return;
+    this.followingBottom = followingBottom;
+    const element = this.props.scroll.current;
+    if (followingBottom && element) element.scrollTop = element.scrollHeight;
+  }
+
+  render() {
+    return <div className="linked-overview-scroll" ref={this.props.scroll}>{this.props.children}</div>;
+  }
+}
 
 export function MainNodeLinkedOverview({
   target, workspace, workspaces, user, mobile, canSend, composeUrl, taskWatches, linkedSession,
@@ -202,7 +238,12 @@ export function MainNodeLinkedOverview({
                 <OverviewWorkspaceStatus list={list} online={!!workspace?.online} />
               </div>
             </div>
-            <div className="linked-overview-scroll" ref={scroll}>
+            <OverviewScroll
+              scroll={scroll}
+              page={list.page}
+              view={[target.revision, list.filter, list.search, list.limit, expanded, childFiltersByParent, selection]}
+              active={!detailOnly && !split}
+            >
               {list.error && !list.page && (
                 <div className="linked-overview-message" role="alert">
                   {list.error} <button type="button" className="secondary" onClick={list.refresh} disabled={!workspace?.online}>重试</button>
@@ -280,7 +321,7 @@ export function MainNodeLinkedOverview({
                   <button type="button" className="secondary" onClick={list.loadMore}>加载更多</button>
                 </footer>
               )}
-            </div>
+            </OverviewScroll>
           </section>
           {selection && (
             <MainNodeOverviewDetail

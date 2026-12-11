@@ -5,7 +5,7 @@ import type { Locator, Page, TestInfo, TestType } from '@playwright/test';
 import { McpCredentials } from '../../server/mcp/credentials.js';
 import { projectId } from '../control-fixture.js';
 import { appendExecutions, executionEvent, executionLog, originTurn } from '../execution-fixture.js';
-import { ids } from '../fixture.js';
+import { ids, type fixture } from '../fixture.js';
 import type { MainNodeOverviewWorkspace, MainNodeSettings } from '../../src/control-types.js';
 import type { TurnDelivery } from '../../server/turn-waits/protocol.js';
 import { expect, test } from './monitor.js';
@@ -152,6 +152,106 @@ export function overviewUI(page: Page) {
     scroll: dialog.locator('.linked-overview-scroll'),
     open: () => page.getByRole('region', { name: '主会话列表', exact: true }).getByRole('button', { name: '全览', exact: true }).click(),
   };
+}
+
+function runningSession(data: ReturnType<typeof fixture>, title: string, at: number) {
+  const id = randomUUID();
+  const project = path.join(data.root, 'project');
+  const time = Math.floor(at / 1000);
+  appendExecutions(data.home, id,
+    { type: 'session_meta', payload: { id, cwd: project } },
+    {
+      type: 'response_item', timestamp: new Date(at).toISOString(),
+      payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: title }] },
+    },
+  );
+  data.state.prepare(`INSERT INTO threads (id, title, cwd, rollout_path, created_at, updated_at,
+    updated_at_ms, archived, tokens_used, source, history_mode) VALUES (?,?,?,?,?,?,?,0,0,'vscode','legacy')`)
+    .run(id, title, project, executionLog(data.home, id), time, time, at);
+  data.hist.prepare('INSERT INTO thread_turns VALUES (?, ?, 1, ?, ?, NULL)').run(id, exactTurn, 'inProgress', time);
+  return { id, title };
+}
+
+export async function setupScrollableOverview(
+  { page, local, monitor }: Pick<Fixtures, 'page' | 'local' | 'monitor'>,
+  route: '/main-code' | '/main-node',
+  parentCount: number,
+) {
+  const added = { id: ids.modern, title: '补充报告验收' };
+  const runner = await monitor.addWorkspace('报告验收节点', added.title);
+  const now = Date.now();
+  const parents = Array.from({ length: parentCount }, (_, index) =>
+    runningSession(local.data, `滚动验收 ${String(index + 1).padStart(2, '0')}`, now - index * 1000),
+  );
+  // The two expanded groups start inside the viewport when the first page is scrolled to the end.
+  const changed = parents[Math.min(20, parentCount) - 3];
+  const other = parents[Math.min(20, parentCount) - 2];
+  const first = runningSession(runner.data, '核对报告附件', now - 20000);
+  const second = runningSession(runner.data, '预览导出报告', now - 30000);
+  const above = runningSession(runner.data, '刷新最上方子会话', now - 40000);
+  const link = (parentId: string, childId: string) => appendExecutions(local.data.home, parentId,
+    executionEvent(runner.id, { source: parentId, target: childId, at: now }));
+  link(changed.id, first.id);
+  link(changed.id, second.id);
+  link(other.id, runningSession(runner.data, '并行核对项目', now - 25000).id);
+  local.data.hist.prepare("UPDATE thread_turns SET status='completed', completed_at=? WHERE thread_id=?")
+    .run(Math.floor(now / 1000), ids.modern);
+  runner.data.append('补充报告的最新进展。');
+
+  await page.goto(route);
+  await new MainNodeShortcutsPage(page).setMainProject(local.id);
+  const overview = overviewUI(page);
+  await overview.open();
+  await overview.filters.getByRole('button', { name: /^进行中/ }).click();
+  await expect(overview.filters.getByRole('button', { name: `进行中 ${parentCount}`, exact: true }))
+    .toHaveAttribute('aria-pressed', 'true');
+  await expect(overview.row(second.title)).toHaveCount(1);
+  await expect(overview.childFilters(other.title)).toBeVisible();
+  await expect(overview.list.getByRole('button', { name: '工作空间同步状态' })).toHaveText('节点状态');
+  expect((await readOverviewScroll(overview.scroll)).top).toBe(0);
+
+  return {
+    overview, parents, changed, first, second, added, above,
+    addChild: () => link(changed.id, added.id),
+    addChildAbove: () => link(parents[0].id, above.id),
+    reorder: () => runner.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(Date.now() + 1000, second.id),
+    complete: () => runner.data.hist.prepare("UPDATE thread_turns SET status='completed', completed_at=? WHERE thread_id=?")
+      .run(Math.floor(Date.now() / 1000), first.id),
+    holdAddedReads: () => {
+      const summary = holdWorkspace();
+      const progress = holdWorkspace();
+      const gateway = monitor.service.gateway;
+      const original = gateway.requestJson;
+      gateway.requestJson = async (...args) => {
+        const [workspaceId, , , route, , signal] = args;
+        if (workspaceId === runner.id) {
+          const params = new URL(route, 'http://localhost').searchParams;
+          if (params.get('ids')?.split(',').includes(added.id)) {
+            if (params.has('includeSummary')) await summary.wait(signal);
+            if (params.has('includeLatestProcess')) await progress.wait(signal);
+          }
+        }
+        return original.call(gateway, ...args);
+      };
+      return {
+        summary, progress,
+        close() {
+          gateway.requestJson = original;
+          summary.release();
+          progress.release();
+        },
+      };
+    },
+  };
+}
+
+export async function readOverviewScroll(scroll: Locator) {
+  return scroll.evaluate((element) => ({
+    top: element.scrollTop,
+    height: element.scrollHeight,
+    viewport: element.clientHeight,
+    gap: element.scrollHeight - element.clientHeight - element.scrollTop,
+  }));
 }
 
 export async function expectOverviewWidth(page: Page, width: number) {

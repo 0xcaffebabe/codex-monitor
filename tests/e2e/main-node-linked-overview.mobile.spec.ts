@@ -3,10 +3,51 @@ import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth, longGoalObjective, overviewUI, progressText, setupLinkedOverview, titles,
-  verifyOverviewProgress, verifyProgressiveOverview,
+  readOverviewScroll, setupScrollableOverview, verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, localTitle, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
+
+test('mobile linked overview follows the bottom and restores the position after detail', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const fixture = await setupScrollableOverview({ page, local, monitor }, '/main-code', 12);
+  const { overview, parents, added, first } = fixture;
+  const tail = overview.row(parents.at(-1)!.title);
+  await overview.scroll.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+  await expect(tail).toBeInViewport({ ratio: 0.98 });
+  const before = await readOverviewScroll(overview.scroll);
+  expect(before.top).toBeGreaterThan(100);
+  expect(Math.abs(before.gap)).toBeLessThanOrEqual(1);
+  fixture.addChild();
+  await expect(overview.row(added.title)).toContainText('补充报告的最新进展。');
+  const refreshed = await readOverviewScroll(overview.scroll);
+  expect(refreshed.height).toBeGreaterThan(before.height);
+  expect(Math.abs(refreshed.gap)).toBeLessThanOrEqual(1);
+  await expect(tail).toBeInViewport({ ratio: 0.98 });
+  await captureMainNodeList(page, info, 'mobile-bottom-after-refresh');
+
+  await overview.scroll.evaluate((element) => { element.scrollTop -= 180; });
+  const title = parents[7].title;
+  const reading = overview.row(title).getByRole('button', { name: title, exact: true });
+  await reading.scrollIntoViewIfNeeded();
+  const position = await readOverviewScroll(overview.scroll);
+  expect(position.top).toBeGreaterThan(0);
+  expect(position.gap).toBeGreaterThan(100);
+  await reading.tap();
+  await expect(overview.detail.getByRole('heading', { name: title })).toBeVisible();
+  await expect(overview.list).toBeHidden();
+  fixture.complete();
+  await expect(overview.scroll.getByText(first.title, { exact: true })).toHaveCount(0);
+  await overview.detail.getByRole('button', { name: '返回任务全览' }).tap();
+  await expect(overview.list).toBeVisible();
+  await expect(reading).toBeFocused();
+  const returned = await readOverviewScroll(overview.scroll);
+  expect(returned.height).toBeLessThan(position.height);
+  expect(returned.top).toBe(position.top);
+  await captureMainNodeList(page, info, 'mobile-list-after-return');
+});
 
 async function expectDetailDock(
   overview: ReturnType<typeof overviewUI>, showChildren: boolean, safeArea: { top: number; bottom: number },

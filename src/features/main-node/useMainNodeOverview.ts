@@ -250,7 +250,7 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
   }) ?? [];
 
   return {
-    search, filter, page, workspaceIssues, countsIncomplete, syncing,
+    search, filter, limit, page, workspaceIssues, countsIncomplete, syncing,
     findParent: (id: string) => base?.groups.find(({ parent }) => parent.id === id)?.parent,
     findParentChildren: (id: string) => {
       const entry = base?.groups.find(({ parent }) => parent.id === id);

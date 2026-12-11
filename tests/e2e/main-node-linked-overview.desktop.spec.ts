@@ -7,7 +7,8 @@ import { ids } from '../fixture.js';
 import { captureMainNodeList } from './main-node-sessions-fixture.js';
 import {
   approvalReason, exactTurn, expectLinkedLocations, expectOverviewRowLayout, expectOverviewWidth,
-  overviewUI, progressText, setupLinkedOverview, titles, verifyOverviewProgress, verifyProgressiveOverview,
+  overviewUI, progressText, readOverviewScroll, setupLinkedOverview, setupScrollableOverview, titles,
+  verifyOverviewProgress, verifyProgressiveOverview,
 } from './main-node-linked-overview-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
@@ -26,6 +27,137 @@ test('Main Code progressively loads and refreshes workspace rows at 1340 CSS pix
 }, info) => {
   test.setTimeout(50000);
   await verifyProgressiveOverview({ page, local, monitor }, info, 1340);
+});
+
+test('linked overview follows the bottom through polling in a desktop split with a pager', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  test.setTimeout(60000);
+  await page.setViewportSize({ width: 1340, height: 820 });
+  const fixture = await setupScrollableOverview({ page, local, monitor }, '/main-code', 22);
+  const { overview, parents, changed, first, second, added, above } = fixture;
+  await overview.row(parents[0].title).getByRole('button', { name: parents[0].title, exact: true }).click();
+  await expect(overview.detail.getByRole('heading', { name: parents[0].title })).toBeVisible();
+  const pager = overview.list.getByRole('button', { name: '加载更多' });
+  const children = overview.row(changed.title).locator('..').locator('.linked-overview-child .linked-overview-title');
+  const bounds = (await overview.scroll.boundingBox())!;
+  await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  await page.mouse.wheel(0, 10000);
+  await expect(pager).toBeInViewport({ ratio: 1 });
+  await expect(overview.row(first.title)).toBeInViewport({ ratio: 1 });
+  const measure = async (stage: string) => {
+    const result = await readOverviewScroll(overview.scroll);
+    await info.attach(stage, { body: JSON.stringify(result, null, 2), contentType: 'application/json' });
+    return result;
+  };
+  const before = await measure('scrolled to the bottom');
+  expect(before.top).toBeGreaterThan(100);
+  expect(Math.abs(before.gap)).toBeLessThanOrEqual(1);
+  await captureMainNodeList(page, info, 'desktop-split-before-refresh');
+
+  const reads = fixture.holdAddedReads();
+  const addedRow = overview.row(added.title);
+  const process = addedRow.getByRole('button', { name: /^执行过程/ });
+  try {
+    fixture.addChild();
+    await expect(overview.row(changed.title)).toContainText('3 个子会话');
+    await expect.poll(() => reads.summary.started).toBeGreaterThan(0);
+    await expect(addedRow).toHaveCount(0);
+    expect(Math.abs((await measure('associations received')).gap)).toBeLessThanOrEqual(1);
+    reads.summary.release();
+    await expect(children).toHaveText([added.title, first.title, second.title]);
+    await expect.poll(() => reads.progress.started).toBeGreaterThan(0);
+    await expect(process).toHaveCount(0);
+    const summary = await measure('child summary received');
+    expect(summary.height).toBeGreaterThan(before.height);
+    expect.soft(Math.abs(summary.gap)).toBeLessThanOrEqual(1);
+  } finally {
+    reads.close();
+  }
+  await expect(addedRow).toContainText('补充报告的最新进展。');
+  await expect(process).toBeVisible();
+  const withProgress = await measure('child progress received');
+  expect(withProgress.height).toBeGreaterThan(before.height);
+  await captureMainNodeList(page, info, 'desktop-split-after-refresh');
+  expect(Math.abs(withProgress.gap)).toBeLessThanOrEqual(1);
+  await expect(pager).toBeInViewport({ ratio: 1 });
+
+  fixture.reorder();
+  await expect(children).toHaveText([second.title, added.title, first.title]);
+  expect(Math.abs((await measure('children reordered')).gap)).toBeLessThanOrEqual(1);
+  fixture.complete();
+  await expect(children).toHaveText([second.title, added.title]);
+  const completed = await measure('completed child removed from running');
+  expect(completed.height).toBeLessThan(withProgress.height);
+  expect(Math.abs(completed.gap)).toBeLessThanOrEqual(1);
+
+  await page.mouse.wheel(0, -260);
+  await expect.poll(async () => (await readOverviewScroll(overview.scroll)).gap).toBeGreaterThan(200);
+  const reading = overview.row(parents[16].title);
+  await expect(reading).toBeInViewport({ ratio: 1 });
+  const readingY = (await reading.boundingBox())!.y;
+  const away = await measure('user scrolled away from bottom');
+  fixture.addChildAbove();
+  await expect(overview.row(above.title)).toHaveCount(1);
+  const refreshed = await measure('refresh while reading');
+  expect(refreshed.height).toBeGreaterThan(away.height);
+  expect(refreshed.gap).toBeGreaterThan(200);
+  expect(Math.abs((await reading.boundingBox())!.y - readingY)).toBeLessThanOrEqual(1);
+
+  await page.mouse.wheel(0, 10000);
+  await expect(pager).toBeInViewport({ ratio: 1 });
+  await pager.click();
+  await expect(overview.row(parents[21].title)).toHaveCount(1);
+  await expect(pager).toHaveCount(0);
+  expect((await readOverviewScroll(overview.scroll)).gap).toBeGreaterThan(1);
+});
+
+test('full width linked overview follows the bottom and honors list controls', async ({
+  page, local, monitor, signedIn: _signedIn,
+}, info) => {
+  await page.setViewportSize({ width: 1120, height: 820 });
+  const fixture = await setupScrollableOverview({ page, local, monitor }, '/main-node', 12);
+  const { overview, parents, changed, added } = fixture;
+  await expect(overview.detail).toHaveCount(0);
+  await expect(overview.list.getByRole('button', { name: '加载更多' })).toHaveCount(0);
+  const tail = overview.row(parents.at(-1)!.title);
+  const goToBottom = async () => {
+    await overview.scroll.evaluate((element) => { element.scrollTop = element.scrollHeight; });
+    await expect(tail).toBeInViewport({ ratio: 0.98 });
+    const bottom = await readOverviewScroll(overview.scroll);
+    expect(bottom.top).toBeGreaterThan(0);
+    expect(Math.abs(bottom.gap)).toBeLessThanOrEqual(1);
+  };
+  await goToBottom();
+  fixture.addChild();
+  await expect(overview.row(added.title)).toContainText('补充报告的最新进展。');
+  expect(Math.abs((await readOverviewScroll(overview.scroll)).gap)).toBeLessThanOrEqual(1);
+  await expect(tail).toBeInViewport({ ratio: 0.98 });
+  await captureMainNodeList(page, info, 'desktop-full-width-after-refresh');
+
+  const toggle = overview.row(changed.title).locator('.linked-overview-expand');
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(overview.row(added.title)).toHaveCount(0);
+  await goToBottom();
+  await overview.scroll.evaluate((element) => { element.scrollTop -= 120; });
+  expect((await readOverviewScroll(overview.scroll)).gap).toBeGreaterThan(1);
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(toggle).toBeFocused();
+  await expect(toggle).toBeInViewport({ ratio: 1 });
+  await expect(overview.row(added.title)).toHaveCount(1);
+  expect((await readOverviewScroll(overview.scroll)).gap).toBeGreaterThan(1);
+
+  await goToBottom();
+  await overview.search.fill('滚动验收');
+  await expect(tail).toHaveCount(1);
+  expect(await readOverviewScroll(overview.scroll)).toMatchObject({ top: 0 });
+  await goToBottom();
+  await overview.filters.getByRole('button', { name: /^全部/ }).click();
+  await expect(tail).toHaveCount(1);
+  expect(await readOverviewScroll(overview.scroll)).toMatchObject({ top: 0 });
 });
 
 test('Main Node overview groups verified dispatches, opens real approvals and searches archived children beyond the source page', async ({
