@@ -75,8 +75,38 @@
 }
 .client-batch-actions {
   display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
   justify-content: flex-end;
   padding: 8px 0 12px;
+}
+.client-latency-controls,
+.client-metrics {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  font-size: var(--font-meta);
+  font-variant-numeric: tabular-nums;
+}
+.client-latency-controls {
+  margin-inline-end: auto;
+  color: var(--muted);
+}
+.client-latency-controls strong,
+.client-latency strong {
+  color: var(--ink);
+  white-space: nowrap;
+}
+.client-metrics .client-latency {
+  max-width: 100%;
+  flex-wrap: wrap;
+  font-size: inherit;
+  line-height: 1.4;
+}
+.client-latency svg,
+.latency-action {
+  color: var(--accent);
 }
 .client-batch-failures {
   margin-inline: 0;

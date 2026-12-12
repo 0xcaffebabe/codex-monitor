@@ -28,6 +28,15 @@ test('architecture confines recent session snapshots to the authenticated gatewa
   assert.deepEqual(errors, ['server/source.ts:1: recent session snapshots belong to the authenticated workspace gateway']);
 });
 
+test('architecture confines latency probes to the authenticated gateway', () => {
+  const errors = inspect({
+    'server/workspaces/latency.ts': 'export function streamLatency() {}',
+    'server/workspaces/gateway.ts': 'import "./latency.js";',
+    'server/client/connection.ts': 'import "../workspaces/latency.js";',
+  });
+  assert.deepEqual(errors, ['server/client/connection.ts:1: latency probes belong to the authenticated workspace gateway']);
+});
+
 test('architecture rejects unreachable frontend implementations while allowing shared contracts', () => {
   assert.deepEqual(
     inspect({

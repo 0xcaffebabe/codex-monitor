@@ -359,6 +359,7 @@ export class MonitorClient {
             this.startResourceReporting(
               socket,
               process.platform === 'win32' && !!frame.capabilities.hostUptime,
+              !!frame.capabilities.hostReportingStats,
             );
           if (frame.capabilities?.recentSessions) this.startRecentSessionReporting(socket);
           this.options.onStatus?.('connected');
@@ -537,19 +538,34 @@ export class MonitorClient {
       this.disconnected(`WebSocket ${code}${detail ? ': ' + detail : ''}`);
     });
   }
-  private startResourceReporting(socket: WebSocket, readUptime: boolean) {
+  private startResourceReporting(socket: WebSocket, readUptime: boolean, includeStats: boolean) {
     clearInterval(this.resourceTimer);
     const sampler = new HostResourceSampler();
     let sampling = false;
     let sending = false;
+    let expected = performance.now();
+    let timerDelayMs = 0;
+    let sendSkips = 0;
+    let peakBufferedBytes = 0;
     const report = async () => {
-      if (sampling || socket !== this.socket || !this.ready || this.stopped) return;
+      if (socket !== this.socket || !this.ready || this.stopped) return;
+      const now = performance.now();
+      timerDelayMs = Math.max(timerDelayMs, Math.round(now - expected));
+      expected = now + HOST_RESOURCE_INTERVAL_MS;
+      if (sampling) return;
       sampling = true;
       try {
         const sample = await sampler.sample(Date.now(), readUptime);
         if (socket !== this.socket || !this.ready || this.stopped) return;
         // Keep sampling across congestion, but never queue up obsolete resource reports.
-        if (sending || socket.bufferedAmount > CHUNK_BYTES) return;
+        const buffered = socket.bufferedAmount;
+        peakBufferedBytes = Math.max(peakBufferedBytes, buffered);
+        if (sending || buffered > CHUNK_BYTES) {
+          sendSkips++;
+          return;
+        }
+        if (includeStats) sample.reporting = { timerDelayMs, sendSkips, peakBufferedBytes };
+        timerDelayMs = sendSkips = peakBufferedBytes = 0;
         sending = true;
         void sendFrame(socket, { type: 'host-resources', sample })
           .catch(() => {})

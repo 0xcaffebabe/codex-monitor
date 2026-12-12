@@ -25,6 +25,7 @@ import {
   type Frame,
 } from '../transport/protocol.js';
 import { WorkspaceStore } from './store.js';
+import { measureLatency, streamLatency, type LatencyPeer } from './latency.js';
 import { validId } from '../source/session.js';
 import { RecentSessionCache } from './recent-sessions.js';
 import { RECENT_SESSION_TTL_MS } from '../transport/recent-sessions.js';
@@ -75,10 +76,8 @@ type PendingLarkReply = {
   finish: (result?: LarkStartResult) => void;
   bodyAck?: (acknowledged: boolean) => void;
 };
-type Peer = {
+type Peer = LatencyPeer & {
   workspaceId: string;
-  socket: WebSocket;
-  ready: boolean;
   alive: boolean;
   completionNotifications: boolean;
   turnWait: boolean;
@@ -188,6 +187,7 @@ export class WorkspaceGateway {
       return {
         ...workspace,
         online: !!peer?.ready,
+        ...(includeUpdates && peer?.ready && { connectionId: peer.connectionId }),
         ...(peer?.ready && peer.workspaceProcessCleanup && { workspaceProcessCleanup: true }),
         ...(peer?.ready && peer.approvalStatus && { approvalStatus: true }),
         ...(includeUpdates && workspace.id !== 'local' && {
@@ -289,6 +289,8 @@ export class WorkspaceGateway {
   private accept(id: string, socket: WebSocket, key: string, proof: string) {
     const peer: Peer = {
       workspaceId: id,
+      connectionId: randomUUID(),
+      probes: new Map(),
       socket,
       ready: false,
       alive: true,
@@ -324,8 +326,9 @@ export class WorkspaceGateway {
       if (!peer.ready) socket.terminate();
     }, 5000);
     handshake.unref();
-    socket.on('pong', () => {
-      peer.alive = true;
+    socket.on('pong', (payload) => {
+      if (!payload.length) peer.alive = true;
+      else peer.probes.get(payload.toString())?.('pong');
     });
     socket.on('message', (raw, binary) => {
       try {
@@ -369,6 +372,7 @@ export class WorkspaceGateway {
             workspaceId: id,
             capabilities: {
               hostResources: true,
+              hostReportingStats: true,
               hostUptime: true,
               completionProjectPath: true,
               longCompletionReplies: true,
@@ -392,6 +396,7 @@ export class WorkspaceGateway {
     socket.on('error', () => {});
     socket.on('close', () => {
       clearTimeout(handshake);
+      for (const finish of peer.probes.values()) finish('offline');
       if (this.peers.get(id) === peer) {
         this.peers.delete(id);
         this.recentSessions.forget(id);
@@ -1185,6 +1190,16 @@ export class WorkspaceGateway {
       this.disconnect(id);
       res.status(204).end();
     });
+    app.get('/api/workspaces/latency/stream', admin, (req, res) => {
+      if (this.closed) return fail(res, 503, '服务正在停止');
+      streamLatency(req, res, this.auth, this.peers.values());
+    });
+    app.get('/api/workspaces/:workspace/latency', admin, (req, res) => {
+      if (this.closed) return fail(res, 503, '服务正在停止');
+      const id = String(req.params.workspace);
+      if (!this.store.get(id)) return fail(res, 404, '工作空间不存在');
+      return measureLatency(req, res, this.auth, this.peers.get(id));
+    });
     app.use('/api/workspaces/:workspace', (req, res) => {
       void this.proxy(req, res);
     });
@@ -1291,6 +1306,7 @@ export class WorkspaceGateway {
     clearInterval(this.timer);
     clearInterval(this.authorizationTimer);
     for (const peer of this.peers.values()) {
+      for (const finish of peer.probes.values()) finish('offline');
       for (const policy of peer.notificationPolicies.values()) policy.done();
       peer.socket.terminate();
     }

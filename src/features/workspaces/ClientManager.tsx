@@ -1,9 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState } from 'react';
-import { Check, Copy, Monitor, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { Activity, Check, Copy, Monitor, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { useWorkspaceLatency } from './useWorkspaceLatency';
 import type { WorkspacesModel } from './useWorkspaces';
 import {
   clientUpdateInProgress,
   HOST_RESOURCE_STALE_MS,
+  WORKSPACE_PING_TIMEOUT_MS,
   type ClientUpdateStatus,
   type ManagedWorkspace,
 } from '../../workspaces';
@@ -100,11 +102,40 @@ function UpdateConfirmation({
   );
 }
 
-function ClientRow({ workspace, model, runningCount }: {
+type Latency = ReturnType<typeof useWorkspaceLatency>;
+
+function latencyText(reading: Latency['browser']) {
+  const value = reading?.value;
+  if (typeof value !== 'number') return value ?? '未测';
+  const late = reading?.sample && value >= WORKSPACE_PING_TIMEOUT_MS;
+  return value < 1 ? '<1 ms' : `${Math.round(value)} ms${late ? '（迟到）' : ''}`;
+}
+
+function ProbeDetails({ reading }: { reading: Latency['browser'] }) {
+  const sample = reading?.sample;
+  const stats = sample?.reporting;
+  if (!sample || (sample.state === 'pong' && (sample.elapsedMs ?? 0) < 1000 &&
+    (sample.resourceAgeMs ?? 0) < HOST_RESOURCE_STALE_MS && !stats?.sendSkips &&
+    (stats?.timerDelayMs ?? 0) < 1000)) return null;
+  return (
+    <p className="help client-details">
+      <span>服务端写入：{sample.writeMs == null ? '尚未确认' : `${Math.round(sample.writeMs)} ms`}</span>
+      {!!sample.bufferedBytes && <span>发送前缓冲：{Math.ceil(sample.bufferedBytes / 1024)} KiB</span>}
+      <span>测量时距上次资源上报：{sample.resourceAgeMs == null ? '未收到' : `${Math.floor(sample.resourceAgeMs / 1000)} 秒`}</span>
+      {stats ? (
+        <span>客户端上次上报：定时器迟到 {stats.timerDelayMs} ms，发送忙跳过 {stats.sendSkips} 次，采样缓冲峰值 {Math.ceil(stats.peakBufferedBytes / 1024)} KiB</span>
+      ) : <span>暂无客户端调度与发送数据</span>}
+    </p>
+  );
+}
+
+function ClientRow({ workspace, model, runningCount, latency }: {
   workspace: ManagedWorkspace;
   model: WorkspacesModel;
   runningCount: number | null;
+  latency: Latency;
 }) {
+  const reading = latency.reading(workspace);
   const [name, setName] = useState(workspace.name);
   const [confirming, setConfirming] = useState<'rotate' | 'remove' | 'update' | ''>('');
   const [cleaning, setCleaning] = useState(false);
@@ -165,7 +196,24 @@ function ClientRow({ workspace, model, runningCount }: {
           <span>最后连接 {relative(workspace.lastSeen)}</span>
         )}
       </p>
-      <ResourceMetrics workspace={workspace} unavailable={!!model.error} runningCount={runningCount} />
+      <div className="client-metrics">
+        <ResourceMetrics workspace={workspace} unavailable={!!model.error} runningCount={runningCount} />
+        <button
+          type="button"
+          className="host-resource-metric client-latency"
+          title="服务端与客户端之间的 WebSocket 往返耗时"
+          disabled={!workspace.online || !workspace.connectionId || reading?.busy}
+          onClick={() => void latency.run(workspace)}
+        >
+          <Activity size={14} aria-hidden="true" />
+          <span className="host-resource-label">服务端 ↔ 客户端</span>
+          <strong aria-live="polite">{workspace.online ? latencyText(reading) : '离线'}</strong>
+          {workspace.online && workspace.connectionId && !reading?.busy && (
+            <span className="latency-action">{reading === undefined ? '测量' : '重测'}</span>
+          )}
+        </button>
+      </div>
+      {workspace.online && <ProbeDetails reading={reading} />}
       <code className="client-id">{workspace.id}</code>
       <div className="client-actions">
         <input
@@ -271,6 +319,7 @@ export function ClientManager({ model, runningCounts }: {
   runningCounts: ReadonlyMap<string, number>;
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
+  const latency = useWorkspaceLatency(model.workspaces);
   const [confirmingServerUpdate, setConfirmingServerUpdate] = useState(false);
   const [confirmingClientUpdates, setConfirmingClientUpdates] = useState(false);
   const serverUpdate = model.serverUpdate;
@@ -387,6 +436,15 @@ export function ClientManager({ model, runningCounts }: {
           </div>
         </form>
         <div className="client-batch-actions">
+          <div className="client-latency-controls">
+            <button type="button" className="secondary" disabled={latency.measuring} onClick={latency.runAll}>
+              <Activity size={16} aria-hidden="true" />
+              {latency.measuring ? '测量中' : latency.browser === undefined ? '测量延迟' : '全部重测'}
+            </button>
+            <span title="当前浏览器访问服务端健康接口的 HTTP 往返耗时">
+              浏览器 ↔ 服务端 <strong aria-live="polite">{latencyText(latency.browser)}</strong>
+            </span>
+          </div>
           <button
             type="button"
             className="secondary"
@@ -450,6 +508,7 @@ export function ClientManager({ model, runningCounts }: {
             key={workspace.id}
             workspace={workspace}
             model={model}
+            latency={latency}
             runningCount={runningCounts.get(workspace.id) ?? null}
           />
         ))}

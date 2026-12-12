@@ -32,6 +32,7 @@ const bytes = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 export const hostResourceSchema: z.ZodType<HostResourceSample> = z
   .object({
     sampledAt: bytes,
+    reporting: z.strictObject({ timerDelayMs: bytes, sendSkips: bytes, peakBufferedBytes: bytes }).optional(),
     cpuPercent: z.number().finite().min(0).max(100).nullable(),
     uptimeSeconds: z.number().int().nonnegative().optional(),
     memory: z
@@ -172,6 +173,7 @@ export const frameSchema = z.discriminatedUnion('type', [
     workspaceId: z.string().max(100),
     capabilities: z.object({
       hostResources: z.boolean().optional(),
+      hostReportingStats: z.boolean().optional(),
       hostUptime: z.boolean().optional(),
       completionProjectPath: z.boolean().optional(),
       longCompletionReplies: z.boolean().optional(),
