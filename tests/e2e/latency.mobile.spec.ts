@@ -15,6 +15,19 @@ test('workspace latency fits narrow phones and retries a failed browser measurem
   await dialog.getByRole('button', { name: '全部重测' }).tap();
   await expect(browser).toContainText('ms');
   await expect(local).toContainText('ms');
+  await page.route('**/latency/stream?*', async (route) => {
+    const connectionId = new URL(route.request().url()).searchParams.get('connections');
+    const probe = {
+      connectionId, state: 'timeout', elapsedMs: 12003, writeMs: 5, bufferedBytes: 65536, resourceAgeMs: 26000,
+      reporting: { timerDelayMs: 2120, sendSkips: 2, peakBufferedBytes: 131072 },
+    };
+    await route.fulfill({ contentType: 'text/event-stream',
+      body: `event: ready\ndata: {}\n\nevent: probe\ndata: ${JSON.stringify(probe)}\n\n` });
+  }, { times: 1 });
+  await local.tap();
+  await expect(local).toContainText('WS 超时 12 秒');
+  await expect(dialog.getByText(/定时器迟到 2120 ms/)).toContainText('发送忙跳过 2 次');
+  await expect(dialog.getByText(/测量时距上次资源上报/)).toContainText('26 秒');
   for (const width of [320, 390]) {
     await page.setViewportSize({ width, height: 810 });
     await expect(local).toBeInViewport({ ratio: 1 });
@@ -23,4 +36,7 @@ test('workspace latency fits narrow phones and retries a failed browser measurem
       .every((item) => item.scrollWidth <= item.clientWidth))).toBe(true);
     await page.screenshot({ path: info.outputPath(`latency-${width}.png`), scale: 'css' });
   }
+  await local.tap();
+  await expect(local).toContainText('ms');
+  await expect(dialog.getByText(/定时器迟到 2120 ms/)).toHaveCount(0);
 });

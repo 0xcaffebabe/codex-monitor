@@ -179,6 +179,65 @@ test('workspace latency bounds concurrent probes and frees slots on HTTP cancell
   }
 });
 
+test('workspace probe stream distinguishes delayed matching pongs, missing pongs and revoked access', async () => {
+  const fixture = await gatewayFixture('legacy', undefined, false);
+  const { socket, service, url, headers } = fixture;
+  const connection = service.gateway.list()[0].connectionId;
+  const endpoint = new URL('/api/workspaces/latency/stream?connections=', url).href;
+  const signal = AbortSignal.timeout(16000);
+  const read = () => fetch(endpoint + connection, { headers, signal }).then((response) => response.text());
+  try {
+    assert.equal((await fetch(endpoint + connection)).status, 401);
+    assert.equal((await fetch(endpoint + 'invalid', { headers })).status, 400);
+    const ping = once(socket, 'ping', { signal });
+    const delayed = read();
+    const [nonce] = await ping;
+    const missing = read();
+    socket.pong();
+    socket.pong('unrelated');
+    await delay(5200);
+    socket.pong(nonce);
+    const response = await delayed;
+    assert.match(response, /event: ready.*"state":"slow".*"state":"pong"/s);
+    const sample = JSON.parse(response.trim().split('data: ').at(-1)!);
+    assert.equal(sample.connectionId, connection);
+    assert.ok(sample.elapsedMs >= 5100 && sample.writeMs < sample.elapsedMs);
+    const timeout = await missing;
+    assert.match(timeout, /"state":"slow".*"state":"timeout"/s);
+    assert.doesNotMatch(timeout, /"state":"pong"/);
+    const revoked = once(socket, 'ping', { signal });
+    const pending = read();
+    const [rejected] = await revoked;
+    service.auth.db.prepare("UPDATE users SET role='viewer' WHERE id=?").run(fixture.ownerId);
+    socket.pong(rejected);
+    assert.match(await pending, /event: forbidden/);
+    assert.deepEqual(fixture.requests, []);
+  } finally {
+    await fixture.close();
+  }
+});
+
+test('gateway shutdown settles both streaming and legacy probes before closing the auth store', async () => {
+  const fixture = await gatewayFixture('legacy', undefined, false);
+  const { socket, service, url, headers } = fixture;
+  const signal = AbortSignal.timeout(3000);
+  try {
+    const first = once(socket, 'ping', { signal });
+    const legacy = fetch(url + '/latency', { headers, signal });
+    await first;
+    const second = once(socket, 'ping', { signal });
+    const connection = service.gateway.list()[0].connectionId;
+    const endpoint = new URL('/api/workspaces/latency/stream?connections=' + connection, url);
+    const batch = fetch(endpoint, { headers, signal }).then((response) => response.text());
+    await second;
+    await service.close();
+    assert.equal((await legacy).status, 503);
+    assert.match(await batch, /"state":"offline"/);
+  } finally {
+    await fixture.close();
+  }
+});
+
 test('workspace latency times out without closing the socket and discards late pongs after retry', async () => {
   const fixture = await gatewayFixture('legacy', undefined, false);
   const { url, socket, headers, service } = fixture;

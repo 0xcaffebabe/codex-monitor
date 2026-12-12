@@ -779,6 +779,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 管理工作空间支持手动测量全部、单行测量和重测。浏览器用健康接口测 HTTP，Server 在已认证工作空间连接上用带随机标识的 WebSocket Ping/Pong 测往返，分别使用单调时钟。样本只在弹窗内存中保留，按连接隔离。无需升级 Client。见[测量说明](../server-client.md#测量连接延迟)。
 - macOS 定向 `npm run check:quick`（`/private/tmp/codex-monitor-check-fvqxxF`）通过构建、346 模块架构检查、14 项单元及接口、8 项桌面与手机 Chromium，另 1 项 Windows 条件跳过，墙钟 33.9 秒。隔离验证旧协议自动回包、并发乱序、迟到、超时、权限复核、取消释放、离线重连、单行重测及管理回归。人工检查深色桌面和 320、390 CSS 像素截图。未跑全量、海外网络、生产部署、Windows、Linux、Safari 和手机真机。
 
+## G114 测延迟的 HTTP 排队与慢响应诊断
+
+- `4f59f2a` 隔离 Chromium：10 个工作空间，单测延迟 4.3 秒的匹配 Pong 成功；全测一个立即响应、九个延迟 4.3 秒，5 行超时，首末 Ping 相差 8088 ms（`/private/tmp/codex-monitor-check-oS2Up9`）。这证明全测可能受浏览器并发排队影响，不能据此判断现场 cjp-vm 根因。
+- 由网关按连接并发探测，网页只开一条结果流。复跑相同用例首末 Ping 差不足 1 ms，随后加入 6.1 秒迟到、无回包、HTTP 接入超时、HTTP 504、断流、关闭、权限复核和 64 KiB 模拟发送积压回归。升级 Server 和网页即可使用新版测量；新版 Client 可额外上报调度及发送统计。见 [ADR-052](decisions.md#adr-052-工作空间延迟由网关并发测量并逐条返回)。
+- macOS 最终定向 `npm run check:quick`（`/private/tmp/codex-monitor-check-qylPjv`）通过构建、347 模块架构检查、44 项单元和接口、10 项桌面和手机 Chromium，1 项 Windows 条件跳过，墙钟 46.9 秒。另核对深色桌面与 320、390 CSS 像素慢响应布局。未跑全量、Windows、Linux、Safari、真机、海外或生产 WS 验证，未部署或重启服务。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

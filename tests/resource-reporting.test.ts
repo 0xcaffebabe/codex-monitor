@@ -49,6 +49,14 @@ test('a real client reports host resources periodically and starts a fresh CPU b
     await until(() => !!current().resources);
     const initial = current().resources!;
     assert.equal(initial.cpuPercent, null);
+    const endpoint = base + '/api/workspaces/latency/stream?connections=' + current().connectionId;
+    const owner = await service.auth.setup('owner', 'reporting-test-password!');
+    const headers = { Authorization: `Bearer ${service.auth.issue(owner, 'test').token}` };
+    const report = async () => {
+      const response = await fetch(endpoint, { headers });
+      return JSON.parse((await response.text()).trim().split('data: ').at(-1)!);
+    };
+    assert.equal((await report()).reporting.sendSkips, 0);
     assert.ok(initial.memory && initial.memory.totalBytes > 0);
     if (process.platform === 'win32') {
       assert.ok(
@@ -57,10 +65,19 @@ test('a real client reports host resources periodically and starts a fresh CPU b
     } else {
       assert.equal(initial.uptimeSeconds, undefined);
     }
+    const socket = client['socket']!;
+    Object.defineProperty(socket, 'bufferedAmount', { configurable: true, value: 65536 });
+    await delay(HOST_RESOURCE_INTERVAL_MS + 250);
+    assert.equal(current().resources?.sampledAt, initial.sampledAt);
+    Reflect.deleteProperty(socket, 'bufferedAmount');
     await until(() => current().resources?.cpuPercent != null);
     const periodic = current().resources!;
     assert.ok(periodic.sampledAt > initial.sampledAt);
     assert.ok(periodic.cpuPercent! >= 0 && periodic.cpuPercent! <= 100);
+    const stats = (await report()).reporting;
+    assert.ok(stats.timerDelayMs >= 0);
+    assert.equal(stats.peakBufferedBytes, 65536);
+    assert.equal(stats.sendSkips, 1);
     client.reconnect();
     await until(() => !current().online);
     assert.equal(current().resources, null);
@@ -213,6 +230,7 @@ for (const hostResources of [false, true]) {
         await until(() => frames.some((frame) => frame.type === 'host-resources'));
         const first = frames.find((frame) => frame.type === 'host-resources')!;
         assert.equal('uptimeSeconds' in first.sample, false);
+        assert.equal('reporting' in first.sample, false);
       } else {
         await delay(HOST_RESOURCE_INTERVAL_MS + 100);
         assert.deepEqual(

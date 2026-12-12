@@ -154,6 +154,10 @@ test('resource frames validate numeric bounds and consistency and cannot claim a
   };
   const frame = { type: 'host-resources', sample };
   assert.ok(frameSchema.safeParse(frame).success);
+  const reporting = { timerDelayMs: 2100, sendSkips: 2, peakBufferedBytes: 72000 };
+  assert.ok(frameSchema.safeParse({ ...frame, sample: { ...sample, reporting } }).success);
+  for (const invalid of [{ timerDelayMs: -1 }, { sendSkips: 1.5 }, { peakBufferedBytes: Infinity }, { extra: 1 }])
+    assert.equal(frameSchema.safeParse({ ...frame, sample: { ...sample, reporting: { ...reporting, ...invalid } } }).success, false);
   for (const uptimeSeconds of [0, 90061]) {
     const withUptime = { ...frame, sample: { ...sample, uptimeSeconds } };
     assert.deepEqual(frameSchema.parse(withUptime), withUptime);

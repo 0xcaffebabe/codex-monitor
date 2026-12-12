@@ -5,6 +5,7 @@ import type { WorkspacesModel } from './useWorkspaces';
 import {
   clientUpdateInProgress,
   HOST_RESOURCE_STALE_MS,
+  WORKSPACE_PING_TIMEOUT_MS,
   type ClientUpdateStatus,
   type ManagedWorkspace,
 } from '../../workspaces';
@@ -103,9 +104,29 @@ function UpdateConfirmation({
 
 type Latency = ReturnType<typeof useWorkspaceLatency>;
 
-function latencyText(value: Latency['browser']) {
+function latencyText(reading: Latency['browser']) {
+  const value = reading?.value;
   if (typeof value !== 'number') return value ?? '未测';
-  return value < 1 ? '<1 ms' : `${Math.round(value)} ms`;
+  const late = reading?.sample && value >= WORKSPACE_PING_TIMEOUT_MS;
+  return value < 1 ? '<1 ms' : `${Math.round(value)} ms${late ? '（迟到）' : ''}`;
+}
+
+function ProbeDetails({ reading }: { reading: Latency['browser'] }) {
+  const sample = reading?.sample;
+  const stats = sample?.reporting;
+  if (!sample || (sample.state === 'pong' && (sample.elapsedMs ?? 0) < 1000 &&
+    (sample.resourceAgeMs ?? 0) < HOST_RESOURCE_STALE_MS && !stats?.sendSkips &&
+    (stats?.timerDelayMs ?? 0) < 1000)) return null;
+  return (
+    <p className="help client-details">
+      <span>服务端写入：{sample.writeMs == null ? '尚未确认' : `${Math.round(sample.writeMs)} ms`}</span>
+      {!!sample.bufferedBytes && <span>发送前缓冲：{Math.ceil(sample.bufferedBytes / 1024)} KiB</span>}
+      <span>测量时距上次资源上报：{sample.resourceAgeMs == null ? '未收到' : `${Math.floor(sample.resourceAgeMs / 1000)} 秒`}</span>
+      {stats ? (
+        <span>客户端上次上报：定时器迟到 {stats.timerDelayMs} ms，发送忙跳过 {stats.sendSkips} 次，采样缓冲峰值 {Math.ceil(stats.peakBufferedBytes / 1024)} KiB</span>
+      ) : <span>暂无客户端调度与发送数据</span>}
+    </p>
+  );
 }
 
 function ClientRow({ workspace, model, runningCount, latency }: {
@@ -181,17 +202,18 @@ function ClientRow({ workspace, model, runningCount, latency }: {
           type="button"
           className="host-resource-metric client-latency"
           title="服务端与客户端之间的 WebSocket 往返耗时"
-          disabled={!workspace.online || !workspace.connectionId || reading === '测量中'}
+          disabled={!workspace.online || !workspace.connectionId || reading?.busy}
           onClick={() => void latency.run(workspace)}
         >
           <Activity size={14} aria-hidden="true" />
           <span className="host-resource-label">服务端 ↔ 客户端</span>
           <strong aria-live="polite">{workspace.online ? latencyText(reading) : '离线'}</strong>
-          {workspace.online && workspace.connectionId && reading !== '测量中' && (
+          {workspace.online && workspace.connectionId && !reading?.busy && (
             <span className="latency-action">{reading === undefined ? '测量' : '重测'}</span>
           )}
         </button>
       </div>
+      {workspace.online && <ProbeDetails reading={reading} />}
       <code className="client-id">{workspace.id}</code>
       <div className="client-actions">
         <input

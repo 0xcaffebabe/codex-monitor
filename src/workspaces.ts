@@ -1,7 +1,17 @@
 export const HOST_RESOURCE_INTERVAL_MS = 5000;
 export const HOST_RESOURCE_STALE_MS = 15000;
 export const WORKSPACE_PING_TIMEOUT_MS = 5000;
+export const WORKSPACE_PING_LIMIT_MS = 12000;
 export type WorkspaceLatency = { connectionId: string; rttMs: number };
+export type WorkspaceProbe = {
+  connectionId: string;
+  state: 'pong' | 'slow' | 'timeout' | 'offline' | 'busy' | 'failed';
+  elapsedMs?: number;
+  writeMs?: number;
+  bufferedBytes?: number;
+  resourceAgeMs?: number;
+  reporting?: HostResourceSample['reporting'];
+};
 
 export const CLIENT_UPDATE_TIMEOUT_MS = 26 * 60_000;
 export const clientUpdatePhases = [
@@ -22,6 +32,7 @@ export function clientUpdateInProgress(status?: ClientUpdateStatus) {
 
 export type HostResourceSample = {
   sampledAt: number;
+  reporting?: { timerDelayMs: number; sendSkips: number; peakBufferedBytes: number };
   cpuPercent: number | null;
   memory: { totalBytes: number; usedBytes: number; usedPercent: number } | null;
   uptimeSeconds?: number;
