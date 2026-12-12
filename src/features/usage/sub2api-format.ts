@@ -1,4 +1,25 @@
-import type { Sub2ApiSnapshotStatus } from '../../sub2api-types';
+import type { Sub2ApiCallRecord, Sub2ApiSnapshotStatus } from '../../sub2api-types';
+
+export function sub2ApiOutputTps({
+  outputTokens,
+  durationMs,
+  firstTokenMs,
+}: Pick<Sub2ApiCallRecord, 'outputTokens' | 'durationMs' | 'firstTokenMs'>) {
+  if (
+    !Number.isSafeInteger(outputTokens) ||
+    outputTokens < 0 ||
+    durationMs === null ||
+    firstTokenMs === null ||
+    firstTokenMs < 0
+  ) {
+    return '–';
+  }
+
+  const generationMs = durationMs - firstTokenMs;
+  if (!Number.isFinite(generationMs) || generationMs <= 0) return '–';
+  const tps = (outputTokens * 1000) / generationMs;
+  return Number.isFinite(tps) ? tps.toFixed(1) : '–';
+}
 
 export function sub2ApiTimestamp(value: string | null, includeYear = false) {
   const epoch = value ? Date.parse(value) : NaN;

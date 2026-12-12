@@ -759,6 +759,21 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 提交前双标签页回归复现旧页在账号消失时误删另一页新选择。自动清理前核对本地 ID，复验旧页从账号 #41 回退后，刷新仍能恢复另一页选中的 #46。修复后同范围 `npm run check:quick` 通过构建、345 个模块架构检查、3 项接口和 14 项 Chromium，报告在 `/private/tmp/codex-monitor-check-mj46Kn`。
 - 未跑全量、Windows、Linux、Safari、手机真机或生产 Sub2API，未重启真实服务。
 
+## G111 Sub2API 调用记录输出 TPS 与 Astra 价格核对
+
+- 核对公开上游 `Wei-Shaw/sub2api@b87e267281b2be14ae63535719a7eae2e24a28b1` 的 `backend/internal/handler/admin/usage_handler.go`、`admin/scoped_admin_usage_response.go` 和 `dto/types.go`。`GET /api/v1/admin/usage` 的普通和受限管理员记录含 `output_tokens`、`duration_ms`、`first_token_ms`，未见逐条速度字段。这是源码证据，未取真实站点样本。Monitor 的 `GET /api/sub2api/calls` 经 `server/sub2api.ts` 投影为 `outputTokens`、`durationMs`、`firstTokenMs`，隔离 API 用例核对完整记录，不含 TPS。
+- 仅调用记录的「延迟 / IP」按原始毫秒差计算输出 tokens/s，保留一位小数。缺少首字不回退至整段请求耗时，零输出与零首字等待保留。未改接口、顶栏、本地用量日志或实际扣费。
+- macOS 定向 `npm run check:quick` 通过构建、345 个模块架构检查、19 项单元/API 和 1 项桌面 Chromium（含 390 像素切换）。报告在 `/private/tmp/codex-monitor-check-vlhd2H`。实际表格组件离线样例另验 1440、390、320 像素，截图和试用页在 `/private/tmp/sub2api-tps-XabzwZ`。桌面 spec 原有其他用例未通过 Prettier 整文件检查，本次未改这些段落。未跑全量、其他平台、Safari 或手机真机。
+- 本地估价路径为 `server/usage.ts` 重载价格表、`server/usage-query.ts` 调用 `PricingCatalog.cost`。默认 `config/model-pricing.json` 和可见 Git 历史未找到 `gpt-6.2-astra`。输入 1000（含缓存读 600、写 100）、输出 100 时，`gpt-6.2-astra`、`gpt-6.3-astra` 都返回 `null`，不是同价验证通过。未套用其他模型，待确认四项费率或正确的参考模型。未读取或修改线上配置。
+
+## G112 Astra 6.2 与 6.3 单次请求分档同价
+
+- G111 的价格缺口已由用户提供的项目费率补齐，非官方核价。`gpt-6.3-astra` 通过 `aliases` 复用 `gpt-6.2-astra`，保留各自模型名。单次总输入严格超过 272,000 才对整次请求使用长上下文档。缓存读取已含在输入内；无独立写入报价，写入按当档普通输入计一次。未改 `gpt-6-astra`、Sub2API 扣费或线上配置。见 [计价说明](../../README.md#用量与计价口径)。
+- `UsageParser` 第 4 版标记逐请求与累计差额，`aggregateUsage` 先按记录计价再汇总。累计差额超阈值时无法确定各请求档位，保留 Token、成本为 `null`。临时 SQLite 模拟旧版缓存：重扫后同为 300,000 输入的单次样例计 3.40 USD、累计差额仍未定价。工作空间需配套升级 Client 和价表。
+- macOS 两项新增回归从未定价失败转为通过。缓存读 200,000、写 10,000、输出 1,000 时，两模型在输入 272,000 和 272,001 分别为 0.696000 和 1.372016 USD。独立对照旧价表的 42 个已有模型，三档样例金额均一致。定向 `npm run check:quick` 通过构建、345 模块架构检查、23 项单元/API、3 项 Chromium（含调用记录窄屏）。报告在 `/private/tmp/codex-monitor-check-GLUI0Z`。未跑全量、Windows、Linux、Safari、真机或生产验证。
+
+- G111/G112 提交前复核：补充同步调用有输出和总耗时但缺首字的浏览器断言，以及旧版 SQLite 缓存重扫前后的费用与未定价计数回归。README 区分本地日志和 Sub2API 的 TPS 口径。macOS 定向 `npm run check:quick` 通过构建、345 模块架构检查、23 项单元/API 及 9 项桌面和移动 Chromium，报告在 `/private/tmp/codex-monitor-check-NzZyCE`。与 `cf495bd` 旧价表逐一对照 42 个已有模型，三种输入量、逐请求和累计差额共 252 次金额核算一致。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

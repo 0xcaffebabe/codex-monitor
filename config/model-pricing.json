@@ -212,6 +212,18 @@
       "cacheWrite": 1.25,
       "output": 5
     },
+    "gpt-6.2-astra": {
+      "input": 8,
+      "cachedInput": 0.4,
+      "cacheWriteAsInput": true,
+      "output": 40,
+      "longContext": {
+        "aboveInputTokens": 272000,
+        "input": 16,
+        "cachedInput": 0.8,
+        "output": 60
+      }
+    },
     "gpt-6.2-sol": {
       "input": 2,
       "cachedInput": 0.1,
@@ -256,6 +268,7 @@
     }
   },
   "aliases": {
-    "gpt-5.6-sol": "gpt-5.6"
+    "gpt-5.6-sol": "gpt-5.6",
+    "gpt-6.3-astra": "gpt-6.2-astra"
   }
 }

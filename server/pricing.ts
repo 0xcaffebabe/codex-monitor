@@ -3,12 +3,21 @@ import { z } from 'zod';
 import type { Tokens } from './usage-parser.js';
 
 const rate = z.number().finite().min(0);
+const rates = z.object({
+  input: rate,
+  cachedInput: rate,
+  cacheWrite: rate.default(0),
+  output: rate,
+});
 const schema = z.object({
   currency: z.literal('USD'),
   note: z.string().optional(),
   models: z.record(
     z.string(),
-    z.object({ input: rate, cachedInput: rate, cacheWrite: rate.default(0), output: rate }),
+    rates.extend({
+      cacheWriteAsInput: z.boolean().optional(),
+      longContext: rates.extend({ aboveInputTokens: z.number().int().positive() }).optional(),
+    }),
   ),
   aliases: z.record(z.string(), z.string()).default({}),
 });
@@ -35,7 +44,7 @@ export class PricingCatalog {
         : '价格配置不可用，成本暂无法计算。';
     }
   }
-  cost(model: string, usage: Tokens): number | null {
+  cost(model: string, usage: Tokens, isPerRequest = true): number | null {
     const models = this.catalog?.models,
       aliases = this.catalog?.aliases;
     if (!models) return null;
@@ -51,13 +60,18 @@ export class PricingCatalog {
           ? aliases[normalized]
           : undefined);
     const key = alias ?? (Object.hasOwn(models, model) ? model : normalized);
-    const p = Object.hasOwn(models, key) ? models[key] : undefined;
-    if (!p) return null;
+    const base = Object.hasOwn(models, key) ? models[key] : undefined;
+    if (!base) return null;
+    const long = base.longContext;
+    const useLong = long && usage.input > long.aboveInputTokens;
+    if (useLong && !isPerRequest) return null;
+    const prices = useLong ? long : base;
+    const writeRate = base.cacheWriteAsInput ? prices.input : prices.cacheWrite;
     return (
-      ((usage.input - usage.cached - usage.cacheWrite) * p.input +
-        usage.cached * p.cachedInput +
-        usage.cacheWrite * p.cacheWrite +
-        usage.output * p.output) /
+      ((usage.input - usage.cached - usage.cacheWrite) * prices.input +
+        usage.cached * prices.cachedInput +
+        usage.cacheWrite * writeRate +
+        usage.output * prices.output) /
       1000000
     );
   }

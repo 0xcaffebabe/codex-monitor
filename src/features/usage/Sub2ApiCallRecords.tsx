@@ -2,7 +2,12 @@ import { RotateCcw, Search } from 'lucide-react';
 import { useState } from 'react';
 import type { Sub2ApiCallRecord } from '../../sub2api-types';
 import { integer, money } from './format';
+import { Help } from './Help';
+import { sub2ApiOutputTps } from './sub2api-format';
 import { defaultCallRecordFilters, type CallRecordFilters } from './useSub2ApiUsage';
+
+const tpsHelp =
+  '输出 TPS 估算：输出 token 数 ÷（总耗时 − 首字耗时），耗时以秒计。缺少数据或耗时无效时显示 –。';
 
 const requestTypes = new Map([
   ['sync', '同步'],
@@ -188,7 +193,9 @@ export function Sub2ApiCallRecords({ items }: { items: Sub2ApiCallRecord[] }) {
             <th scope="col">账号 / 分组</th>
             <th scope="col">Token</th>
             <th scope="col">实际扣费</th>
-            <th scope="col">延迟 / IP</th>
+            <th scope="col">
+              延迟 / IP <Help text={tpsHelp} />
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -247,6 +254,7 @@ export function Sub2ApiCallRecords({ items }: { items: Sub2ApiCallRecord[] }) {
                   {record.firstTokenMs !== null && (
                     <small>首字 {elapsed(record.firstTokenMs)}</small>
                   )}
+                  <small title={tpsHelp}>TPS {sub2ApiOutputTps(record)}</small>
                   {record.ipAddress && <small>{record.ipAddress}</small>}
                 </td>
               </tr>

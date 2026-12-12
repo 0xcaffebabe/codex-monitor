@@ -61,7 +61,7 @@ export function aggregateUsage(
       s = sessionMap.get(r.sessionId);
     if (query.subagents === 'false' && s?.subagent) continue;
     if (query.project && s?.cwd !== query.project) continue;
-    const costUsd = pricing.cost(r.model, r),
+    const costUsd = pricing.cost(r.model, r, r.isPerRequest === true),
       uncached = Math.max(0, r.input - r.cached - r.cacheWrite),
       total = r.input + r.output;
     const ms = r.durationMs === null ? null : r.durationMs - (r.firstTokenMs ?? 0);

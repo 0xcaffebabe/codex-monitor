@@ -8,6 +8,7 @@ export interface Tokens {
   reasoning: number;
 }
 export interface UsageRecord extends Tokens {
+  isPerRequest: boolean;
   id: string;
   sessionId: string;
   turnId: string;
@@ -39,7 +40,7 @@ export interface ParserState {
   uncertain: number;
   skipping?: boolean;
 }
-export const USAGE_PARSER_VERSION = 3;
+export const USAGE_PARSER_VERSION = 4;
 const hash = (text: string) => createHash('sha256').update(text).digest('hex').slice(0, 32);
 const count = (n: unknown) => (typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : 0);
 const at = (n: unknown): number | undefined => {
@@ -224,6 +225,7 @@ export class UsageParser {
         {
           ...usage,
           ...timing,
+          isPerRequest: true,
           id: s.sessionId + ':' + key,
           sessionId: s.sessionId,
           turnId: s.turnId,
@@ -285,6 +287,7 @@ export class UsageParser {
       {
         ...usage,
         ...timing,
+        isPerRequest: !!last,
         id: `${s.sessionId}:count:${key}`,
         sessionId: s.sessionId,
         turnId: s.turnId,

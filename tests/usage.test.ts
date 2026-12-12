@@ -258,6 +258,130 @@ test('manual pricing deducts cache subsets, reloads valid edits, and reports unk
     rmSync(f.root, { recursive: true, force: true });
   }
 });
+test('Astra 6.2 and 6.3 share whole-request rates at the inclusive input boundary', () => {
+  const catalog = new PricingCatalog(path.resolve('config/model-pricing.json'));
+  catalog.reload();
+  assert.equal(catalog.warning, '');
+  const usage = {
+    input: 272_000,
+    cached: 200_000,
+    cacheWrite: 10_000,
+    output: 1000,
+    reasoning: 500,
+  };
+  const long = { ...usage, input: 272_001 };
+  for (const model of ['gpt-6.2-astra', 'gpt-6.3-astra']) {
+    assert.equal(catalog.cost(model, usage), (72_000 * 8 + 200_000 * 0.4 + 1000 * 40) / 1e6);
+    assert.equal(catalog.cost(model, long), (72_001 * 16 + 200_000 * 0.8 + 1000 * 60) / 1e6);
+    assert.equal(catalog.cost(`openai/${model}-high`, long), catalog.cost(model, long));
+    assert.equal(
+      catalog.cost(model, { ...long, cached: 272_001, cacheWrite: 0 }),
+      (272_001 * 0.8 + 1000 * 60) / 1e6,
+    );
+  }
+  assert.equal(
+    catalog.cost('gpt-6-astra', long),
+    (62_001 * 10 + 200_000 + 10_000 * 12.5 + 1000 * 50) / 1e6,
+  );
+  assert.equal(
+    catalog.cost('gpt-6.2-sol', long),
+    (62_001 * 2 + 200_000 * 0.1 + 10_000 * 2.5 + 1000 * 10) / 1e6,
+  );
+  assert.equal(catalog.cost('gpt-6.3-sol', long), null);
+});
+
+test('Astra usage prices each request before summing and leaves ambiguous large deltas unpriced', async () => {
+  const fixtureData = fixture();
+  const source = new CodexSource(fixtureData.home);
+  const pricing = path.resolve('config/model-pricing.json');
+  let store = new UsageStore(source, fixtureData.data, pricing);
+  const model = 'gpt-6.3-astra';
+  const usage = raw(150_000, 50_000, 1000, 500);
+  const lines = [
+    record('turn_context', { model }, 0),
+    record('token_usage_record', { response_id: 'first', usage, thread_token_usage: usage }, 1000),
+    record(
+      'event_msg',
+      { type: 'token_count', info: { total_token_usage: usage, last_token_usage: usage } },
+      1001,
+    ),
+    record(
+      'event_msg',
+      {
+        type: 'token_count',
+        info: { total_token_usage: raw(300_000, 100_000, 2000, 1000), last_token_usage: usage },
+      },
+      2000,
+    ),
+    record(
+      'event_msg',
+      { type: 'token_count', info: { total_token_usage: raw(450_000, 150_000, 3000, 1500) } },
+      3000,
+    ),
+    record(
+      'event_msg',
+      { type: 'token_count', info: { total_token_usage: raw(750_000, 250_000, 5000, 2500) } },
+      4000,
+    ),
+    record(
+      'event_msg',
+      {
+        type: 'token_count',
+        info: { model: 'gpt-6.2-astra', last_token_usage: raw(300_000, 100_000, 2000, 1000) },
+      },
+      5000,
+    ),
+    record(
+      'token_usage_record',
+      { model, response_id: 'long', usage: raw(300_000, 100_000, 2000, 1000) },
+      6000,
+    ),
+  ];
+  try {
+    writeFileSync(
+      path.join(fixtureData.home, 'sessions', `rollout-${ids.modern}.jsonl`),
+      lines.join('\n') + '\n',
+    );
+    await store.sync(true);
+    const data = await store.query({ session: ids.modern });
+    assert.deepEqual(
+      data.requests.map((request) => request.costUsd),
+      [3.4, 3.4, null, 0.86, 0.86, 0.86],
+    );
+    assert.equal(data.summary.inputTokens, 1_350_000);
+    assert.equal(data.summary.unpricedRequests, 1);
+    assert.ok(Math.abs(data.summary.costUsd - 9.38) < 1e-10);
+    assert.deepEqual(
+      data.models.map((entry) => [entry.model, entry.requests, entry.unpricedRequests]),
+      [
+        [model, 5, 1],
+        ['gpt-6.2-astra', 1, 0],
+      ],
+    );
+
+    await store.close();
+    const legacy = new DatabaseSync(path.join(fixtureData.data, 'usage.sqlite'));
+    try {
+      legacy.exec(`UPDATE usage_files SET state=json_set(state, '$.version', 3);
+        UPDATE usage_requests SET data=json_remove(data, '$.isPerRequest');`);
+    } finally {
+      legacy.close();
+    }
+    store = new UsageStore(source, fixtureData.data, pricing);
+    const beforeScan = await store.query({ session: ids.modern });
+    assert.equal(beforeScan.summary.unpricedRequests, 3);
+    await store.sync(true);
+    const rebuilt = await store.query({ session: ids.modern });
+    assert.deepEqual(rebuilt.requests, data.requests);
+    assert.deepEqual(rebuilt.summary, data.summary);
+  } finally {
+    await store.close();
+    source.close();
+    fixtureData.close();
+    rmSync(fixtureData.root, { recursive: true, force: true });
+  }
+});
+
 test('persistent scanning handles appends, partial UTF-8 lines, file replacement, duplicate archived copies and deletion', async () => {
   const f = fixture(),
     source = new CodexSource(f.home),

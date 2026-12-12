@@ -8,6 +8,7 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMonitorServer } from '../server/server-app.js';
+import { sub2ApiOutputTps } from '../src/features/usage/sub2api-format.js';
 import type { Sub2ApiSummary } from '../src/sub2api-types.js';
 import {
   sub2ApiAdminKey,
@@ -15,6 +16,27 @@ import {
   sub2ApiGate,
   upstreamCredential,
 } from './sub2api-fixture.js';
+
+test('Sub2API output TPS uses raw generation milliseconds and preserves zero values', () => {
+  const call = { outputTokens: 338, durationMs: 12600, firstTokenMs: 5930 };
+  assert.equal(sub2ApiOutputTps(call), '50.7');
+  assert.equal(sub2ApiOutputTps({ ...call, durationMs: 5934 }), '84500.0');
+  assert.equal(sub2ApiOutputTps({ ...call, firstTokenMs: 0 }), '26.8');
+  assert.equal(sub2ApiOutputTps({ ...call, outputTokens: 0 }), '0.0');
+});
+
+test('Sub2API output TPS never falls back to whole-request duration for missing or invalid data', () => {
+  const call = { outputTokens: 338, durationMs: 12600, firstTokenMs: 5930 };
+  for (const firstTokenMs of [null, -1, 12600, 12601, NaN]) {
+    assert.equal(sub2ApiOutputTps({ ...call, firstTokenMs }), '–');
+  }
+  for (const durationMs of [null, -1, 0, Infinity]) {
+    assert.equal(sub2ApiOutputTps({ ...call, durationMs }), '–');
+  }
+  for (const outputTokens of [-1, NaN, Infinity]) {
+    assert.equal(sub2ApiOutputTps({ ...call, outputTokens }), '–');
+  }
+});
 
 async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-sub2api-'));

@@ -451,12 +451,17 @@ test('query Sub2API call records by date, API Key and model', async ({
     await expect(first).toContainText('gpt-6.1-sol');
     await expect(first).toContainText('缓存读取 82,400');
     await expect(first).toContainText('$0.034981');
-    await expect(first).toContainText('首字 2.48s');
-    await expect(first).toContainText('192.0.2.21');
+    const latency = first.getByRole('cell').last();
+    await expect(latency.locator('small')).toHaveText(['首字 2.48s', 'TPS 56.5', '192.0.2.21']);
+    const speed = latency.getByText('TPS 56.5', { exact: true });
+    await expect(speed).toHaveAttribute('title', /输出 token 数 ÷（总耗时 − 首字耗时）/);
 
     await usage.sub2api.getByRole('button', { name: 'Sub2API 下一页', exact: true }).click();
     await expect(first).toContainText('Editor #8');
     await expect(first).toContainText('$0.000000');
+    await expect(first).toContainText('输出 338');
+    await expect(latency).toContainText('总耗时 12.60s');
+    await expect(latency.locator('small')).toHaveText(['TPS –']);
 
     await page.setViewportSize({ width: 390, height: 844 });
     await usage.callFilters
@@ -469,6 +474,8 @@ test('query Sub2API call records by date, API Key and model', async ({
     await usage.queryCallRecords();
     await expect(usage.callRecords.getByRole('row')).toHaveCount(11);
     await expect(usage.callRecords.getByText('Editor #8')).toHaveCount(0);
+    await speed.scrollIntoViewIfNeeded();
+    await expect(speed).toBeInViewport({ ratio: 1 });
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(
       true,
     );
