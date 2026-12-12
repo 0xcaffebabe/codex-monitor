@@ -14,7 +14,7 @@ function requestRejection(config: Config) {
     'localhost',
     '127.0.0.1',
     '159.75.6.20',
-    'codex-monitor-tunnel',
+    'codex-monitor-tunnel.ismy.wang',
     'cm.ismy.wang',
     '::1',
     os.hostname().toLowerCase(),
