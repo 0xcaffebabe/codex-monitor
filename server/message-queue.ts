@@ -19,6 +19,8 @@ const nextTurnWaitingMessage = '消息已排队，等待当前轮次结束后开
 export class MessageQueue {
   private closed = false;
   private workers = new Map<string, Promise<void>>();
+  private stopping = new Set<string>();
+  private sendingResume = new Map<string, { stopped: boolean }>();
   private timer: ReturnType<typeof setInterval>;
   constructor(
     private db: DatabaseSync,
@@ -166,6 +168,34 @@ export class MessageQueue {
     return this.receipt(userId, requestId);
   }
 
+  async duringInterrupt<Result>(threadId: string, operation: () => Promise<Result>) {
+    this.stopping.add(threadId);
+    try {
+      return await operation();
+    } finally {
+      this.stopping.delete(threadId);
+    }
+  }
+
+  cancelManaged(threadId: string) {
+    if (this.closed) return;
+    const sending = this.sendingResume.get(threadId);
+    if (sending) sending.stopped = true;
+    this.db.exec('BEGIN');
+    try {
+      this.db.prepare(`UPDATE control_requests SET state='cancelled', result_json=?
+        WHERE state='queued' AND id IN (SELECT request_id FROM control_message_queue
+          WHERE thread_id=? AND resume_project_path IS NOT NULL)`)
+        .run(JSON.stringify({ threadId, message: '已停止会话，取消排队的托管续跑。' }), threadId);
+      this.db.prepare(`DELETE FROM control_message_queue WHERE thread_id=? AND resume_project_path IS NOT NULL
+        AND request_id IN (SELECT id FROM control_requests WHERE state='cancelled')`).run(threadId);
+      this.db.exec('COMMIT');
+    } catch (error) {
+      this.db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+
   private drain() {
     if (this.closed) return;
     const threads = this.db
@@ -218,7 +248,7 @@ export class MessageQueue {
        WHERE q.thread_id=? AND r.state='queued' ORDER BY q.rowid LIMIT 1`,
       )
       .get(threadId);
-    if (!row) return;
+    if (!row || (row.resume_project_path && this.stopping.has(threadId))) return;
     const requestId = String(row.request_id);
     const session = await this.source.get(threadId);
     if (this.closed) return;
@@ -361,7 +391,7 @@ export class MessageQueue {
       if (!this.closed) this.waiting(requestId, threadId, '暂时无法向 Server 复核发送授权，消息保留在队列中。');
       return;
     }
-    if (this.closed) return;
+    if (this.closed || (resumeProject && this.stopping.has(threadId))) return;
     if (!allowed) {
       this.finish(requestId, 'failed', {
         threadId,
@@ -384,6 +414,7 @@ export class MessageQueue {
       }
     }
     // The claim is persisted immediately before dispatch. A crash after this point is uncertain.
+    if (resumeProject && this.stopping.has(threadId)) return;
     const claimed = this.db
       .prepare(
         "UPDATE control_requests SET state='pending',result_json=? WHERE id=? AND state='queued' AND user_id IN (SELECT id FROM users WHERE role='admin')",
@@ -391,18 +422,19 @@ export class MessageQueue {
       .run(JSON.stringify({ threadId, message: '正在向 Codex 提交消息…' }), requestId);
     if (!claimed.changes) return;
     let result: TurnDispatch;
+    const dispatch = { stopped: false };
+    if (resumeProject) this.sendingResume.set(threadId, dispatch);
     try {
       result = await this.bridge.send(caller, threadId, String(row.prompt), settings);
       if (result.threadId !== threadId)
         throw new ControlError('Codex 回执中的会话不匹配，发送结果待确认。', true, 502);
     } catch (error) {
       if (this.closed) return;
-      if (error instanceof ControlError && !error.uncertain && error.code === 'compacting') {
-        this.waiting(requestId, threadId);
-        return;
-      }
-      if (error instanceof ControlError && !error.uncertain && error.code === 'desktop_busy') {
-        this.waiting(requestId, threadId, error.message);
+      if (error instanceof ControlError && !error.uncertain &&
+          (error.code === 'compacting' || error.code === 'desktop_busy')) {
+        if (dispatch.stopped)
+          this.finish(requestId, 'cancelled', { threadId, message: '已停止会话，取消托管续跑。' });
+        else this.waiting(requestId, threadId, error.code === 'desktop_busy' ? error.message : waitingMessage);
         return;
       }
       const failure =
@@ -415,6 +447,8 @@ export class MessageQueue {
         httpStatus: failure.status,
       });
       return;
+    } finally {
+      if (resumeProject) this.sendingResume.delete(threadId);
     }
     if (this.closed) return;
     this.finish(requestId, 'succeeded', {

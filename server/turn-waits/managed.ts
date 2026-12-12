@@ -80,6 +80,7 @@ export class ManagedTurnWaits {
   private readonly shutdown = new AbortController();
   private readonly unsubscribe;
   private readonly timer;
+  private readonly deliveries = new Map<string, AbortController>();
   private busy?: Promise<void>;
   private scheduled = false;
 
@@ -113,14 +114,21 @@ export class ManagedTurnWaits {
     CREATE INDEX IF NOT EXISTS managed_turn_resume_batches ON managed_turn_resumes(batch_id, seq);
     CREATE INDEX IF NOT EXISTS managed_turn_resume_due ON managed_turn_resumes(retry_at, seq)
       WHERE state IN ${activeResumes};
+    CREATE INDEX IF NOT EXISTS managed_turn_resume_stopped ON managed_turn_resumes(batch_id)
+      WHERE state='superseded' AND error='user_stopped';
     CREATE UNIQUE INDEX IF NOT EXISTS managed_turn_final_resume ON managed_turn_resumes(batch_id)
       WHERE reason='all_terminal';
     CREATE INDEX IF NOT EXISTS managed_turn_origin ON managed_turn_batches(workspace_id, session_id, turn_id);
+    CREATE TABLE IF NOT EXISTS managed_turn_stops (
+      workspace_id TEXT NOT NULL, session_id TEXT NOT NULL, turn_id TEXT NOT NULL,
+      PRIMARY KEY (workspace_id, session_id, turn_id)
+    );
     CREATE TABLE IF NOT EXISTS managed_turn_notification_batches (
       batch_id TEXT PRIMARY KEY REFERENCES managed_turn_batches(batch_id) ON DELETE CASCADE
     );`);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('managed_turn_resumes') WHERE name='delivery_session_id'").get())
       db.exec('ALTER TABLE managed_turn_resumes ADD COLUMN delivery_session_id TEXT');
+    this.reconcileReceipts();
     this.unsubscribe = this.waits.subscribe((workspaceId) => this.changed(workspaceId));
     for (const batch of this.waitingBatches()) this.evaluate(batch);
     this.timer = setInterval(() => this.kick(), Math.max(500, Math.min(pollMs, 2000)));
@@ -145,6 +153,9 @@ export class ManagedTurnWaits {
         } as const;
       return this.status(existing.batchId)!;
     }
+    if (this.db.prepare(`SELECT 1 FROM managed_turn_stops WHERE workspace_id=? AND session_id=? AND turn_id=?`)
+      .get(origin.workspaceId, origin.sessionId, origin.turnId))
+      return { code: 'CONFLICT', message: '该主会话轮次已停止，不能再登记托管续跑。' } as const;
     for (const target of input.requests) {
       if (!this.waits.tracks(target))
         return {
@@ -201,6 +212,44 @@ export class ManagedTurnWaits {
     });
     this.kick();
     return this.status(batch.batchId)!;
+  }
+
+  stop({ workspaceId, sessionId, turnId }: WorkspaceTurn) {
+    const current = this.services.target();
+    if (current?.workspaceId !== workspaceId) return;
+    const cancelled: string[] = [];
+    this.transaction(() => {
+      this.db.prepare('INSERT OR IGNORE INTO managed_turn_stops VALUES (?,?,?)').run(workspaceId, sessionId, turnId);
+      this.reconcileReceipts(workspaceId, sessionId);
+      const batches = this.db.prepare(`SELECT ${batchColumns} FROM managed_turn_batches b
+        WHERE b.workspace_id=? AND b.state<>'cancelled' AND (b.state='waiting' OR EXISTS (
+          SELECT 1 FROM managed_turn_resumes r WHERE r.batch_id=b.batch_id AND r.state IN ${activeResumes}
+        ))`).all(workspaceId) as Batch[];
+      const stopResumes = this.db.prepare(`UPDATE managed_turn_resumes SET state='superseded',error='user_stopped'
+        WHERE batch_id=? AND state IN ${activeResumes} AND coalesce(delivery_session_id,?)=?`);
+      for (const batch of batches) {
+        const manager = this.services.manager?.(current, batch.sessionId) ?? batch.sessionId;
+        const stopped = stopResumes.run(batch.batchId, manager, sessionId);
+        if (stopped.changes || (batch.state === 'waiting' && manager === sessionId)) {
+          this.cancel(batch, 'user_stopped');
+          cancelled.push(batch.batchId);
+        }
+      }
+    });
+    for (const batchId of cancelled) this.deliveries.get(batchId)?.abort();
+  }
+
+  private reconcileReceipts(workspaceId?: string, stoppingSessionId?: string) {
+    const scope = stoppingSessionId
+      ? "r.state IN ('checking','queued') AND coalesce(r.delivery_session_id,b.session_id)=?"
+      : "r.state='superseded' AND r.error='user_stopped' AND w.delivery_state<>'cancelled'";
+    this.db.prepare(`UPDATE managed_turn_resumes AS r SET
+        state=CASE w.delivery_state WHEN 'succeeded' THEN 'sent' WHEN 'unknown' THEN 'unknown' ELSE 'failed' END,
+        error=CASE WHEN w.delivery_state<>'succeeded' THEN 'delivery_' || w.delivery_state END
+      FROM managed_turn_batches b JOIN turn_wait_requests w ON w.workspace_id=b.workspace_id
+      WHERE r.batch_id=b.batch_id AND r.request_id=w.request_id AND ${scope}
+        AND w.delivery_state IN ('succeeded','unknown','failed','cancelled') AND (? IS NULL OR b.workspace_id=?)`)
+      .run(...(stoppingSessionId ? [stoppingSessionId] : []), workspaceId ?? null, workspaceId ?? null);
   }
 
   notificationBatches({ workspaceId, sessionId, turnId }: WorkspaceTurn) {
@@ -345,6 +394,7 @@ export class ManagedTurnWaits {
   }
 
   private changed(workspaceId: string) {
+    this.reconcileReceipts(workspaceId);
     for (const batch of this.waitingBatches(workspaceId)) this.evaluate(batch);
     this.kick();
   }
@@ -477,7 +527,7 @@ export class ManagedTurnWaits {
             ? 'failed'
             : undefined;
     const update = this.db.prepare(
-      'UPDATE managed_turn_resumes SET state=?,retry_at=?,error=? WHERE request_id=?',
+      `UPDATE managed_turn_resumes SET state=?,retry_at=?,error=? WHERE request_id=? AND state IN ${activeResumes}`,
     );
     if (persisted) {
       update.run(persisted, 0, persisted === 'sent' ? null : 'delivery_' + receipt, requestId);
@@ -505,14 +555,27 @@ export class ManagedTurnWaits {
       this.db.prepare(`UPDATE managed_turn_resumes SET state='checking',retry_at=?,error=NULL,
         delivery_session_id=? WHERE request_id=?`).run(Date.now() + 1000, sessionId, requestId);
     });
-    const signal = AbortSignal.any([this.shutdown.signal, AbortSignal.timeout(8000)]);
-    const result = await this.services.deliver(
-      batch.workspaceId,
-      { requestId, sessionId, projectPath, prompt, nextTurn },
-      authorize,
-      signal,
-    );
+    const deliveryStop = new AbortController();
+    this.deliveries.set(batchId, deliveryStop);
+    let result: Attempt;
+    try {
+      result = await this.services.deliver(
+        batch.workspaceId,
+        { requestId, sessionId, projectPath, prompt, nextTurn },
+        authorize,
+        AbortSignal.any([this.shutdown.signal, deliveryStop.signal, AbortSignal.timeout(8000)]),
+      );
+    } finally {
+      this.deliveries.delete(batchId);
+    }
     if (this.shutdown.signal.aborted) return;
+    if (this.batch(batchId)?.state === 'cancelled') {
+      if (result.state === 'sent' || result.state === 'unknown')
+        this.db.prepare(`UPDATE managed_turn_resumes SET state=?,error=?
+          WHERE request_id=? AND state='superseded' AND error='user_stopped'`)
+          .run(result.state, result.error ?? null, requestId);
+      return;
+    }
     if (!authorize()) return this.cancel(batch);
     const state = result.state === 'retry' ? 'checking' : result.state;
     update.run(

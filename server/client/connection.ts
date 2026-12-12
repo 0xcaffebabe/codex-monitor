@@ -80,6 +80,7 @@ export class MonitorClient {
   private failureNotifications = false;
   private turnWait = false;
   private managedTurnWaits = false;
+  private managedStop = false;
   private stopped = false;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeat?: ReturnType<typeof setInterval>;
@@ -149,6 +150,10 @@ export class MonitorClient {
           if (!client.managedTurnWaits)
             throw new ControlError('Server 暂未连接或未支持托管续跑授权。', false, 503);
           return (await client.authorize({ managedResume: { requestId, sessionId, userId } })) === true;
+        },
+        stopManaged: async (identity, sessionId, turnId) => {
+          if (!client.managedStop) return !client.managedTurnWaits && client.ready;
+          return (await client.authorize({ managedStop: { grantId: identity.sessionId, sessionId, turnId } })) === true;
         },
       },
     });
@@ -345,6 +350,7 @@ export class MonitorClient {
           this.failureNotifications = !!frame.capabilities?.failureNotifications;
           this.turnWait = !!frame.capabilities?.turnWait;
           this.managedTurnWaits = !!frame.capabilities?.managedTurnWaits;
+          this.managedStop = !!frame.capabilities?.managedStop;
           this.ready = true;
           this.updateReporting = !!frame.capabilities?.clientUpdate;
           if (this.options.updates?.status) this.reportUpdate(this.options.updates.status);
@@ -513,6 +519,7 @@ export class MonitorClient {
       this.ready = false;
       this.turnWait = false;
       this.managedTurnWaits = false;
+      this.managedStop = false;
       this.runtime.access.clear();
       this.runtime.terminals.closeAll();
       for (const active of this.requests.values()) active.abort.abort();

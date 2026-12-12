@@ -552,15 +552,17 @@ export function installControl(
     if (name === 'interrupt') {
       if (!turnId || state.turnId !== turnId)
         throw new ControlError('当前轮次已发生变化，请刷新状态后重试。', false, 409);
-      if (state.status !== 'active')
-        return { threadId: id, mode: 'interrupt', message: '该轮次已结束，无需停止。' };
-      const result = await bridge.interrupt(id, turnId);
+      const result = state.status === 'active' ? await bridge.interrupt(id, turnId) : { interruptedTurnId: null };
+      const confirmed = !authorization?.stopManaged || !z.uuid().safeParse(id).success ||
+        await authorization.stopManaged(req.identity!, id, turnId).catch(() => false);
+      messages.cancelManaged(id);
       return {
         threadId: id,
         mode: 'interrupt',
         message:
           (result.interruptedTurnId ? '已停止当前执行。' : '该轮次已结束，无需停止。') +
-          (result.goalPauseError ? '目标暂停失败，请手动暂停目标。' : ''),
+          (result.goalPauseError ? '目标暂停失败，请手动暂停目标。' : '') +
+          (confirmed ? '' : 'Server 未确认取消托管续跑，旧批次仍可能唤起此会话。'),
       };
     }
     if (name === 'compact') {
@@ -722,15 +724,19 @@ export function installControl(
       Date.now(),
     );
     // Stopping must remain available while a message is awaiting its receipt.
-    const laneKey = target.endsWith(':interrupt')
-      ? `interrupt:${target.split(':')[1]}`
+    const interruptThread = target.endsWith(':interrupt') ? target.split(':')[1] : undefined;
+    const laneKey = interruptThread
+      ? `interrupt:${interruptThread}`
       : target.startsWith('command:')
         ? target.split(':')[1]
         : target;
     const job = inLane(laneKey, async () => {
       try {
-        await authorize(req);
-        const result = await operation();
+        const dispatch = async () => {
+          await authorize(req);
+          return operation();
+        };
+        const result = interruptThread ? await messages.duringInterrupt(interruptThread, dispatch) : await dispatch();
         if (closed) throw new ControlError('服务正在停止，请稍后查询原请求结果。', true, 503);
         db.prepare('UPDATE control_requests SET state=?,result_json=? WHERE id=?').run(
           'succeeded',

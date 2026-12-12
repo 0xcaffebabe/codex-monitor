@@ -135,6 +135,7 @@ export class WorkspaceGateway {
   readonly store: WorkspaceStore;
   onWorkspaceDisconnected?: (workspaceId: string) => void;
   authorizeManagedResume?: (workspaceId: string, sessionId: string, requestId: string, userId: string) => boolean;
+  stopManaged?: (workspaceId: string, sessionId: string, turnId: string) => void;
   private peers = new Map<string, Peer>();
   private recentSessions = new RecentSessionCache();
   private clientUpdates = new Map<string, { id: string; startedAt: number; status: ClientUpdateStatus }>();
@@ -374,6 +375,7 @@ export class WorkspaceGateway {
               failureNotifications: true,
               ...(peer.turnWait && { turnWait: true }),
               ...(peer.turnWait && this.authorizeManagedResume && { managedTurnWaits: true }),
+              ...(peer.turnWait && this.stopManaged && { managedStop: true }),
               clientUpdate: true,
               ...(peer.recentSessions && { recentSessions: true }),
             },
@@ -497,6 +499,17 @@ export class WorkspaceGateway {
       return;
     }
     if (frame.type === 'authorize') {
+      if (frame.managedStop) {
+        const { grantId, sessionId, turnId } = frame.managedStop;
+        const identity = peer.grants.get(grantId)?.();
+        const allowed = this.peers.get(peer.workspaceId) === peer && peer.ready && peer.turnWait &&
+          !!this.stopManaged && identity?.user.role === 'admin' && !identity.purpose;
+        if (allowed) this.stopManaged!(peer.workspaceId, sessionId, turnId);
+        void sendFrame(peer.socket, { type: 'authorized', id: frame.id, result: allowed }).catch(() =>
+          peer.socket.terminate(),
+        );
+        return;
+      }
       const resume = frame.managedResume;
       const result = resume
         ? this.peers.get(peer.workspaceId) === peer && peer.ready && !!this.authorizeManagedResume?.(

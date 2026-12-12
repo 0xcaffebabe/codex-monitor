@@ -78,6 +78,7 @@ export function createMonitorServer(
   notifications.mainNodeTasks = mainNodeTasks;
   gateway.authorizeManagedResume = (workspaceId, sessionId, requestId, userId) =>
     managedWaits.authorizeResume(workspaceId, sessionId, requestId, userId);
+  gateway.stopManaged = (workspaceId, sessionId, turnId) => managedWaits.stop({ workspaceId, sessionId, turnId });
   notifications.startSession = (input, signal) => gateway.startLarkSession(input, signal);
   notifications.readMainNode = () => mainNode.settings();
   notifications.checkMainNodeProject = async (target, userId, signal) => {

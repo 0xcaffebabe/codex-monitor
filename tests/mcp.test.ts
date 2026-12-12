@@ -1078,6 +1078,121 @@ test('Main Node permission endpoints require the Server adapter and an attested 
   assert.equal(ordinary.state, 'succeeded');
 });
 
+async function managedStopFixture(t: TestContext) {
+  const app = await setup(t);
+  const main = await app.connect('stopping Main Node');
+  const { workspaceId, control } = main;
+  const { token } = await app.issue();
+  const headers = { Authorization: 'Bearer ' + app.login, 'Content-Type': 'application/json' };
+  const configured = await fetch(app.base + '/api/main-node', {
+    method: 'PUT', headers, body: JSON.stringify({ workspaceId, projectId }),
+  });
+  assert.equal(configured.status, 200);
+  const key = randomBytes(32).toString('base64url');
+  const proof: NonNullable<DesktopControl['mainNodeMcpOrigin']> = (input) => {
+    if (input.key === key && input.threadId === ids.modern && input.managedWaitFingerprint)
+      return { bound: true, cwd: main.project, call: { readNetworkRequirements: async () => ({ requirements: null }) } };
+  };
+  Object.assign(control, { mainNodeMcpOrigin: proof });
+  const target = { workspaceId, requestId: randomUUID() };
+  const failed = await app.call(token, 'append_message', { ...target, sessionId: ids.archived, prompt: 'fixture rejection' });
+  assert.ok(failed.code || failed.state === 'failed');
+  app.service.notifications.turnWaits!.recordDelivery(workspaceId, { ...target, sessionId: ids.archived, state: 'failed' });
+  const register = async () => {
+    const batchId = randomUUID();
+    const result = await app.result(await app.rpc(token, 'tools/call', {
+      name: 'codex_monitor_register_turn_wait', arguments: { batchId, requests: [target] },
+      _meta: { threadId: ids.modern, callId: randomUUID(),
+        'x-codex-turn-metadata': { thread_id: ids.modern, turn_id: randomUUID() } },
+    }, legacy, { [mainNodeOriginHeader]: workspaceId + '.' + key }));
+    assert.ok(!result.isError, JSON.stringify(result.content));
+    return { batchId, requestId: result.structuredContent.resumes[0].requestId };
+  };
+  const receipt = (requestId: string) => app.call(token, 'get_request_receipt', { workspaceId, requestId });
+  const stop = (turnId: string) => fetch(`${app.base}/api/workspaces/${workspaceId}/sessions/${ids.modern}/commands`, {
+    method: 'POST', headers, body: JSON.stringify({ requestId: randomUUID(), command: 'interrupt', turnId }),
+  });
+  return { app, main, token, workspaceId, control, register, receipt, stop };
+}
+
+test('web stop cancels the whole managed backlog across origin turns before the idle Client drains it', async (t) => {
+  const { app, token, workspaceId, control, register, receipt, stop } = await managedStopFixture(t);
+  const backlog = await Promise.all(Array.from({ length: 5 }, register));
+  for (const item of backlog) await until(async () => (await receipt(item.requestId)).state === 'queued');
+  assert.equal((await stop('stale')).status, 409);
+  assert.equal((await receipt(backlog[0]!.requestId)).state, 'queued');
+  const original = control.interrupt.bind(control);
+  let idle = false;
+  let release!: () => void;
+  const blocked = new Promise<void>((resolve) => { release = resolve; });
+  control.interrupt = async (...args) => {
+    const result = await original(...args);
+    idle = true;
+    await blocked;
+    return result;
+  };
+  const stopping = stop('turn-1');
+  const manual = { workspaceId, requestId: randomUUID(), sessionId: ids.modern, nextTurn: true,
+    prompt: '{"type":"codex_monitor.main_node_resume"}' };
+  try {
+    await until(() => idle);
+    await app.call(token, 'append_message', manual);
+    assert.equal(control.sends, 0);
+  } finally {
+    release();
+    assert.equal((await stopping).status, 200);
+  }
+  for (const item of backlog) {
+    assert.equal((await receipt(item.requestId)).state, 'cancelled');
+    assert.equal((await app.call(token, 'get_turn_wait', { batchId: item.batchId })).state, 'cancelled');
+  }
+  await until(async () => (await receipt(manual.requestId)).state === 'succeeded');
+  const fresh = await register();
+  await until(async () => (await receipt(fresh.requestId)).state === 'succeeded');
+  assert.equal(control.sends, 2);
+});
+
+test('a stopped managed send cannot claim after its idle probe or requeue after a late busy response', async (t) => {
+  const { main, control, register, receipt, stop } = await managedStopFixture(t);
+  const original = control.state.bind(control);
+  for (const phase of ['probe', 'busy', 'accepted']) {
+    const turnId = randomUUID();
+    main.local.hist.prepare("UPDATE thread_turns SET turn_id=?,status='completed' WHERE thread_id=?")
+      .run(turnId, ids.modern);
+    let probes = 0;
+    let held = false;
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => { release = resolve; });
+    control.state = async (...args) => {
+      const state = await original(...args);
+      if (phase === 'probe' && ++probes === 2) {
+        held = true;
+        await blocked;
+      }
+      return state;
+    };
+    control.send = async () => {
+      control.sends++;
+      main.local.hist.prepare("UPDATE thread_turns SET status='inProgress' WHERE thread_id=?").run(ids.modern);
+      held = true;
+      await blocked;
+      if (phase === 'busy') throw new ControlError('busy', false, 409, 'compacting');
+      return { threadId: ids.modern, turnId };
+    };
+    const request = await register();
+    try {
+      await until(() => held);
+      assert.equal((await stop(turnId)).status, 200);
+      const result = await receipt(request.requestId);
+      assert.equal(result.state, phase === 'probe' ? 'cancelled' : 'pending');
+    } finally {
+      release();
+    }
+    await until(async () => (await receipt(request.requestId)).state === (phase === 'accepted' ? 'succeeded' : 'cancelled'));
+    assert.equal(control.sends, phase === 'probe' ? 0 : phase === 'busy' ? 1 : 2);
+  }
+});
+
 test('Main Node retains an explicit dispatch rejection if the caller credentials change before the reply', async (t) => {
   const app = await setup(t);
   const main = await app.connect('fixture Main Node');

@@ -56,6 +56,8 @@ function fixture(t: TestContext, ownsTarget?: ConstructorParameters<typeof Manag
   const applied = new Map<string, MainNodeResumeInput>();
   const network = {
     online: true,
+    lookup: undefined as (() => Promise<void>) | undefined,
+    release: undefined as Promise<void> | undefined,
     response: 'sent' as 'sent' | 'queued' | 'lost_before' | 'lost_after' | 'unknown' | 'failed',
   };
   let revoked = false;
@@ -81,6 +83,7 @@ function fixture(t: TestContext, ownsTarget?: ConstructorParameters<typeof Manag
             });
             if (!authorize()) return status(401);
             if (method === 'GET') {
+              await network.lookup?.();
               const receipt = receipts.get(route.split('/').at(-1)!);
               return receipt ? status(200, receipt) : status(404);
             }
@@ -121,6 +124,7 @@ function fixture(t: TestContext, ownsTarget?: ConstructorParameters<typeof Manag
             applied.set(request.requestId, request);
             const receipt = { requestId: request.requestId, threadId: request.sessionId, state };
             receipts.set(request.requestId, receipt);
+            await network.release;
             return network.response === 'lost_after' ? status(503) : status(200, receipt);
           },
         }),
@@ -167,6 +171,13 @@ function fixture(t: TestContext, ownsTarget?: ConstructorParameters<typeof Manag
     block,
     main,
     status: (id: string) => managed.status(id),
+    interrupt: (turn = origin) => managed.stop(turn),
+    permits: (id: string) => managed.authorizeResume('main', origin.sessionId, id, identity.user.id),
+    report: (requestId: string, state: 'succeeded' | 'cancelled') => {
+      waits.recordDelivery('main', { requestId, sessionId: origin.sessionId, state,
+        ...(state === 'succeeded' && { turnId: randomUUID() }) });
+      waits.publish('main');
+    },
     revoke: () => {
       revoked = true;
     },
@@ -177,6 +188,97 @@ function fixture(t: TestContext, ownsTarget?: ConstructorParameters<typeof Manag
     },
   };
 }
+
+test('stop retires queued blockers and a pending final in one batch, including after restart', async (t) => {
+  const state = fixture(t);
+  state.network.response = 'queued';
+  state.register();
+  state.block('approval');
+  const blocker = await until(() => state.snapshot().resumes.find(({ state }) => state === 'queued'));
+  state.block('question', 'input');
+  state.event(0);
+  state.event(1);
+  assert.deepEqual(state.snapshot().resumes.map(({ state }) => state), ['queued', 'superseded', 'pending']);
+  state.interrupt({ ...state.origin, workspaceId: 'left' });
+  state.interrupt({ ...state.origin, sessionId: randomUUID() });
+  assert.ok(state.permits(blocker.requestId));
+  state.interrupt();
+  assert.equal(state.permits(blocker.requestId), false);
+  state.report(blocker.requestId, 'cancelled');
+  assert.equal(state.snapshot().resumes[0]?.error, 'user_stopped');
+  assert.equal(state.snapshot().error, 'user_stopped');
+  assert.ok(state.snapshot().resumes.every(({ state }) => state === 'superseded'));
+  await state.restart();
+  assert.deepEqual(state.register(), state.snapshot());
+  const late = state.register({ batchId: randomUUID() });
+  assert.equal('code' in late && late.code, 'CONFLICT');
+  state.origin.turnId = randomUUID();
+  state.network.response = 'sent';
+  const fresh = randomUUID();
+  state.register({ batchId: fresh });
+  await until(() => state.status(fresh)?.resumes.find(({ state }) => state === 'sent'));
+  assert.equal(state.submissions.length, 2);
+});
+
+test('stop wins over late delivery responses and waiting origins from earlier turns', async (t) => {
+  const state = fixture(t);
+  const waiting = randomUUID();
+  state.register({ batchId: waiting, requests: [state.input.requests[1]!] });
+  state.origin.turnId = randomUUID();
+  state.register({ requests: [state.input.requests[0]!] });
+  let release!: () => void;
+  state.network.release = new Promise<void>((resolve) => { release = resolve; });
+  state.network.response = 'queued';
+  state.event(0);
+  const request = await until(() => state.submissions[0]);
+  try {
+    assert.ok(state.permits(request.requestId));
+    state.interrupt();
+    assert.equal(state.permits(request.requestId), false);
+  } finally {
+    release();
+  }
+  await delay(0);
+  state.event(1);
+  await state.restart();
+  assert.equal(state.snapshot().resumes[0]?.state, 'superseded');
+  assert.equal(state.status(waiting)?.state, 'cancelled');
+  assert.deepEqual(state.status(waiting)?.resumes, []);
+  assert.equal(state.submissions.length, 1);
+  state.report(request.requestId, 'succeeded');
+  assert.equal(state.snapshot().resumes[0]?.state, 'sent');
+  assert.equal(state.snapshot().state, 'cancelled');
+  assert.equal(state.permits(request.requestId), false);
+});
+
+test('stop preserves a confirmed final delivery before the next queue poll', async (t) => {
+  const state = fixture(t);
+  state.network.response = 'queued';
+  state.event(0);
+  state.event(1);
+  state.register();
+  const final = await until(() => state.snapshot().resumes.find(({ state }) => state === 'queued'));
+  state.report(final.requestId, 'succeeded');
+  state.interrupt({ ...state.origin, turnId: randomUUID() });
+  assert.equal(state.snapshot().state, 'ready');
+  assert.equal(state.snapshot().resumes[0]?.state, 'sent');
+  assert.equal(state.permits(final.requestId), false);
+});
+
+test('stop during receipt lookup prevents a late 404 from triggering a resume POST', async (t) => {
+  const state = fixture(t);
+  state.event(0);
+  state.event(1);
+  let release: (() => void) | undefined;
+  state.network.lookup = () => new Promise<void>((resolve) => { release = resolve; });
+  state.register();
+  const finishLookup = await until(() => release);
+  state.interrupt();
+  finishLookup();
+  await delay(0);
+  assert.equal(state.submissions.length, 0);
+  assert.equal(state.snapshot().error, 'user_stopped');
+});
 
 test('managed waiting follows the current owner of a confirmed child turn', async (t) => {
   let owned = false;

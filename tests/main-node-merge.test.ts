@@ -273,6 +273,8 @@ test('an unresolved managed batch follows the new manager and an admitted contin
     requestId: first.requestId, sessionId: recipientId, turnId: randomUUID(), state: 'succeeded',
   });
   transfer(recipientId, nextId);
+  managed.stop({ ...origin, sessionId: recipientId });
+  assert.equal(managed.status(batchId)?.state, 'waiting');
   const blockerRetries = submissions.length;
   response = 'sent';
   waits.recordOutcome(child.workspaceId, { ...child, status: 'completed', finishedAt: Date.now() });
@@ -280,6 +282,13 @@ test('an unresolved managed batch follows the new manager and an admitted contin
   const final = await eventually(() => submissions.find(({ requestId }) => requestId !== first.requestId));
   assert.equal(final.sessionId, nextId);
   assert.equal(submissions.filter(({ requestId }) => requestId === first.requestId).length, blockerRetries);
+  const transferred = randomUUID();
+  managed.register({ batchId: transferred, requests: [{ workspaceId: child.workspaceId, requestId: child.requestId }], condition: 'all' }, origin);
+  managed.stop({ ...origin, sessionId: recipientId });
+  assert.equal(managed.status(transferred)?.state, 'ready');
+  managed.stop({ ...origin, sessionId: nextId });
+  assert.equal(managed.status(transferred)?.error, 'user_stopped');
+  assert.equal(managed.status(batchId)?.resumes.at(-1)?.state, 'sent');
   assert.deepEqual(managed.status(batchId)!.results.map(({ sessionId, turnId, status }) => ({ sessionId, turnId, status })),
     [{ sessionId: child.sessionId, turnId: child.turnId, status: 'completed' }]);
 });
