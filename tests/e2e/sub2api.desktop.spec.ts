@@ -139,9 +139,10 @@ test('Main Code keeps the redesigned overview and split headers reachable with c
       expect(await overview.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
       await desk.screenshot(info, `main-code-split-${width}-dark`);
       await create.click();
-      const composer = page.getByRole('dialog', { name: '新建主会话', exact: true });
+      const composer = page.getByRole('dialog', { name: '新建会话', exact: true });
       await expect(composer).toBeVisible();
-      await composer.getByRole('button', { name: '关闭新建主会话', exact: true }).click();
+      await expect(composer.getByRole('tab', { selected: true })).toContainText(workspaceName);
+      await composer.getByRole('button', { name: '关闭新建会话', exact: true }).click();
       await expect(create).toBeFocused();
       await summary.click();
       await expect(popup.getByRole('table', { name: '各订阅账号用量' })).toBeVisible();
@@ -169,7 +170,11 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
   local,
 }, info) => {
   const upstream = await sub2ApiFixture();
+  upstream.behavior.resets.set(41, { fiveHour: '2026-11-20T12:35:00Z', sevenDay: '2026-11-26T21:00:00Z' });
+  upstream.behavior.resets.set(46, { fiveHour: '2026-11-20T07:00:00Z', sevenDay: '2026-11-22T11:00:00Z' });
+  upstream.behavior.resets.set(43, { sevenDay: 'invalid' });
   try {
+    await page.clock.setFixedTime(new Date('2026-11-20T08:00:00Z'));
     await usage.open();
     await usage.configureSub2Api(upstream.baseUrl, sub2ApiAdminKey);
     await expect(usage.relayAdminKey).toHaveValue('');
@@ -183,6 +188,7 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
     const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
     const highest = popup.getByRole('radio', { name: '最高' });
+    const countdowns = summary.locator('.sub2api-reset');
     const plus = popup.getByRole('radio', { name: /#41/ });
     const preference = () => page.evaluate(() => Object.keys(localStorage)
       .filter((key) => key.startsWith('codex-monitor.sub2api.summary-account.'))
@@ -190,8 +196,11 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     const calls = upstream.calls.length;
     await summary.click();
     await expect(highest).toBeChecked();
+    await expect(countdowns).toHaveText(['4h 35m', '2d 3h']);
+    await expect(popup.getByRole('row').filter({ hasText: '最高' }).locator('.sub2api-reset')).toHaveText(['4h 35m', '2d 3h']);
     await popup.getByText('Codex Plus', { exact: true }).click();
     await expect(plus).toBeChecked();
+    await expect(countdowns).toHaveText(['4h 35m', '6d 13h']);
     await expect(summary).toContainText('Codex Plus');
     await expect(summary).toContainText('5 小时 18.5%');
     await expect(summary).toContainText('7 天 0%');
@@ -200,20 +209,25 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     await desk.screenshot(info, 'sub2api-selected');
     await page.reload();
     await expect(summary).toContainText('Codex Plus');
+    await expect(countdowns).toHaveText(['4h 35m', '6d 13h']);
     await summary.click();
     await expect(plus).toBeChecked();
     await desk.screenshot(info, 'sub2api-restored');
     await plus.press('ArrowDown');
     await expect(summary).toContainText('Codex backup');
+    await expect(countdowns).toHaveText(['–', '–']);
     await expect(summary).toContainText('5 小时 –');
     await expect(summary).toContainText('7 天 –');
     await popup.getByRole('radio', { name: /Claude subscription/ }).check();
+    await expect(countdowns).toHaveText(['–', '–']);
     await expect(summary).toContainText('5 小时 –');
     await expect(summary).toContainText('7 天 0%');
     await popup.getByRole('row').filter({ hasText: 'Claude OAuth' }).getByText('54%').click();
     await expect(summary).toContainText('5 小时 0%');
+    await expect(countdowns).toHaveText(['现在', '2d 3h']);
     await expect(summary).toContainText('7 天 54%');
     await highest.check();
+    await expect(countdowns).toHaveText(['4h 35m', '2d 3h']);
     await expect(summary).toContainText('最高');
     expect(await preference()).toEqual([]);
     await expect(summary).toContainText('5 小时 18.5%');
@@ -246,6 +260,8 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     await expect(summary).toBeInViewport({ ratio: 1 });
     await summary.click();
     await expect(plus).toBeChecked();
+    await expect(countdowns).toHaveText(['4h 35m', '6d 13h']);
+    expect(await overview.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
     await desk.screenshot(info, 'sub2api-split-761');
     await page.keyboard.press('Escape');
     await overview.getByRole('button', { name: '返回全览列表' }).click();
@@ -284,6 +300,52 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     await expect(summary).toContainText('7 天 54%');
     await page.reload();
     await expect(summary).toContainText('Claude OAuth');
+  } finally {
+    await upstream.close();
+  }
+});
+
+test('Sub2API reset countdown advances locally through a tie and expiry without a new request', async ({
+  signedIn: { browserPage: page, usage }, local,
+}, info) => {
+  const upstream = await sub2ApiFixture();
+  upstream.behavior.fiveHour = 0;
+  upstream.behavior.resets.set(41, { fiveHour: '2026-11-20T08:01:04Z' });
+  upstream.behavior.resets.set(46, { fiveHour: '2026-11-20T08:00:04Z', sevenDay: '2026-11-20T08:01:04Z' });
+  try {
+    await usage.open();
+    await usage.configureSub2Api(upstream.baseUrl, sub2ApiAdminKey);
+    await expect(usage.relayAdminKey).toHaveValue('');
+    await usage.closeSettings();
+    await expect(usage.subscriptionAccount('Codex Plus')).toContainText('0%');
+    const desk = new MainNodeShortcutsPage(page);
+    await page.clock.install({ time: new Date('2026-11-20T07:59:00Z') });
+    await page.goto('/main-node');
+    await desk.setMainProject(local.id);
+    await page.getByRole('button', { name: '全览', exact: true }).click();
+    const summary = page.getByRole('button', { name: 'Sub2API 用量', exact: true });
+    const popup = page.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
+    const resets = summary.locator('.sub2api-reset');
+    const row = popup.getByRole('row').filter({ hasText: 'Claude OAuth' });
+    await expect(summary).toContainText('最高');
+    await page.clock.pauseAt(new Date('2026-11-20T08:00:00Z'));
+    const reread = page.waitForResponse((response) => response.url().endsWith('/api/sub2api/summary'));
+    await summary.click();
+    await reread;
+    await expect(resets).toHaveText(['1m', '2m']);
+    await expect(row.locator('.sub2api-reset')).toHaveText(['1m', '2m']);
+    await desk.screenshot(info, 'sub2api-before-expiry');
+    const calls = upstream.calls.length;
+    const requests: string[] = [];
+    page.on('request', (request) => {
+      if (request.url().includes('/api/sub2api/')) requests.push(request.url());
+    });
+    await page.clock.runFor(4001);
+    await expect(resets).toHaveText(['现在', '1m']);
+    await expect(row.locator('.sub2api-reset')).toHaveText(['现在', '1m']);
+    await desk.screenshot(info, 'sub2api-after-expiry');
+    expect(requests).toEqual([]);
+    expect(upstream.calls.length).toBe(calls);
   } finally {
     await upstream.close();
   }

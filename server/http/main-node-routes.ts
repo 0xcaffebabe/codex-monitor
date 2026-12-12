@@ -23,7 +23,7 @@ function requestSignal(res: Response) {
 export function installMainNodeRoutes(
   app: Express,
   auth: WorkspaceAuth,
-  gateway: Pick<WorkspaceGateway, 'list' | 'requestJson'>,
+  gateway: Pick<WorkspaceGateway, 'list' | 'requestJson' | 'overviewProgress'>,
   mainNode: MainNodeStore,
   overview: MainNodeOverviewServices,
 ) {

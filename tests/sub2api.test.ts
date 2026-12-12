@@ -8,7 +8,7 @@ import { once } from 'node:events';
 import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMonitorServer } from '../server/server-app.js';
-import { sub2ApiOutputTps } from '../src/features/usage/sub2api-format.js';
+import { sub2ApiOutputTps, sub2ApiResetCountdown } from '../src/features/usage/sub2api-format.js';
 import type { Sub2ApiSummary } from '../src/sub2api-types.js';
 import {
   sub2ApiAdminKey,
@@ -131,6 +131,56 @@ async function until<T>(read: () => T | Promise<T>, condition: (value: T) => boo
   return result;
 }
 
+test('Sub2API countdown distinguishes unknown, expired and future resets', () => {
+  const now = Date.parse('2026-11-20T08:00:00Z');
+  for (const invalid of [undefined, null, 0, -1, NaN, Infinity]) {
+    assert.equal(sub2ApiResetCountdown(invalid, now), '–');
+  }
+  assert.equal(sub2ApiResetCountdown(now - 1, now), '现在');
+  assert.equal(sub2ApiResetCountdown(now, now), '现在');
+  assert.equal(sub2ApiResetCountdown(now + 1, now), '1m');
+  assert.equal(sub2ApiResetCountdown(now + 75 * 60_000, now), '1h 15m');
+  assert.equal(sub2ApiResetCountdown(now + 157 * 3600_000, now), '6d 13h');
+});
+
+test('Sub2API pairs each maximum with its reset and breaks ties by the earliest valid instant', async (t) => {
+  const upstream = await sub2ApiFixture();
+  t.after(() => upstream.close());
+  const monitor = await sub2ApiMonitor(t);
+  const early = '2026-11-20T17:00:00.123456789+08:00';
+  const late = '2026-11-20T12:00:00Z';
+  upstream.behavior.resets.set(41, { fiveHour: late, sevenDay: early });
+  upstream.behavior.resets.set(46, { fiveHour: early, sevenDay: late });
+  upstream.behavior.resets.set(43, { fiveHour: '2026-11-20T08:00:00Z' });
+  await monitor.save(upstream.baseUrl, sub2ApiAdminKey);
+  const initial = await until(monitor.summarize, (summary) => !!summary.collectedAt);
+  assert.deepEqual(initial.highest.resetAtMs, {
+    fiveHour: Date.parse(late),
+    sevenDay: Date.parse(late),
+  });
+  assert.equal(
+    initial.accounts.find(({ id }) => id === 46)?.resetAtMs.fiveHour,
+    Date.parse('2026-11-20T09:00:00.123Z'),
+  );
+  assert.equal(initial.accounts.find(({ id }) => id === 43)?.resetAtMs.sevenDay, null);
+
+  upstream.behavior.fiveHour = 0;
+  await monitor.refresh();
+  assert.equal((await monitor.summarize()).highest.resetAtMs.fiveHour, Date.parse(early));
+  upstream.behavior.resets.set(46, { fiveHour: 1234567890, sevenDay: '2026-02-30T00:00:00Z' });
+  await monitor.refresh();
+  const invalid = await monitor.summarize();
+  assert.deepEqual(invalid.highest, {
+    fiveHour: 0,
+    sevenDay: 54,
+    resetAtMs: { fiveHour: Date.parse(late), sevenDay: null },
+  });
+  assert.equal(invalid.accounts.find(({ id }) => id === 46)?.fiveHour, 0);
+  upstream.behavior.resets.set(41, { fiveHour: '2026-11-20T12:00:00', sevenDay: null });
+  await monitor.refresh();
+  assert.equal((await monitor.summarize()).highest.resetAtMs.fiveHour, null);
+});
+
 test('Sub2API admin usage reads one cached subscription snapshot and queries keys and calls live', async (t) => {
   const upstream = await sub2ApiFixture({ extraAccounts: 10, creditVariants: true });
   const first = sub2ApiGate();
@@ -210,7 +260,7 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
     configured: true,
     collectedAt: null,
     collectionError: null,
-    highest: { fiveHour: null, sevenDay: null },
+    highest: { fiveHour: null, sevenDay: null, resetAtMs: { fiveHour: null, sevenDay: null } },
     accounts: [],
   });
   assert.equal(upstream.calls.length, 1);
@@ -248,7 +298,14 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
   const summary = await monitor.summarize();
   assert.equal(summary.collectedAt, collectedAt);
   assert.equal(summary.accounts.length, 16);
-  assert.deepEqual(summary.highest, { fiveHour: 18.5, sevenDay: 54 });
+  assert.deepEqual(summary.highest, {
+    fiveHour: 18.5,
+    sevenDay: 54,
+    resetAtMs: {
+      fiveHour: Date.parse('2026-11-20T13:00:00Z'),
+      sevenDay: Date.parse('2026-11-24T04:00:00Z'),
+    },
+  });
   assert.deepEqual(await monitor.summarize(), summary);
   const pageTwo = await (await request('accounts?page=2')).json();
   assert.equal(pageTwo.items.length, 5);

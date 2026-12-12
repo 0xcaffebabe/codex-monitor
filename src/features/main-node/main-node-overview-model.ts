@@ -1,4 +1,5 @@
 import {
+  compareOverviewSessions,
   mainNodeOverviewTurnKey,
   mainNodeSessionPresentation,
   usesMainNodeSessionActivity,
@@ -6,7 +7,6 @@ import {
   type MainNodeOverviewBase,
   type MainNodeOverviewChild,
   type MainNodeOverviewFilter,
-  type MainNodeOverviewGroup,
   type MainNodeOverviewPage,
   type MainNodeOverviewProgress,
   type MainNodeOverviewWorkspace,
@@ -34,6 +34,7 @@ export function mainNodeOverviewPage(
   query: string,
   filter: MainNodeOverviewFilter,
   limit: number,
+  includeStandalone = true,
 ): MainNodeOverviewPage {
   const nodes = new Map(base.workspaces.map((node) => [node.id, node]));
   const parentName = nodes.get(target.workspaceId)?.name ?? undefined;
@@ -43,15 +44,26 @@ export function mainNodeOverviewPage(
     words.every((word) => values.some((value) => value?.toLowerCase().includes(word)));
   const counts: MainNodeOverviewPage['counts'] = { all: 0, pending: 0, running: 0, archived: 0 };
   let searchIncomplete = false;
-  const groups: MainNodeOverviewGroup[] = [];
+  const groups: MainNodeOverviewPage['groups'] = [];
+  const linked = new Set<string>();
+  function include(archived: boolean, active: boolean, pending: boolean) {
+    counts.all++;
+    if (pending) counts.pending++;
+    if (active) counts.running++;
+    if (archived) counts.archived++;
+    return filter === 'all' || (filter === 'pending' && pending) || (filter === 'running' && active) ||
+      (filter === 'archived' && archived);
+  }
 
   for (const { parent, links, blocker: reportedBlocker, ...associations } of base.groups) {
+    linked.add(`${target.workspaceId}:${parent.id}`);
     let managedWaiting = false;
     let runningCount = 0;
     let pendingCount = 0;
     let updatedAt = 0;
     const children = links.map((link): MainNodeOverviewChild => {
       const { workspaceId, sessionId, binding: linkedBinding } = link;
+      linked.add(`${workspaceId}:${sessionId}`);
       const node = nodes.get(workspaceId);
       const read = workspaces.get(workspaceId);
       const data = node?.online ? read?.value : undefined;
@@ -80,18 +92,13 @@ export function mainNodeOverviewPage(
     const blocker = source?.blockers[parent.id] ?? reportedBlocker;
     if (blocker) pendingCount++;
     const activity = { running: runningCount > 0, updatedAt: updatedAt || undefined };
-    const active = !parent.archived && mainNodeSessionPresentation(parent, activity).status === 'running';
+    const active = parent.executionState !== 'source-offline' && !parent.archived && mainNodeSessionPresentation(parent, activity).status === 'running';
     const matchedChild = children.some(({ matchesSearch }) => !!matchesSearch);
     if (words.length && (!associations.associationsComplete || children.some(({ target }) => target.state !== 'available')))
       searchIncomplete = true;
     if (!matchedChild && !matches([parent.title, parent.project, target.projectName, parentName, target.workspaceId])) continue;
 
-    counts.all++;
-    if (pendingCount) counts.pending++;
-    if (active) counts.running++;
-    if (parent.archived) counts.archived++;
-    if (groups.length >= limit || (filter === 'pending' && !pendingCount) || (filter === 'running' && !active) ||
-        (filter === 'archived' && !parent.archived)) continue;
+    if (!include(parent.archived, active, pendingCount > 0) || groups.length >= limit) continue;
     children.sort((a, b) =>
       Number(!!b.blocker) - Number(!!a.blocker) ||
       (mainNodeChildSession(b)?.updatedAt ?? 0) - (mainNodeChildSession(a)?.updatedAt ?? 0),
@@ -102,7 +109,26 @@ export function mainNodeOverviewPage(
       runningCount,
     });
   }
-  return { groups, counts, searchIncomplete };
+  if (includeStandalone) {
+    for (const { id, online, name } of nodes.values()) {
+      if (!name) continue;
+      const data = workspaces.get(id)?.value;
+      if (!data?.standalone) continue;
+      for (const session of data.standalone) {
+        const key = `${id}:${session.id}`;
+        if (linked.has(key) || !matches([session.title, session.project, id, name])) continue;
+        linked.add(key);
+        const blocker = session.archived || !online ? undefined : data.blockers[session.id];
+        if (include(session.archived, online && !session.archived && session.status === 'running', !!blocker))
+          groups.push({ session, workspaceName: name, workspaceId: id, blocker, offline: !online });
+      }
+    }
+    groups.sort((left, right) => compareOverviewSessions(
+      'parent' in left ? left.parent : left.session, 'parent' in right ? right.parent : right.session,
+    ) || ('workspaceId' in left ? left.workspaceId : target.workspaceId).localeCompare(
+      'workspaceId' in right ? right.workspaceId : target.workspaceId));
+  }
+  return { groups: groups.slice(0, limit), counts, searchIncomplete };
 }
 
 export type MainNodeChildFilter = 'running' | 'ended' | 'all';
@@ -110,7 +136,7 @@ export type MainNodeChildFilter = 'running' | 'ended' | 'all';
 export function matchesMainNodeChildFilter(child: MainNodeOverviewChild, filter: MainNodeChildFilter) {
   if (filter === 'all' || child.matchesSearch) return true;
   const status = mainNodeChildSession(child)?.status;
-  return filter === 'running' ? status === 'running' :
+  return filter === 'running' ? status === 'running' || (child.target.state === 'offline' && !!child.cachedProgress) :
     status === 'completed' || status === 'failed' || status === 'interrupted';
 }
 
@@ -125,12 +151,18 @@ export function withMainNodeOverviewProgress(
   source: string,
 ): MainNodeOverviewPage {
   return { ...page, groups: page.groups.map((group) => {
+    if ('session' in group) {
+      const summary = progress.get(group.workspaceId)?.value?.sessions?.[group.session.id];
+      return { ...group, progress: summary?.latestActivity, latestToolCall: overviewToolCall(summary) };
+    }
     const parent = progress.get(source)?.value?.parents[group.parent.id];
     return {
       ...group, progress: parent?.latestActivity, latestToolCall: overviewToolCall(parent),
       children: group.children.map((child) => {
         const { workspaceId, sessionId, target } = child;
         const sessionProgress = progress.get(workspaceId)?.value?.sessions?.[sessionId];
+        if (target.state === 'offline' || target.state === 'syncing' || target.state === 'unavailable')
+          return { ...child, cachedProgress: sessionProgress?.latestActivity };
         return target.state === 'available' && sessionProgress
           ? { ...child, target: { ...target, session: {
             ...target.session, ...sessionProgress, latestToolCall: overviewToolCall(sessionProgress),

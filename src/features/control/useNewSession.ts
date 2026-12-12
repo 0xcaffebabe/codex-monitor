@@ -18,35 +18,33 @@ export type NewSessionProps = {
 };
 export function useNewSession({
   fixedProjectId,
+  defaultProjectId,
   initialPath,
   online,
   user,
   workspaceId,
 }: Pick<NewSessionProps, 'initialPath' | 'user' | 'workspaceId'> & {
   fixedProjectId?: string;
+  defaultProjectId?: string;
   online: boolean;
 }) {
   const [projects, setProjects] = useState<Project[]>([]),
-    [projectChoice, setProjectChoice] = useState(''),
+    [projectChoice, setProjectChoice] = useState<Project>(),
     [error, setError] = useState(''),
     [loading, setLoading] = useState(true),
     [refresh, setRefresh] = useState(0);
   const [creationPermissions, setCreationPermissions] = useState(false);
   const [savedProject] = useState(() => readNewSessionPreference('project', user.id, workspaceId));
-  const preferredProject = projects.find((project) => project.id === (projectChoice || savedProject));
-  const selected =
-    fixedProjectId ??
-    ((projectChoice && preferredProject?.id) ||
-      projects.find((project) => project.path === initialPath)?.id ||
-      preferredProject?.id ||
-      projects[0]?.id ||
-      '');
+  const selected = fixedProjectId ?? projects.find((project) =>
+    project.id === projectChoice?.id && project.path === projectChoice.path)?.id ?? '';
   const [permissionMode, setPermission] = useState<SessionPermissionMode>(() => {
     const saved = readNewSessionPreference('permission', user.id, workspaceId);
     return sessionPermissionModes.find((mode) => mode === saved) ?? 'inherit';
   });
   function selectProject(id: string) {
-    setProjectChoice(id);
+    const project = projects.find((entry) => entry.id === id);
+    if (!project) return;
+    setProjectChoice(project);
     writeNewSessionPreference(id, 'project', user.id, workspaceId);
     writeNewSessionPreference(workspaceId, 'workspace', user.id);
   }
@@ -57,7 +55,12 @@ export function useNewSession({
   }
   const modelSettings = useModelSettings(online, 'new', refresh, workspaceId);
   useEffect(() => {
-    if (!online) return;
+    if (!online) {
+      setProjects([]);
+      setCreationPermissions(false);
+      setLoading(true);
+      return;
+    }
     let stopped = false;
     const controller = new AbortController();
     setLoading(true);
@@ -71,6 +74,12 @@ export function useNewSession({
       .then((result) => {
         if (stopped) return;
         setProjects(result.projects);
+        setProjectChoice((previous) => {
+          if (previous || fixedProjectId) return previous;
+          if (defaultProjectId) return result.projects.find(({ id }) => id === defaultProjectId);
+          return result.projects.find(({ path }) => path === initialPath) ??
+            result.projects.find(({ id }) => id === savedProject) ?? result.projects[0];
+        });
         setCreationPermissions(!!result.creationPermissions);
         if (!result.available) setError(result.reason || 'Codex 暂不可用');
       })
@@ -84,7 +93,7 @@ export function useNewSession({
       stopped = true;
       controller.abort();
     };
-  }, [online, refresh, workspaceId]);
+  }, [online, refresh, workspaceId, fixedProjectId, defaultProjectId, initialPath, savedProject]);
   return {
     projects,
     selected,

@@ -678,6 +678,21 @@ test('Main Node execution API enforces the configured source and obtains a scope
   assert.equal((await get(lookup.replace(target!.revision, randomUUID()))).status, 409);
   assert.equal((await get(lookup.replace(currentOverview.snapshot, randomUUID()))).status, 410);
   const workspace = await (await get(lookup)).json() as MainNodeOverviewWorkspace;
+  assert.deepEqual(new Set(workspace.standalone?.map(({ id }) => id)), new Set([ids.legacy, ids.archived, ids.outside]));
+  assert.ok(workspace.standalone?.find(({ id }) => id === ids.legacy)?.lastUserMessageAt);
+  const ordinaryProgress = (id: string) => fetch(url + workspaceRoute + '/progress', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + viewer.token },
+    body: JSON.stringify({ snapshot: currentOverview.snapshot, parents: [], standalone: [id] }),
+  });
+  for (const id of [ids.modern, ids.child, randomUUID()]) assert.equal((await ordinaryProgress(id)).status, 403);
+  assert.equal((await ordinaryProgress(ids.legacy)).status, 200);
+  const deniedList = t.mock.method(monitor.gateway, 'requestJson', (...args: Parameters<typeof forward>) =>
+    args[0] === to.workspace.id && args[3].startsWith('/api/sessions?')
+      ? Promise.resolve({ status: 403, body: {} }) : forward(...args),
+  );
+  assert.equal((await get(lookup)).status, 403);
+  deniedList.mock.restore();
+  assert.equal((await ordinaryProgress(ids.legacy)).status, 403);
   assert.equal(workspace.targets[ids.modern].state, 'available');
   assert.deepEqual(workspace.blockers, {});
   const key = mainNodeOverviewTurnKey(ids.modern, 'turn-1');
@@ -841,6 +856,8 @@ test('Main Node execution API enforces the configured source and obtains a scope
 
   workerClient = await start(worker, to, workerProject, 'created');
   await until(() => !!workerClient?.connected);
+  const restricted = await (await get(overviewRoute)).json() as MainNodeOverviewBase;
+  assert.deepEqual((await (await get(`${workspaceRoute}?snapshot=${restricted.snapshot}`)).json()).standalone, []);
   const hidden = (await (await get(executions)).json()) as MainNodeExecutions;
   assert.equal(hidden.state, 'available');
   assert.deepEqual(hidden.records[0]?.target, { state: 'missing-session' });

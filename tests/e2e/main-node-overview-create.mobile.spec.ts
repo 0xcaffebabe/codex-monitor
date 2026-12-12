@@ -34,7 +34,7 @@ for (const [width, height, pickTopics] of [[390, 844, false], [320, 720, true]] 
     await expect(overview.dialog.getByRole('button', { name: '分屏', exact: true })).toHaveCount(0);
     await overview.search.fill(localTitle);
     const create = overview.dialog.getByRole('button', { name: '新建会话', exact: true });
-    const form = page.getByRole('dialog', { name: '新建主会话', exact: true });
+    const form = page.getByRole('dialog', { name: '新建会话', exact: true });
     const url = page.url();
     await create.tap();
     await expect(form).toBeVisible();
@@ -42,7 +42,7 @@ for (const [width, height, pickTopics] of [[390, 844, false], [320, 720, true]] 
     expect(bounds.x).toBeGreaterThanOrEqual(0);
     expect(bounds.x + bounds.width).toBeLessThanOrEqual(width);
     await expectOverviewWidth(page, width);
-    await form.getByRole('button', { name: '关闭新建主会话' }).tap();
+    await form.getByRole('button', { name: '关闭新建会话' }).tap();
     await expect(create).toBeFocused();
     await expect(overview.search).toHaveValue(localTitle);
     await expect(page).toHaveURL(url);

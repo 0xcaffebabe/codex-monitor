@@ -28,6 +28,7 @@ import { WorkspaceStore } from './store.js';
 import { measureLatency, streamLatency, type LatencyPeer } from './latency.js';
 import { validId } from '../source/session.js';
 import { RecentSessionCache } from './recent-sessions.js';
+import { OverviewProgressCache } from './overview-progress.js';
 import { RECENT_SESSION_TTL_MS } from '../transport/recent-sessions.js';
 import type { NotificationService } from '../notifications/service.js';
 import type { NotificationPolicy } from '../notifications/events.js';
@@ -137,6 +138,7 @@ export class WorkspaceGateway {
   stopManaged?: (workspaceId: string, sessionId: string, turnId: string) => void;
   private peers = new Map<string, Peer>();
   private recentSessions = new RecentSessionCache();
+  readonly overviewProgress = new OverviewProgressCache();
   private clientUpdates = new Map<string, { id: string; startedAt: number; status: ClientUpdateStatus }>();
   private wss = new WebSocketServer({
     noServer: true,
@@ -167,6 +169,7 @@ export class WorkspaceGateway {
     this.timer.unref();
     this.authorizationTimer = setInterval(() => {
       this.recentSessions.expire(performance.now());
+      this.overviewProgress.expire(performance.now());
       for (const peer of this.peers.values())
         for (const [id, request] of peer.pending)
           if (!request.authorize()) this.unauthorized(peer, id, request);
@@ -1174,6 +1177,7 @@ export class WorkspaceGateway {
       if (id === 'local') return fail(res, 409, '本机工作空间密钥由一体启动配置管理');
       const key = this.store.rotate(id);
       if (!key) return fail(res, 404, '找不到工作空间');
+      this.overviewProgress.forgetWorkspace(id);
       this.disconnect(id);
       res.json({ key });
     });
@@ -1185,6 +1189,7 @@ export class WorkspaceGateway {
       const id = String(req.params.workspace);
       if (id === 'local') return fail(res, 409, '本机工作空间由一体启动配置管理');
       if (!this.store.remove(id)) return fail(res, 404, '找不到工作空间');
+      this.overviewProgress.forgetWorkspace(id);
       this.clientUpdates.delete(id);
       this.notifications.forgetWorkspace(id);
       this.disconnect(id);
@@ -1303,6 +1308,7 @@ export class WorkspaceGateway {
   close() {
     this.closed = true;
     this.recentSessions.clear();
+    this.overviewProgress.expire(Infinity);
     clearInterval(this.timer);
     clearInterval(this.authorizationTimer);
     for (const peer of this.peers.values()) {

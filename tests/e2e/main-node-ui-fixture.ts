@@ -247,9 +247,9 @@ export function checkMainNodeOverview(width: number, height: number) {
     await overview.getByRole('button', { name: '分屏', exact: true }).click();
     await expect(overview.locator('.running-overview-pane')).toHaveCount(0);
     await create.click();
-    const draft = page.getByRole('dialog', { name: '新建主会话', exact: true });
+    const draft = page.getByRole('dialog', { name: '新建会话', exact: true });
     await expect(draft).toBeVisible();
-    await draft.getByRole('button', { name: '关闭新建主会话' }).click();
+    await draft.getByRole('button', { name: '关闭新建会话' }).click();
     await expect(create).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(width);
   });

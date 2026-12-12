@@ -51,10 +51,9 @@ export function OverviewNewSession({
   );
 }
 
-export function OverviewNewSessionDialog({ dialogRef, title, fixed, onClose, children }: {
+export function OverviewNewSessionDialog({ dialogRef, title, onClose, children }: {
   dialogRef?: RefObject<HTMLDialogElement | null>;
   title: string;
-  fixed?: boolean;
   onClose: () => void;
   children: ReactNode;
 }) {
@@ -71,7 +70,6 @@ export function OverviewNewSessionDialog({ dialogRef, title, fixed, onClose, chi
     <dialog
       ref={dialog}
       className="overview-new-session"
-      data-fixed-project={fixed || undefined}
       aria-labelledby={heading}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;

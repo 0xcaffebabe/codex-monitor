@@ -85,6 +85,38 @@ function useQuery<T>(
   return { data: current?.data, error: busy ? undefined : current?.error, busy };
 }
 
+function useResetClock(data?: Sub2ApiSummary) {
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    if (!data?.collectedAt) return;
+    const resets = data.accounts.flatMap(({ resetAtMs }) => [
+      resetAtMs?.fiveHour,
+      resetAtMs?.sevenDay,
+    ]);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const tick = () => {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const current = Date.now();
+      setNow(current);
+      let next = Infinity;
+      for (const reset of resets) {
+        if (reset != null && reset > current) {
+          next = Math.min(next, (reset - current) % 60_000 || 60_000);
+        }
+      }
+      if (Number.isFinite(next)) timer = setTimeout(tick, next);
+    };
+    tick();
+    document.addEventListener('visibilitychange', tick);
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', tick);
+    };
+  }, [data]);
+  return now;
+}
+
 export function useSub2ApiSummary(configurationRevision: number, userId: string) {
   const storageKey = `codex-monitor.sub2api.summary-account.${userId}`;
   const [accountId, setAccountId] = useState(() => {
@@ -113,6 +145,7 @@ export function useSub2ApiSummary(configurationRevision: number, userId: string)
     pollAfter: summaryPollDelay,
   });
   const { data } = summary;
+  const now = useResetClock(data);
   const selected = data?.accounts.find((account) => String(account.id) === accountId);
   useEffect(() => {
     if (accountId === null || selected || !data?.collectedAt || data.collectionError) return;
@@ -126,6 +159,7 @@ export function useSub2ApiSummary(configurationRevision: number, userId: string)
   }, [accountId, selected, data, storageKey]);
   return {
     ...summary,
+    now,
     selected,
     selectAccount,
     saveFailed,

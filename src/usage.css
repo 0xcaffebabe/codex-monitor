@@ -423,6 +423,7 @@
 }
 .sub2api-summary .sub2api-summary-trigger {
   min-height: 36px;
+  padding-block: 2px;
   padding-inline: 8px;
   border: 1px solid var(--line);
   background: var(--surface);
@@ -450,7 +451,22 @@
 }
 .sub2api-summary-windows {
   display: flex;
-  gap: 2px 8px;
+  gap: 10px;
+  line-height: 1.15;
+  text-align: end;
+}
+.sub2api-short-period {
+  display: none;
+}
+.sub2api-summary-windows .sub2api-reset,
+.sub2api-summary-table .sub2api-reset {
+  display: block;
+  color: var(--muted);
+  font-size: 11px;
+  white-space: nowrap;
+}
+.sub2api-summary-windows .sub2api-reset {
+  margin-top: 1px;
 }
 .sub2api-summary-warning {
   color: var(--warning);
@@ -469,6 +485,7 @@
   width: 55%;
 }
 .sub2api-summary-table :is(th, td):not(:first-child) {
+  padding-inline-start: 3px;
   text-align: end;
 }
 .sub2api-summary-table tbody tr {
@@ -703,13 +720,46 @@
     padding: 13px 8px;
   }
   .sub2api-summary-windows {
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 0;
+    gap: 8px;
+  }
+  .sub2api-summary-windows .sub2api-reset {
+    margin-top: 0;
+  }
+  .sub2api-summary-trigger:has(.sub2api-summary-windows) .sub2api-summary-warning {
+    position: absolute;
+    inset: 1px 3px auto auto;
+    width: 12px;
+    height: 12px;
+  }
+  .sub2api-summary-trigger:has(.sub2api-summary-warning) .sub2api-summary-label {
+    padding-inline-end: 14px;
   }
   .sub2api-summary-panel .composer-popover-heading .icon-button {
     width: 44px;
     height: 44px;
+  }
+}
+@media (max-width: 380px) {
+  .sub2api-summary-windows {
+    font-size: 11px;
+    line-height: 1.1;
+    gap: 4px;
+  }
+  .sub2api-short-period { display: inline; }
+  .sub2api-period { display: none; }
+}
+@media (max-width: 350px) {
+  .main-node-overview-header:has(.sub2api-summary) .main-node-overview-title h2 {
+    font-size: 14px;
+  }
+  .main-node-overview-header .main-node-overview-tools:has(.sub2api-summary) {
+    gap: 0;
+  }
+  .main-node-overview-tools .sub2api-summary .sub2api-summary-trigger {
+    padding-inline: 3px;
+  }
+  .sub2api-summary-windows .sub2api-reset {
+    font-size: 10px;
   }
 }
 .usage-table-scroll {

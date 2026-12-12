@@ -159,6 +159,7 @@ export type MainNodeSession = import('./types').Session & {
 export type MainNodeOverviewFilter = 'all' | 'pending' | 'running' | 'archived';
 export type MainNodeOverviewBlocker = { kind: 'approval' | 'input'; reason?: string };
 export type MainNodeOverviewChild = Pick<MainNodeExecution, 'workspaceId' | 'sessionId' | 'workspaceName'> & {
+  cachedProgress?: MainNodeLatestActivity;
   target: MainNodeExecution['target'] | { state: 'syncing' };
   binding: MainNodeExecutionBinding;
   blocker?: MainNodeOverviewBlocker;
@@ -169,7 +170,7 @@ export type MainNodeOverviewLink = Pick<MainNodeOverviewChild, 'workspaceId' | '
   reportedBlocker?: MainNodeOverviewBlocker;
 };
 type MainNodeOverviewParent = {
-  parent: MainNodeSession;
+  parent: MainNodeSession & { lastUserMessageAt?: number };
   associationsComplete: boolean;
   unconfirmedDelivery: boolean;
   queuedDeliveries?: number;
@@ -181,7 +182,16 @@ export type MainNodeOverviewBase = {
   groups: (MainNodeOverviewParent & { links: MainNodeOverviewLink[] })[];
   workspaces: { id: string; name: string | null; online: boolean; lookupKey: string }[];
 };
+export type MainNodeOrdinarySession = Pick<import('./types').Session,
+  'id' | 'title' | 'project' | 'createdAt' | 'updatedAt' | 'status' | 'archived'> & { lastUserMessageAt?: number };
+
+export function compareOverviewSessions(left: MainNodeOrdinarySession, right: MainNodeOrdinarySession) {
+  return (right.lastUserMessageAt ?? right.createdAt) - (left.lastUserMessageAt ?? left.createdAt) ||
+    right.createdAt - left.createdAt || left.id.localeCompare(right.id);
+}
+
 export type MainNodeOverviewWorkspace = {
+  standalone?: MainNodeOrdinarySession[];
   targets: Record<string, MainNodeExecution['target']>;
   turns: Record<string, MainNodeExecutionTurn>;
   blockers: Record<string, MainNodeOverviewBlocker>;
@@ -205,8 +215,17 @@ export type MainNodeOverviewGroup = MainNodeOverviewParent & {
   progress?: MainNodeLatestActivity;
   latestToolCall?: MainNodeOverviewToolCall;
 };
+export type MainNodeStandaloneRow = {
+  offline?: boolean;
+  session: MainNodeOrdinarySession;
+  workspaceId: string;
+  workspaceName: string;
+  blocker?: MainNodeOverviewBlocker;
+  progress?: MainNodeLatestActivity;
+  latestToolCall?: MainNodeOverviewToolCall;
+};
 export type MainNodeOverviewPage = {
-  groups: MainNodeOverviewGroup[];
+  groups: (MainNodeOverviewGroup | MainNodeStandaloneRow)[];
   counts: Record<MainNodeOverviewFilter, number>;
   searchIncomplete: boolean;
 };

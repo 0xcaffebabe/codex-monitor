@@ -785,6 +785,21 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 由网关按连接并发探测，网页只开一条结果流。复跑相同用例首末 Ping 差不足 1 ms，随后加入 6.1 秒迟到、无回包、HTTP 接入超时、HTTP 504、断流、关闭、权限复核和 64 KiB 模拟发送积压回归。升级 Server 和网页即可使用新版测量；新版 Client 可额外上报调度及发送统计。见 [ADR-052](decisions.md#adr-052-工作空间延迟由网关并发测量并逐条返回)。
 - macOS 最终定向 `npm run check:quick`（`/private/tmp/codex-monitor-check-qylPjv`）通过构建、347 模块架构检查、44 项单元和接口、10 项桌面和手机 Chromium，1 项 Windows 条件跳过，墙钟 46.9 秒。另核对深色桌面与 320、390 CSS 像素慢响应布局。未跑全量、Windows、Linux、Safari、真机、海外或生产 WS 验证，未部署或重启服务。
 
+## G115 Sub2API 顶栏与账号弹窗重置倒计时
+
+- 核对上游 `account_usage_service.go` 的 `UsageProgress` 和现有采集投影。摘要读取 `five_hour.resets_at`、`seven_day.resets_at` 对应的快照时间，按 [ADR-048](decisions.md#adr-048-sub2api-订阅账号快照由-server-采集) 匹配各窗口最高值和并列时间。网页按本地时钟更新，不增加请求，不改变浏览器账号偏好、采集周期或 SQLite 格式。更新中心 Server 和网页即可，无需更新工作空间 Client。
+- 原目录首轮受并行修改的 `MainNodeStandaloneRow` 类型错误阻塞。基于 `9bdfbcf` 的临时源码快照复现 320 像素长名称时第二列越过按钮边框，收紧最窄档间距后，320 和 390 像素的按钮边界及触屏复验通过。未修改并行任务代码。
+- macOS 原目录最终定向 `npm run check:quick` 通过生产构建、348 模块架构检查、7 项单元及接口、15 项桌面和触屏 Chromium。覆盖并列与不同账号分档最高、带偏移及异常时间、无额外请求的倒计时推进和到期、账号选择与刷新恢复、1440/1120/761 像素桌面列表及分屏、320/390 像素触屏。报告和截图在 `/private/tmp/codex-monitor-check-iynuoe`。未跑全量、生产站点、Windows、Linux、Safari 或手机真机，未部署或重启真实服务。
+
+## G116 任务全览混排、进展回退与跨空间创建
+
+- 按 ADR-053 将授权普通会话和主组混排，按完整关联排除已关联会话。覆盖同 ID 跨空间、关联变更、跨页去重、筛选计数、搜索、主子树与详情。旧 Client 缺少用户消息时间时按创建时间排序。
+- 全览原先只读实时批量摘要，重连缺进展触发状态占位。网关现在缓存最后有效进展与原时间；隔离 Client 断线、重载、重连缺字段、空值、占位、504、新进展及主节点短时离线均已复验。另测无缓存、同名隔离、迟到、清理和容量。
+- 原入口复用工作空间与项目选择器，默认主项目保持原路由。覆盖同空间其他项目、异空间创建及回显、慢响应、自动和手动选择失效、离线禁用、附件与草稿。未向真实节点发送消息。
+- macOS 隔离 `npm run check:quick` 构建及 348 模块架构检查通过。首轮 320px 原断言假定两个主组均在首屏，改为检验混排后分别滚动可达；复跑 43 项单元及接口、44 项桌面和触屏 Chromium 全通过（`/private/tmp/codex-monitor-check-Q9A7X7`）。收紧项目校验后 12 项关联复验及 5 项共享创建回归通过（`/private/tmp/codex-monitor-check-ecKnVf`、`/private/tmp/codex-monitor-check-CKjEkG`）。未跑全量、真实海外链路、手机真机及其他平台，未部署或重启真实服务。
+
+- G115/G116 合并复核：普通行授权在连接复核后写入，列表拒绝访问时撤销原快照的普通行权限；迟到读取即使消息时间偏大也不覆盖较新请求的进展。Sub2API 桌面及触屏用例同步检查新建会话弹窗和默认空间。基于 `b703a6a` 的隔离 `npm run check:quick` 通过构建、348 模块架构检查、56 项单元及接口、52 项 Chromium（`/private/tmp/codex-monitor-check-EEROsI`）。未设置 `MONITOR_TEST_CODEX_CLI`，按约定跳过 1 项真实 App Server 集成测试。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

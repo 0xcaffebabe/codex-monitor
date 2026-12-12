@@ -1,3 +1,4 @@
+import { OverviewProgressCache } from '../server/workspaces/overview-progress.js';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
@@ -46,7 +47,8 @@ test('Main Node settings and submissions enforce administrator, current target a
   });
   let pauseDetail = false;
   let available = true;
-  const gateway: Pick<WorkspaceGateway, 'list' | 'requestJson'> = {
+  const gateway: Pick<WorkspaceGateway, 'list' | 'requestJson' | 'overviewProgress'> = {
+    overviewProgress: new OverviewProgressCache(),
     list: () => workspaces,
     async requestJson(workspaceId, authorize, method, route, body) {
       assert.equal(authorize()?.user.role, 'admin');

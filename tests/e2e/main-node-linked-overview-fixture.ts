@@ -40,7 +40,10 @@ export async function setupLinkedOverview(
 ) {
   const runner = await monitor.addWorkspace('mac-mini 构建节点', titles.running);
   const reviewer = await monitor.addWorkspace('审批节点', titles.approval);
-  const unrelated = await monitor.addWorkspace('未关联节点', titles.approval);
+  const unrelated = await monitor.addWorkspace('未关联节点', '整理验收清单');
+  runner.data.state.prepare('DELETE FROM threads WHERE id=?').run(ids.outside);
+  for (const node of [reviewer, unrelated]) node.data.state.prepare('DELETE FROM threads WHERE id<>?').run(ids.modern);
+  unrelated.data.hist.exec("UPDATE thread_turns SET status='completed', completed_at=started_at");
   const now = Date.now();
   const oldest = now - 14 * 86400000;
   const time = Math.floor(now / 1000);
@@ -260,6 +263,11 @@ export async function setupScrollableOverview(
   const first = runningSession(runner.data, '核对报告附件', now - 20000);
   const second = runningSession(runner.data, '预览导出报告', now - 30000);
   const above = runningSession(runner.data, '刷新最上方子会话', now - 40000);
+  runner.data.state.prepare('UPDATE threads SET archived=1 WHERE id IN (?,?)').run(added.id, above.id);
+  const activate = (parentId: string, childId: string) => {
+    link(parentId, childId);
+    runner.data.state.prepare('UPDATE threads SET archived=0 WHERE id=?').run(childId);
+  };
   const link = (parentId: string, childId: string) => appendExecutions(local.data.home, parentId,
     executionEvent(runner.id, { source: parentId, target: childId, at: now }));
   link(changed.id, first.id);
@@ -283,8 +291,8 @@ export async function setupScrollableOverview(
 
   return {
     overview, parents, changed, first, second, added, above,
-    addChild: () => link(changed.id, added.id),
-    addChildAbove: () => link(parents[0].id, above.id),
+    addChild: () => activate(changed.id, added.id),
+    addChildAbove: () => activate(parents[0].id, above.id),
     reorder: () => runner.data.state.prepare('UPDATE threads SET updated_at_ms=? WHERE id=?').run(Date.now() + 1000, second.id),
     complete: () => runner.data.hist.prepare("UPDATE thread_turns SET status='completed', completed_at=? WHERE thread_id=?")
       .run(Math.floor(Date.now() / 1000), first.id),
@@ -653,7 +661,7 @@ export async function verifyProgressiveOverview(
     await expect(slowStatus).toContainText('审批节点 · 同步中');
     await closeStatus();
     await expect(parent).toHaveCount(0);
-    await expect(overview.list.getByText('没有符合条件的主会话。')).toHaveCount(0);
+    await expect(overview.list.getByText('没有符合条件的会话。')).toHaveCount(0);
     gate.release();
     await expect(slow).toBeVisible();
     await expect(overview.filters.getByRole('button', { name: '全部 1', exact: true })).toBeVisible();
@@ -716,8 +724,9 @@ export async function verifyProgressiveOverview(
         await expect(slow).toHaveClass(/linked-overview-parent/);
         priorConfiguration.release();
         await expect.poll(() => priorConfiguration.completed).toBe(1);
-        await expect(parent).toHaveCount(0);
-        await expect(quick).toHaveCount(0);
+        await expect(parent).toHaveClass(/linked-overview-standalone/);
+        await expect(quick).toHaveClass(/linked-overview-standalone/);
+        await expect(overview.list.locator('.linked-overview-child')).toHaveCount(0);
         mark('old configuration response excluded after switching projects');
       } finally {
         priorConfiguration.release();

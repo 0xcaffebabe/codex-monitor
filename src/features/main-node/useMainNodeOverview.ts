@@ -16,8 +16,8 @@ import type { ExecutionSelection } from './useMainNodeExecutions';
 const pageSize = 20;
 const refreshInterval = 5000;
 
-type WorkspaceRequest = { key: string; parents?: string[] };
-type WorkspaceRead<T> = { value?: T; valueKey?: string; error?: string; busy?: boolean };
+type WorkspaceRequest = { key: string; parents?: string[]; standalone?: string[]; snapshot?: string };
+type WorkspaceRead<T> = { value?: T; valueKey?: string; snapshot?: string; error?: string; busy?: boolean };
 type WorkspaceSlot<T> = { request: WorkspaceRequest; read: WorkspaceRead<T>; pending?: AbortController };
 
 function discardCachedData(failure: unknown) {
@@ -28,12 +28,16 @@ function readWorkspace(url: string, snapshot: string, _request: WorkspaceRequest
   return api<MainNodeOverviewWorkspace>(url + '?snapshot=' + snapshot, { signal });
 }
 
-async function readProgress(url: string, snapshot: string, { parents = [] }: WorkspaceRequest, signal: AbortSignal) {
+async function readProgress(url: string, snapshot: string, request: WorkspaceRequest, signal: AbortSignal) {
   const result = { parents: {}, sessions: {} };
-  for (let offset = 0; offset < parents.length; offset += MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) {
+  const { parents = [], standalone = [] } = request;
+  const size = MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE;
+  for (let offset = 0; offset < parents.length + standalone.length; offset += size) {
+    const batch = standalone.slice(Math.max(0, offset - parents.length), Math.max(0, offset + size - parents.length));
     const part = await api<MainNodeOverviewProgress>(url + '/progress', {
       method: 'POST', signal,
-      body: JSON.stringify({ snapshot, parents: parents.slice(offset, offset + MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE) }),
+      body: JSON.stringify({ snapshot: request.snapshot ?? snapshot, parents: parents.slice(offset, offset + size),
+        standalone: batch.length ? batch : undefined }),
     });
     Object.assign(result.parents, part.parents);
     Object.assign(result.sessions, part.sessions);
@@ -65,8 +69,9 @@ function useOverviewWorkspaceReads<T>(
       publish();
       try {
         const signal = AbortSignal.any([current.signal, AbortSignal.timeout(10000)]);
-        const result = await fetchWorkspace(url + '/workspaces/' + encodeURIComponent(id), snapshot, slot.request, signal);
-        if (!current.signal.aborted) slot.read = { value: result, valueKey: slot.request.key };
+        const requestedSnapshot = snapshot;
+        const result = await fetchWorkspace(url + '/workspaces/' + encodeURIComponent(id), requestedSnapshot, slot.request, signal);
+        if (!current.signal.aborted) slot.read = { value: result, valueKey: slot.request.key, snapshot: requestedSnapshot };
       } catch (failure) {
         if (!current.signal.aborted) {
           const error = failure as Error;
@@ -112,7 +117,10 @@ function useOverviewWorkspaceReads<T>(
       if (removed) publish();
       for (const [id, wanted] of desired) {
         const previous = slots.get(id);
-        if (previous?.request.key === wanted.key) continue;
+        if (previous?.request.key === wanted.key) {
+          previous.request = wanted;
+          continue;
+        }
         previous?.pending?.abort();
         const slot = { request: wanted, read: { ...previous?.read, error: undefined } };
         slots.set(id, slot);
@@ -144,22 +152,32 @@ function useOverviewWorkspaceReads<T>(
 
 function visibleProgressRequests(
   page: MainNodeOverviewPage | undefined, source: string, workspaces: ReadonlyMap<string, WorkspaceRequest>,
+  reads: ReadonlyMap<string, WorkspaceRead<MainNodeOverviewWorkspace>>,
 ) {
-  const byWorkspace = new Map<string, { parents: Set<string>; sessions: Set<string> }>();
-  function add(workspaceId: string, parentId: string, session?: string) {
+  const byWorkspace = new Map<string, { parents: Set<string>; sessions: Set<string>; standalone: string[] }>();
+  function add(workspaceId: string, parentId: string | undefined, session?: string) {
     if (!workspaces.has(workspaceId)) return;
-    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set(), sessions: new Set() };
-    entry.parents.add(parentId);
-    if (session) entry.sessions.add(session);
+    const entry = byWorkspace.get(workspaceId) ?? { parents: new Set<string>(), sessions: new Set<string>(), standalone: [] as string[] };
+    if (parentId) entry.parents.add(parentId);
+    if (session && parentId) entry.sessions.add(session);
+    else if (session) entry.standalone.push(session);
     byWorkspace.set(workspaceId, entry);
   }
-  for (const { parent, children } of page?.groups ?? []) {
+  for (const row of page?.groups ?? []) {
+    if ('session' in row) {
+      if (reads.get(row.workspaceId)?.valueKey === workspaces.get(row.workspaceId)?.key)
+        add(row.workspaceId, undefined, row.session.id);
+      continue;
+    }
+    const { parent, children } = row;
     add(source, parent.id);
     for (const { workspaceId, sessionId } of children) add(workspaceId, parent.id, sessionId);
   }
   return new Map([...byWorkspace].map(([id, entry]) => {
     const parents = [...entry.parents].sort();
-    return [id, { key: JSON.stringify([parents, [...entry.sessions].sort()]), parents }];
+    const standalone = entry.standalone.sort();
+    const snapshot = standalone.length ? reads.get(id)?.snapshot : undefined;
+    return [id, { key: JSON.stringify([workspaces.get(id)?.key, parents, [...entry.sessions].sort(), standalone]), parents, standalone, snapshot }];
   }));
 }
 
@@ -173,7 +191,7 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
   const term = search.trim();
   const scope = JSON.stringify([target.revision, user.id, user.role, term, filter]);
   const url = `/api/main-node/${target.revision}/overview`;
-  const active = online && enabled && term === query;
+  const active = enabled && term === query;
 
   useEffect(() => {
     const timer = setTimeout(() => setQuery(term), 250);
@@ -214,29 +232,29 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
       document.removeEventListener('visibilitychange', whenVisible);
       refreshRef.current = () => {};
     };
-  }, [active, url, scope]);
+  }, [active, online, url, scope]);
 
   const current = read?.scope === scope ? read : undefined;
   const base = current?.base;
   const snapshot = active ? base?.snapshot : undefined;
   const workspaceRequests = useMemo(() => new Map(base?.workspaces
-    .filter((node) => node.online).map(({ id, lookupKey }) => [id, { key: lookupKey }])), [base]);
+    .filter((node) => node.name != null).map(({ id, lookupKey, online }) => [id, { key: `${online}:${lookupKey}` }])), [base]);
   const data = useOverviewWorkspaceReads(scope, url, snapshot, workspaceRequests, readWorkspace);
   const rows = useMemo(() => base && mainNodeOverviewPage(base, data.reads, target, query, filter, limit),
     [base, data.reads, target, query, filter, limit]);
-  const progressRequests = useMemo(() => visibleProgressRequests(rows, target.workspaceId, workspaceRequests),
-    [rows, target.workspaceId, workspaceRequests]);
+  const progressRequests = useMemo(() => visibleProgressRequests(rows, target.workspaceId, workspaceRequests, data.reads),
+    [rows, target.workspaceId, workspaceRequests, data.reads]);
   const progress = useOverviewWorkspaceReads(scope, url, snapshot, progressRequests, readProgress);
   const page = useMemo(() => rows && withMainNodeOverviewProgress(rows, progress.reads, target.workspaceId),
     [rows, progress.reads, target.workspaceId]);
 
   let syncing = false;
   let countsIncomplete = false;
-  const workspaceIssues = base?.workspaces.flatMap(({ id, name, online, lookupKey }) => {
+  const workspaceIssues = base?.workspaces.flatMap(({ id, name, online }) => {
     const summary = data.reads.get(id);
     const details = progress.reads.get(id);
     const failure = summary?.error ?? details?.error;
-    const summaryPending = online && !summary?.error && summary?.valueKey !== lookupKey;
+    const summaryPending = online && !summary?.error && summary?.valueKey !== workspaceRequests.get(id)?.key;
     const progressKey = progressRequests.get(id)?.key;
     countsIncomplete ||= !online || summaryPending || !!summary?.error;
     syncing ||= summaryPending;
@@ -255,8 +273,8 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
     findParentChildren: (id: string) => {
       const entry = base?.groups.find(({ parent }) => parent.id === id);
       if (!base || !entry) return;
-      const { groups } = mainNodeOverviewPage({ ...base, groups: [entry] }, data.reads, target, '', 'all', 1);
-      return groups[0]?.children;
+      const { groups } = mainNodeOverviewPage({ ...base, groups: [entry] }, data.reads, target, '', 'all', 1, false);
+      return groups[0] && 'parent' in groups[0] ? groups[0].children : undefined;
     },
     error: online ? current?.error : '主节点离线，暂无法更新会话。',
     busy: enabled && online && !current,
@@ -277,12 +295,12 @@ export function useMainNodeOverview(target: MainNodeTarget, user: User, online: 
       setFilter(value);
       setLimit(pageSize);
     },
-    loadMore: () => setLimit((value) => Math.min(100100, value + pageSize)),
+    loadMore: () => setLimit((value) => value + pageSize),
   };
 }
 
 export type OverviewSelection = Omit<ExecutionSelection, 'binding'> & {
-  parentId: string;
+  parentId?: string;
   execution?: Pick<ExecutionSelection, 'binding'>;
   focus?: { eventId: string };
 };

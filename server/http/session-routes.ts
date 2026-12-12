@@ -8,6 +8,7 @@ import { CodexSource } from '../source.js';
 import { validId } from '../source/session.js';
 import { sessionDetailQuery } from './session-detail-query.js';
 import { fail } from './access.js';
+import { OperationError, sendOperation } from './operation.js';
 
 export function installSessionRoutes(
   app: Express,
@@ -30,7 +31,7 @@ export function installSessionRoutes(
   approvals?: Pick<ApprovalControl, 'pendingThreadIds'>,
 ) {
   app.get('/api/overview', async (_req, res) => res.json(await source.overview()));
-  app.get('/api/sessions', async (req, res) => {
+  app.get('/api/sessions', sendOperation(async (req, signal) => {
     const parsed = z
       .object({
         q: z.string().max(200).optional(),
@@ -50,18 +51,20 @@ export function installSessionRoutes(
         archived: z.enum(['true', 'false', 'all']).optional(),
         subagents: z.enum(['true', 'false']).optional(),
         pendingApprovals: z.literal('true').optional(),
+        includeLastUserMessages: z.literal('1').optional(),
         sort: z.enum(['recent', 'running']).optional(),
         offset: z.coerce.number().int().min(0).max(100000).optional(),
         limit: z.coerce.number().int().min(1).max(100).optional(),
       })
       .strict()
       .safeParse(req.query);
-    if (!parsed.success) return fail(res, 400, '筛选参数无效');
-    const { pendingApprovals, ...query } = parsed.data;
-    res.json(await source.list(query,
+    if (!parsed.success) throw new OperationError('筛选参数无效', 400);
+    const { pendingApprovals, includeLastUserMessages, ...query } = parsed.data;
+    return source.list(query,
       pendingApprovals && req.identity?.user.role === 'admin' ? approvals?.pendingThreadIds() : undefined,
-    ));
-  });
+      includeLastUserMessages ? signal : undefined,
+    );
+  }));
   app.get('/api/sessions/:id', async (req, res) => {
     const id = String(req.params.id);
     if (!validId(id)) return fail(res, 400, '会话 ID 无效');

@@ -290,6 +290,10 @@
 .linked-overview-child-empty { color: var(--muted); }
 
 .linked-overview-parent .linked-overview-title { font-weight: 650; }
+.linked-overview-standalone .linked-overview-title { font-weight: 400; }
+.linked-overview-standalone[data-selected='false'] button.linked-overview-title:not(:hover, :focus-visible) {
+  color: color-mix(in srgb, var(--link) 52%, var(--muted));
+}
 .linked-overview-table [data-row-status] { background: var(--surface2); }
 .linked-overview-table [data-row-status='running'] { background: var(--success-bg); }
 .linked-overview-table :is(
@@ -307,7 +311,7 @@
   outline-offset: -2px;
 }
 
-.linked-overview-parent .linked-overview-name > div {
+:is(.linked-overview-parent, .linked-overview-standalone) .linked-overview-name > div {
   display: inline-block;
   width: calc(100% - 26px);
   vertical-align: middle;
@@ -551,11 +555,11 @@ button.linked-overview-title:hover { text-decoration: underline; }
     padding: 0;
     border: 0;
   }
-  .linked-overview-parent .linked-overview-name {
+  :is(.linked-overview-parent, .linked-overview-standalone) .linked-overview-name {
     display: flex;
     align-items: start;
   }
-  .linked-overview-parent .linked-overview-name > div { flex: 1; width: auto; min-width: 0; }
+  :is(.linked-overview-parent, .linked-overview-standalone) .linked-overview-name > div { flex: 1; width: auto; min-width: 0; }
   .linked-overview-expand,
   .linked-overview-expand-space { width: 22px; flex: none; }
   .linked-overview-title { min-height: 28px; }

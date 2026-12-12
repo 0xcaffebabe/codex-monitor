@@ -24,7 +24,7 @@ test('the Main Node overview create button opens a modal over the current list a
   const url = page.url();
   const create = overview.getByRole('button', { name: '新建会话', exact: true });
   await create.click();
-  const form = page.getByRole('dialog', { name: '新建主会话', exact: true });
+  const form = page.getByRole('dialog', { name: '新建会话', exact: true });
   if (await page.getByRole('link', { name: '新建主会话', exact: true }).isVisible())
     await page.getByRole('link', { name: '新建主会话', exact: true }).click();
   await expect(form).toBeVisible();
@@ -33,7 +33,7 @@ test('the Main Node overview create button opens a modal over the current list a
   const initialMemory = await openMemoryPicker(form);
   await expect(initialMemory.getByRole('checkbox')).toHaveCount(2);
   await initialMemory.getByRole('button', { name: '关闭选择记忆主题' }).click();
-  await form.getByRole('button', { name: '关闭新建主会话' }).click();
+  await form.getByRole('button', { name: '关闭新建会话' }).click();
   await expect(create).toBeFocused();
   await expect(page).toHaveURL(url);
   await expect(search).toHaveValue(localTitle);

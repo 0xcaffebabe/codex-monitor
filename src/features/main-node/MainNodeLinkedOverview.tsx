@@ -10,6 +10,7 @@ import {
   type MainNodeOverviewPage,
   type MainNodeOverviewToolCall,
   type MainNodeSession,
+  type MainNodeStandaloneRow,
   type MainNodeTarget,
 } from '../../control-types';
 import { date, relative, time, timeWithSeconds } from '../../shared/format';
@@ -35,6 +36,7 @@ import { useMainNodeOverview, useOverviewSelection, type OverviewSelection } fro
 import { useMainNodeRunningSessions } from './useMainNodeSessionList';
 
 type RunningList = ReturnType<typeof useMainNodeRunningSessions>;
+type ShowOrdinary = (workspace: ManagedWorkspace, id: string) => void;
 
 const filters: Record<MainNodeOverviewFilter, string> = {
   all: '全部', pending: '待处理', running: '进行中', archived: '已归档',
@@ -109,8 +111,8 @@ export function MainNodeLinkedOverview({
   linkedSession?: string;
   taskWatches: ReturnType<typeof useTaskWatches>;
   headerActions: ReactNode;
-  renderDialogs: (showTask: (task: RunningTask) => void) => ReactNode;
-  renderSplit: (selected: string | undefined, onSelectSession: (sessionId: string) => void) => ReactNode;
+  renderDialogs: (showTask: (task: RunningTask) => void, showOrdinary: ShowOrdinary) => ReactNode;
+  renderSplit: (selected: string | undefined, onSelectSession: (sessionId: string) => void, showOrdinary: ShowOrdinary) => ReactNode;
   split: boolean;
   onCreate?: () => void;
   onSplit?: () => void;
@@ -142,7 +144,7 @@ export function MainNodeLinkedOverview({
   useEffect(() => {
     if (!groups) return;
     setExpanded((previous) => {
-      const active = groups.filter(({ parent, children, active, pendingCount }) =>
+      const active = groups.filter((group) => 'parent' in group).filter(({ parent, children, active, pendingCount }) =>
         !(parent.id in previous) && children.length && !parent.archived && (active || pendingCount > 0),
       );
       return active.length ? { ...previous, ...Object.fromEntries(active.map(({ parent }) => [parent.id, true])) } : previous;
@@ -156,12 +158,15 @@ export function MainNodeLinkedOverview({
     }
   }, [selection]);
 
-  const selectedGroup = groups?.find(({ parent }) => parent.id === selection?.parentId);
-  const selectedParent = selection && (selectedGroup?.parent ?? list.findParent(selection.parentId) ??
-    (detailOnly && !split ? runningList.sessions.find(({ id }) => id === selection.parentId) : undefined));
+  const selectedGroup = groups?.find((group): group is MainNodeOverviewGroup =>
+    'parent' in group && group.parent.id === selection?.parentId);
+  const selectedStandalone = groups?.find((group): group is MainNodeStandaloneRow =>
+    'session' in group && !selection?.parentId && group.workspaceId === selection?.workspaceId && group.session.id === selection.sessionId);
+  const selectedParent = selection?.parentId ? (selectedGroup?.parent ?? list.findParent(selection.parentId) ??
+    (detailOnly && !split ? runningList.sessions.find(({ id }) => id === selection.parentId) : undefined)) : undefined;
   const selectedParentId = selection?.workspaceId === target.workspaceId && selection.sessionId === selection.parentId
     ? selection.parentId : undefined;
-  const selectedChild = selection && !selectedParentId
+  const selectedChild = selection?.parentId && !selectedParentId
     ? (selectedGroup?.children ?? list.findParentChildren(selection.parentId))?.find((child) =>
         child.workspaceId === selection.workspaceId && child.sessionId === selection.sessionId)
     : undefined;
@@ -184,9 +189,17 @@ export function MainNodeLinkedOverview({
       rowFocus.current = button ?? null;
       returnFocus.current = true;
     }
-    if (!mobile && (item.workspaceId !== target.workspaceId || item.sessionId !== item.parentId))
-      setExpanded((previous) => ({ ...previous, [item.parentId]: true }));
+    const { parentId } = item;
+    if (!mobile && parentId && (item.workspaceId !== target.workspaceId || item.sessionId !== parentId))
+      setExpanded((previous) => ({ ...previous, [parentId]: true }));
     select(item);
+  }
+  function showOrdinary(node: ManagedWorkspace, sessionId: string) {
+    list.setSearch('');
+    list.setFilter('all');
+    if (scroll.current) scroll.current.scrollTop = 0;
+    open({ workspaceId: node.id, workspaceName: node.name, sessionId });
+    list.refresh();
   }
 
   return (
@@ -256,10 +269,10 @@ export function MainNodeLinkedOverview({
                 </div>
               )}
               {list.busy && <p className="linked-overview-message" role="status">正在读取主会话…</p>}
-              {list.page && !groups?.length && !list.error && !list.page.searchIncomplete &&
+              {list.page && !groups?.length && !list.error && !list.syncing && !list.page.searchIncomplete &&
                 (!list.countsIncomplete || (list.filter !== 'pending' && list.filter !== 'running')) && (
                 <p className="linked-overview-message" role="status">
-                  {list.search.trim() || list.filter !== 'all' ? '没有符合条件的主会话。' : '此项目暂无主会话。'}
+                  {list.search.trim() || list.filter !== 'all' ? '没有符合条件的会话。' : '暂无会话。'}
                 </p>
               )}
               {!!groups?.length && (
@@ -271,6 +284,17 @@ export function MainNodeLinkedOverview({
                     </tr>
                   </thead>
                   {groups.map((group) => {
+                    if ('session' in group) {
+                      const { workspaceId, workspaceName, session } = group;
+                      return (
+                        <tbody key={`${workspaceId}:${session.id}`} role="rowgroup">
+                          <StandaloneRow row={group} selected={selectedStandalone === group}
+                            onOpen={(button, eventId) => open({
+                              workspaceId, workspaceName, sessionId: session.id, focus: eventId ? { eventId } : undefined,
+                            }, button)} />
+                        </tbody>
+                      );
+                    }
                     const { parent, children } = group;
                     const id = parent.id;
                     const openGroup = group.matchedChild || (expanded[id] ?? (!parent.archived && (group.active || group.pendingCount > 0)));
@@ -319,7 +343,7 @@ export function MainNodeLinkedOverview({
               )}
               {list.page && list.page.groups.length < list.page.counts[list.filter] && (
                 <footer className="linked-overview-pager">
-                  <span>已显示 {list.page.groups.length} / {list.page.counts[list.filter]} 组</span>
+                  <span>已显示 {list.page.groups.length} / {list.page.counts[list.filter]} 项</span>
                   <button type="button" className="secondary" onClick={list.loadMore}>加载更多</button>
                 </footer>
               )}
@@ -332,6 +356,7 @@ export function MainNodeLinkedOverview({
               selection={selection}
               target={target}
               child={selectedChild}
+              standalone={selectedStandalone}
               parent={!!selectedParentId}
               parentSummary={selectedParent}
               parentProgress={selectedGroup?.progress}
@@ -361,11 +386,11 @@ export function MainNodeLinkedOverview({
         </div>
       </div>
       {split
-        ? renderSplit(selection?.parentId, selectParent)
+        ? renderSplit(selection?.parentId, selectParent, showOrdinary)
         : renderDialogs(({ session }) => {
             selectParent(session.id);
             list.refresh();
-          })}
+          }, showOrdinary)}
     </dialog>
   );
 }
@@ -517,14 +542,15 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
     children.some(({ target }) => target.state === 'offline') ? { status: 'offline', label: targetStates.offline } :
     children.some(({ target }) => target.state !== 'available' && target.state !== 'syncing')
       ? { status: 'stale', label: '子会话状态待确认' } : undefined;
-  const state = parent.archived ? { status: 'archived', label: '已归档' } : group.active || group.blocker ? undefined :
+  const offline = parent.executionState === 'source-offline';
+  const state = offline ? { status: 'offline', label: '主节点离线' } : parent.archived ? { status: 'archived', label: '已归档' } : group.active || group.blocker ? undefined :
     deliveries[0] ?? (display.status === 'failed' || display.status === 'interrupted' ? undefined : relation);
   const status = group.active ? display.status : blockerStatus(group.blocker) ?? display.status;
   const rowStatus = state?.status ?? status;
-  const progress = group.managedWaiting ? '主轮次已结束，托管等待子会话' :
+  const progress = offline ? group.progress ?? '主节点离线' : group.managedWaiting ? '主轮次已结束，托管等待子会话' :
     group.blocker ? blockerReason(group.blocker) :
     deliveries.length ? group.progress || statusProgress[display.status] :
-    relation && state !== relation ? relation.label : group.progress || (relation ? '等待刷新执行记录' : statusProgress[display.status]);
+    group.progress || (relation && state !== relation ? relation.label : relation ? '等待刷新执行记录' : statusProgress[display.status]);
   const info = [
     links ? `${associationsComplete ? '' : '至少 '}${links} 个子会话` : associationsComplete && !failure && '无子会话',
     running ? `${running} 进行中` : '',
@@ -565,6 +591,33 @@ function ParentRow({ group, expanded, selected, onToggle, onOpen }: {
   );
 }
 
+function StandaloneRow({ row, selected, onOpen }: {
+  row: MainNodeStandaloneRow;
+  selected: boolean;
+  onOpen: (anchor: HTMLButtonElement, eventId?: string) => void;
+}) {
+  const { session, workspaceName, blocker, progress, latestToolCall } = row;
+  const location = session.project ? `${workspaceName} · ${session.project}` : workspaceName;
+  const status = row.offline ? 'offline' : session.archived ? 'archived' : blockerStatus(blocker) ?? session.status;
+  return (
+    <tr className="linked-overview-standalone" role="row" data-row-status={status} data-selected={selected}>
+      <td className="linked-overview-name" role="cell">
+        <span className="linked-overview-expand-space" />
+        <div>
+          <OverviewTitle title={session.title || '未命名会话'} updatedAt={session.updatedAt} selected={selected} onOpen={onOpen} />
+          <div className="linked-overview-meta">
+            {overviewStatus(session.status, row.offline ? targetStates.offline : session.archived ? '已归档' : undefined)}
+            {blocker && <span title={blockerReason(blocker)}>{overviewStatus(blockerStatus(blocker))}</span>}
+            <ToolCallButton call={latestToolCall} onOpen={onOpen} />
+            <span className="linked-overview-location" title={location}>{location}</span>
+          </div>
+        </div>
+      </td>
+      <ProgressCell progress={progress || (blocker ? blockerReason(blocker) : statusProgress[session.status])} />
+    </tr>
+  );
+}
+
 function ChildRow({ child, selected, onOpen }: {
   child: MainNodeOverviewChild;
   selected: boolean;
@@ -581,7 +634,7 @@ function ChildRow({ child, selected, onOpen }: {
   const rowStatus = session?.archived ? 'archived' :
     !status ? (target.state === 'offline' || target.state === 'missing-workspace' ? 'offline' : 'stale') :
     status === 'failed' ? status : pending ?? (waitingForDelivery ? 'waiting' : status);
-  const progress = session?.latestActivity || unavailable ||
+  const progress = session?.latestActivity || child.cachedProgress || unavailable ||
     (session ? statusProgress[session.status] : '等待同步会话状态');
   const { label: location } = childLocation(child);
   return (
@@ -603,10 +656,11 @@ function ChildRow({ child, selected, onOpen }: {
 }
 
 function MainNodeOverviewDetail({
-  selection, target, child, parent, parentSummary, parentProgress, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
+  selection, target, child, standalone, parent, parentSummary, parentProgress, headerLocations, online, enabled, mobile, topbar, mobileNavigation,
   user, canSend, composeUrl, taskWatches, onClose, onRefresh, onOpenChild, onOpenCurrent,
 }: {
   selection: OverviewSelection;
+  standalone?: MainNodeStandaloneRow;
   target: MainNodeTarget;
   child?: MainNodeOverviewChild;
   parent: boolean;
@@ -641,22 +695,23 @@ function MainNodeOverviewDetail({
   const page = outside ? undefined : detail.page;
   const transferred = !!parentSummary?.managingSessionId;
   const scope = executionDetailScope(binding, page, transferred);
-  const canHandle = (parent || !!child) && scope.canHandle;
+  const ordinary = !selection.parentId;
+  const canHandle = (ordinary || parent || !!child) && scope.canHandle;
   const interaction = useExecutionInteraction(workspaceId, sessionId,
     online && enabled && user.role === 'admin' && canHandle);
   const childSession = child && mainNodeChildSession(child);
-  const summary = parent ? parentSummary : childSession;
+  const summary = ordinary ? page?.session ?? standalone?.session : parent ? parentSummary : childSession;
   const title = summary?.title || (summary ? '未命名会话' : `${parent ? '主会话' : '目标会话'} ${sessionId.slice(0, 8)}`);
   const turnActivity = binding?.state === 'turn' ? binding.activity : undefined;
   const progress = execution ? turnActivity?.latestActivity :
-    parent ? parentProgress : childSession?.latestActivity;
+    parent ? parentProgress : standalone?.progress ?? childSession?.latestActivity;
   const parentActivity = parent ? page?.session ?? parentSummary : undefined;
   const summaryActivity = execution ? turnActivity : summary;
   const displayActivity = parentActivity ? mainNodeSessionPresentation(parentActivity, parentSummary?.executionActivity) :
     scope.display ?? (!page && summaryActivity
       ? { status: summaryActivity.status, updatedAt: summaryActivity.updatedAt ?? 0 } : undefined);
   let readOnlyReason: string | undefined;
-  if (!parent) {
+  if (!parent && !ordinary) {
     if (transferred) readOnlyReason = transferredExecutionReason;
     else if (!child) readOnlyReason = '子会话关联待确认，此处的记录为只读。';
     else if (execution) readOnlyReason = scope.readOnlyReason;
@@ -704,7 +759,7 @@ function MainNodeOverviewDetail({
         } : undefined}
         showApprovals={enabled && (parent || canHandle)}
         messageUrl={parent ? `${composeUrl}/${sessionId}/messages` : undefined}
-        draftKey={parent ? `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}` :
+        draftKey={ordinary ? undefined : parent ? `codex-monitor.main-node-overview-draft.${user.id}.${sessionId}` :
           `codex-monitor.execution-draft.${user.id}.${sessionId}`}
         taskWatch={taskWatches.forSession(workspaceId, sessionId, page?.session.archived)}
         loading={online && detail.detailBusy}

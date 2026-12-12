@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import {
+  compareOverviewSessions,
   mainNodeOverviewTurnKey,
   usesMainNodeSessionActivity,
   type MainNodeExecutionCount,
@@ -12,11 +13,13 @@ import {
   type MainNodeOverviewLink,
   type MainNodeOverviewProgress,
   type MainNodeOverviewWorkspace,
+  type MainNodeOrdinarySession,
   type MainNodeTarget,
 } from '../../src/control-types.js';
 import type { Session } from '../../src/types.js';
 import type { MainNodeOwnership } from '../main-node-merge.js';
 import type { WorkspaceTurn } from '../turn-waits/protocol.js';
+import type { WorkspaceGateway } from '../workspaces/gateway.js';
 import {
   confirmed, confirmedExecutionTurn, executionBinding, executionKey, groupExecutionDispatches, readExecutionTurns,
   turnKey, type ExecutionAddress, type ExecutionGateway, type Grant, type OverviewDispatch,
@@ -39,6 +42,7 @@ export type MainNodeOverviewServices = {
 };
 
 type WorkspaceScope = {
+  standalone?: Map<string, MainNodeOrdinarySession>;
   parents: Set<string>;
   sessions: Set<string>;
   sessionsByParent: Map<string, string[]>;
@@ -158,6 +162,7 @@ export function mainNodeOverviewBase({
     return {
       parent: {
         ...parent,
+        lastUserMessageAt: lastUserMessages[parent.id],
         executionState: bindings.state,
         executionCount: (associationsComplete && !deliveryFailure) || links.length
           ? { count: links.length, limited: !associationsComplete }
@@ -168,16 +173,18 @@ export function mainNodeOverviewBase({
       blocker: admin && parent.hasPendingApproval ? { kind: 'approval' } : undefined,
     };
   });
-  groups.sort(({ parent: a }, { parent: b }) =>
-    (lastUserMessages[b.id] ?? b.createdAt) - (lastUserMessages[a.id] ?? a.createdAt) ||
-    b.createdAt - a.createdAt || a.id.localeCompare(b.id),
-  );
+  groups.sort((left, right) => compareOverviewSessions(left.parent, right.parent));
 
   const nodes = new Map(workspaces.map((workspace) => [workspace.id, workspace]));
+  if (bindings.state === 'available') {
+    for (const { id } of workspaces) {
+      scopeFor(id).standalone = new Map();
+    }
+  }
   const associated = [...scope].map(([id, workspace]) => {
     const node = nodes.get(id);
     const lookupKey = createHash('sha256').update(JSON.stringify([
-      [...workspace.parents].sort(), [...workspace.sessions].sort(), [...workspace.turns.keys()].sort(),
+      [...workspace.parents].sort(), [...workspace.sessions].sort(), [...workspace.turns.keys()].sort(), !!workspace.standalone,
     ])).digest('base64url');
     return { id, name: node?.name ?? null, online: !!node?.online, lookupKey };
   });
@@ -207,7 +214,7 @@ async function readBlockers(
   const snapshot = interactionSnapshot.safeParse(response.body);
   if (!snapshot.success || authorize()?.user.role !== 'admin') return blockers;
   function add(sessionId: string, turnId: string | undefined, item: MainNodeOverviewBlocker) {
-    if (scope.parents.has(sessionId)) blockers[sessionId] = item;
+    if (scope.parents.has(sessionId) || scope.standalone) blockers[sessionId] = item;
     if (turnId) {
       const key = mainNodeOverviewTurnKey(sessionId, turnId);
       if (scope.turns.has(key)) blockers[key] = item;
@@ -243,12 +250,14 @@ function observedTurns(
 export async function readOverviewWorkspace(
   gateway: ExecutionGateway, authorize: Grant, workspaceId: string, scope: WorkspaceScope,
   signal: AbortSignal, summaries: ReadSummaries,
+  list: () => Promise<(MainNodeOrdinarySession & { hasPendingApproval?: true })[]>,
 ): Promise<MainNodeOverviewWorkspace> {
   const addresses: ExecutionAddress[] = [...scope.sessions].map((id) => [workspaceId, id]);
-  const [{ resolved, missing, upgrades, unavailable }, blockers, turns] = await Promise.all([
+  const [{ resolved, missing, upgrades, unavailable }, blockers, turns, candidates] = await Promise.all([
     summaries(addresses, signal),
     readBlockers(gateway, authorize, workspaceId, scope, signal),
     readExecutionTurns(gateway, authorize, scope.turns.values(), signal, { strict: true }),
+    scope.standalone ? list() : undefined,
   ]);
   if (unavailable) throw new OperationError('暂时无法读取子会话摘要。', 503);
   const targets: MainNodeOverviewWorkspace['targets'] = {};
@@ -263,15 +272,30 @@ export async function readOverviewWorkspace(
     } };
     else targets[id] = { state: missing.has(key) ? 'missing-session' : 'unavailable' };
   }
-  return { targets, blockers, turns: observedTurns(scope.turns.values(), turns) };
+  const standalone = candidates?.filter(({ id }) => !scope.sessions.has(id) && !scope.parents.has(id)).map(({ hasPendingApproval, ...session }) => {
+    if (hasPendingApproval && authorize()?.user.role === 'admin') blockers[session.id] ??= { kind: 'approval' };
+    return session;
+  });
+  if (standalone) {
+    const visible = new Set(standalone.map(({ id }) => id));
+    for (const key of Object.keys(blockers)) {
+      if (!visible.has(key) && !scope.parents.has(key) && !scope.turns.has(key)) delete blockers[key];
+    }
+  }
+  return { targets, blockers, standalone, turns: observedTurns(scope.turns.values(), turns) };
 }
 
 export async function readOverviewProgress(
   workspaceId: string, scope: WorkspaceScope,
-  parents: string[], signal: AbortSignal, progress: ReadSummaries,
+  parents: string[], standalone: string[], signal: AbortSignal, progress: ReadSummaries,
+  cache: ReturnType<WorkspaceGateway['overviewProgress']['begin']>, confirm: () => void,
 ): Promise<MainNodeOverviewProgress> {
   const sourceParents = new Set<string>();
   const childSessions = new Set<string>();
+  for (const id of standalone) {
+    if (!scope.standalone?.has(id)) throw new OperationError('普通会话不在该工作空间的全览范围内。', 403);
+    childSessions.add(id);
+  }
   for (const id of new Set(parents)) {
     const sessions = scope.sessionsByParent.get(id);
     if (scope.parents.has(id)) sourceParents.add(id);
@@ -279,16 +303,26 @@ export async function readOverviewProgress(
     for (const session of sessions ?? []) childSessions.add(session);
   }
   const addresses: ExecutionAddress[] = [...new Set([...sourceParents, ...childSessions])].map((id) => [workspaceId, id]);
-  const { resolved, unavailable } = await progress(addresses, signal);
-  if (unavailable) throw new OperationError('暂时无法读取会话进展。', 503);
+  const { resolved, missing, unavailable } = await progress(addresses, signal);
+  confirm();
+  let recovered = false;
   const sessionProgress = (ids: Set<string>) => Object.fromEntries([...ids].flatMap((id) => {
-    const session = resolved.get(executionKey([workspaceId, id]));
-    if (!session) return [];
-    const { latestActivity, latestToolCall, latestProcess } = session;
+    const key = executionKey([workspaceId, id]);
+    const session = resolved.get(key);
+    if (missing.has(key)) {
+      cache.forget(id);
+      return [];
+    }
+    const latestActivity = cache.update(id, session?.latestActivity, scope.standalone?.get(id));
+    if (!session && !latestActivity) return [];
+    recovered ||= !!latestActivity;
+    const { latestToolCall, latestProcess } = session ?? {};
     return [[id, { latestActivity, latestToolCall, latestProcess }]];
   }));
-  return {
+  const result = {
     parents: sessionProgress(sourceParents),
     sessions: sessionProgress(childSessions),
   };
+  if ((unavailable || signal.aborted) && !recovered) throw new OperationError('暂时无法读取会话进展。', 503);
+  return result;
 }

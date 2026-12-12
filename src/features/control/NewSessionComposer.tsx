@@ -24,7 +24,7 @@ type FixedProjectProps = Pick<NewSessionProps, 'workspaceId' | 'onCreated'> & {
   draftKey: string;
 };
 
-export type NewSessionOptions = (Omit<NewSessionProps, 'user'> | FixedProjectProps) & {
+export type NewSessionOptions = ((Omit<NewSessionProps, 'user'> & { mainProject?: FixedProjectProps }) | FixedProjectProps) & {
   draftKey?: string;
 };
 
@@ -34,12 +34,11 @@ export function NewSessionComposer(props: NewSessionOptions & {
 }) {
   const { user, workspaceId, onCreated } = props;
   const hasPicker = 'workspaces' in props;
-  const fixed = hasPicker ? undefined : props;
+  const main = hasPicker ? props.mainProject : undefined;
   const workspace = hasPicker
     ? props.workspaces.find((item) => item.id === workspaceId)
     : props.workspace;
   const online = !!workspace?.online;
-  const available = online && (fixed?.enabled ?? true);
   const permissionHintId = useId();
   const {
     projects,
@@ -58,8 +57,11 @@ export function NewSessionComposer(props: NewSessionOptions & {
     workspaceId,
     online,
     initialPath: hasPicker ? props.initialPath : undefined,
-    fixedProjectId: fixed?.fixedProject.id,
+    fixedProjectId: hasPicker ? undefined : props.fixedProject.id,
+    defaultProjectId: main?.fixedProject.id,
   });
+  const fixed = hasPicker ? (main && (!selected || main.fixedProject.id === selected) ? main : undefined) : props;
+  const available = online && (fixed?.enabled ?? true);
   const project = projects.find(
     (item) => item.id === selected && (!fixed || item.path === fixed.fixedProject.path),
   );
@@ -92,7 +94,7 @@ export function NewSessionComposer(props: NewSessionOptions & {
     enabled: available && !loading && !!project && !error,
     label: '创建并发送',
     onAccepted: ({ threadId }) => {
-      if (threadId) onCreated(threadId);
+      if (threadId) (fixed?.onCreated ?? onCreated)(threadId);
     },
   };
   const form = usePromptForm(formProps);
@@ -111,6 +113,7 @@ export function NewSessionComposer(props: NewSessionOptions & {
           selected={selected}
           onProjectChange={selectProject}
           loading={loading}
+          locked={form.busy || form.uploadBusy || !!form.draft.requestId}
           error={error}
           onRetry={retry}
         />
@@ -122,7 +125,10 @@ export function NewSessionComposer(props: NewSessionOptions & {
             <RefreshCw size={13} />
           </button>
         </div>
-        {fixed && online && error && (
+        {hasPicker && online && !loading && !error && !!projects.length && !project && (
+          <p className="control-error" role="alert">所选项目不可用，请重新选择项目。</p>
+        )}
+        {!hasPicker && online && error && (
           <p className="control-error" role="alert">
             {error}
           </p>

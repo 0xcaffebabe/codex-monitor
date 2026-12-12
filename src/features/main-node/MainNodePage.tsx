@@ -380,13 +380,18 @@ function MainNodeWorkspace({
   const draftOptions = {
     target, workspace, activeSessions: list.activeSessions, user, canSend, composeUrl,
   };
-  function overviewDialogs(showTask: (task: RunningTask) => void) {
+  function overviewDialogs(showTask: (task: RunningTask) => void, showOrdinary: (node: ManagedWorkspace, id: string) => void) {
     return (
       <>
         {renderOverviewDialogs(showTask)}
         {creatingInOverview && admin && (
           <MainNodeDraft
             {...draftOptions}
+            picker={{ workspaces, onCreated: (node, id) => {
+              setCreatingInOverview(false);
+              setSplitRequested(false);
+              showOrdinary(node, id);
+            } }}
             onClose={() => setCreatingInOverview(false)}
             onCreated={(id) => {
               setCreatingInOverview(false);
@@ -520,7 +525,7 @@ function MainNodeWorkspace({
           renderDialogs={overviewDialogs}
           split={splitOverview}
           onSplit={mobile ? undefined : () => setSplitRequested(true)}
-          renderSplit={(current, onSelectSession) => (
+          renderSplit={(current, onSelectSession, showOrdinary) => (
             <MainNodeOverview
               user={user}
               target={target}
@@ -534,7 +539,7 @@ function MainNodeWorkspace({
               headerActions={overviewActions}
               onCreate={createInOverview}
               onReturn={() => setSplitRequested(false)}
-              renderDialogs={overviewDialogs}
+              renderDialogs={(showTask) => overviewDialogs(showTask, showOrdinary)}
               sessionList={
                 <Popover
                   label="主会话列表"
@@ -580,6 +585,7 @@ function MainNodeDraft({
   user,
   canSend,
   composeUrl,
+  picker,
   onClose,
   onCreated,
 }: {
@@ -589,10 +595,13 @@ function MainNodeDraft({
   user: User;
   canSend: boolean;
   composeUrl: string;
+  picker?: { workspaces: ManagedWorkspace[]; onCreated: (node: ManagedWorkspace, id: string) => void };
   onClose?: () => void;
   onCreated: (id: string) => void;
 }) {
   const mounted = useRef(false);
+  const [workspaceId, setWorkspaceId] = useState(target.workspaceId);
+  const selectedNode = picker?.workspaces.find(({ id }) => id === workspaceId);
   useEffect(() => {
     mounted.current = true;
     return () => {
@@ -610,9 +619,21 @@ function MainNodeDraft({
       if (mounted.current) onCreated(threadId);
     },
   };
-  return onClose ? (
-    <OverviewNewSessionDialog title="新建主会话" fixed onClose={onClose}>
-      <NewSessionComposer user={user} activeSessions={activeSessions} {...options} />
+  return onClose && picker ? (
+    <OverviewNewSessionDialog title="新建会话" onClose={onClose}>
+      <NewSessionComposer
+        key={workspaceId}
+        user={user}
+        workspaceId={workspaceId}
+        workspaces={picker.workspaces}
+        activeSessions={workspaceId === target.workspaceId ? activeSessions : undefined}
+        mainProject={workspaceId === target.workspaceId ? options : undefined}
+        draftKey={options.draftKey}
+        onWorkspaceChange={setWorkspaceId}
+        onCreated={(id) => {
+          if (mounted.current && selectedNode) picker.onCreated(selectedNode, id);
+        }}
+      />
     </OverviewNewSessionDialog>
   ) : (
     <NewSessionDetail

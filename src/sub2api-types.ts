@@ -55,7 +55,11 @@ export type Sub2ApiSnapshotStatus = {
 
 export type Sub2ApiAccountPage = Sub2ApiPage<Sub2ApiSubscriptionAccount> & Sub2ApiSnapshotStatus;
 
-export type Sub2ApiWindowUsage = { fiveHour: number | null; sevenDay: number | null };
+export type Sub2ApiWindowUsage = {
+  fiveHour: number | null;
+  sevenDay: number | null;
+  resetAtMs: Record<keyof typeof sub2ApiWindowLabels, number | null>;
+};
 
 export type Sub2ApiSummary = Sub2ApiSnapshotStatus & {
   configured: boolean;

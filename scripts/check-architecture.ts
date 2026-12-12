@@ -216,6 +216,8 @@ export function checkArchitecture(root = process.cwd()) {
         violations.push(`${location}: project memory reads and prompt composition belong to workspace control`);
       if (target === 'server/workspaces/recent-sessions.ts' && module.file !== 'server/workspaces/gateway.ts')
         violations.push(`${location}: recent session snapshots belong to the authenticated workspace gateway`);
+      if (target === 'server/workspaces/overview-progress.ts' && module.file !== 'server/workspaces/gateway.ts')
+        violations.push(`${location}: overview progress belongs to the authenticated workspace gateway`);
       if (target === 'server/workspaces/latency.ts' && module.file !== 'server/workspaces/gateway.ts')
         violations.push(`${location}: latency probes belong to the authenticated workspace gateway`);
       if (!target) continue;

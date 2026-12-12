@@ -25,7 +25,7 @@ const accountsPage = z.object({
 const progress = z.object({
   utilization: z.number().nullish(),
   utilization_unknown: z.boolean().optional(),
-  resets_at: z.string().nullish(),
+  resets_at: z.string().nullish().catch(null),
   window_stats: z.object({ requests: z.number(), tokens: z.number() }).nullish(),
 });
 const grokQuota = z.object({

@@ -1,5 +1,5 @@
 import { Check, Folder, Monitor } from 'lucide-react';
-import { useId, useState, type KeyboardEvent } from 'react';
+import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react';
 import type { Project } from '../../control-types';
 import type { NewSessionProps } from './useNewSession';
 
@@ -12,6 +12,7 @@ type NewSessionPickerProps = Pick<
   selected: string;
   onProjectChange: (id: string) => void;
   loading: boolean;
+  locked?: boolean;
   error: string;
   onRetry: () => void;
 };
@@ -25,10 +26,15 @@ export function NewSessionPicker({
   selected,
   onProjectChange,
   loading,
+  locked,
   error,
   onRetry,
 }: NewSessionPickerProps) {
   const id = useId();
+  const selectedTab = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    selectedTab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  }, [workspaceId]);
   const [focusedTab, setFocusedTab] = useState('');
   const tabStop =
     workspaces.find((workspace) => workspace.online && workspace.id === focusedTab)?.id ??
@@ -79,6 +85,7 @@ export function NewSessionPicker({
           {workspaces.map((workspace) => (
             <button
               key={workspace.id}
+              ref={workspace.id === workspaceId ? selectedTab : undefined}
               id={`${id}-workspace-${workspace.id}`}
               className="new-session-workspace-tab"
               type="button"
@@ -86,7 +93,7 @@ export function NewSessionPicker({
               aria-selected={workspace.id === workspaceId}
               aria-controls={`${id}-projects`}
               autoFocus={workspace.id === workspaceId && workspace.online}
-              disabled={!workspace.online}
+              disabled={!workspace.online || locked}
               tabIndex={workspace.id === tabStop ? 0 : -1}
               onFocus={() => setFocusedTab(workspace.id)}
               onClick={() => {
@@ -124,6 +131,7 @@ export function NewSessionPicker({
         ) : (
           <fieldset
             className="new-session-project-grid"
+            disabled={locked}
             role="radiogroup"
             aria-labelledby={`${id}-project-label`}
           >

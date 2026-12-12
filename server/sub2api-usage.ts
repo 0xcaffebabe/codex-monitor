@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { DatabaseSync, SQLOutputValue } from 'node:sqlite';
+import { z } from 'zod';
 import { sub2ApiWindowLabels } from '../src/sub2api-types.js';
 import type {
   Sub2ApiAccountPage,
@@ -7,12 +8,24 @@ import type {
   Sub2ApiSnapshotStatus,
   Sub2ApiSubscriptionAccount,
   Sub2ApiSummary,
+  Sub2ApiWindowUsage,
 } from '../src/sub2api-types.js';
 import { Sub2ApiClient, Sub2ApiError, type Sub2ApiConnection } from './sub2api.js';
 
 const accountTypes = ['oauth', 'setup-token'] as const;
 const pageSize = 10;
 const defaultIntervalMs = 5 * 60_000;
+const resetTimestamp = z.iso.datetime({ offset: true });
+
+function emptyWindows(): Sub2ApiWindowUsage {
+  return { fiveHour: null, sevenDay: null, resetAtMs: { fiveHour: null, sevenDay: null } };
+}
+
+function resetAtMs(value: string | null | undefined) {
+  const parsed = resetTimestamp.safeParse(value);
+  const timestamp = parsed.success ? Date.parse(parsed.data) : NaN;
+  return timestamp > 0 ? timestamp : null;
+}
 
 type ConfiguredConnection = Sub2ApiConnection & { generation: string };
 type Collection = {
@@ -167,7 +180,7 @@ export class Sub2ApiUsageCache {
 
   summary(): Sub2ApiSummary {
     const snapshot = this.snapshot();
-    const highest: Sub2ApiSummary['highest'] = { fiveHour: null, sevenDay: null };
+    const highest = emptyWindows();
     const accounts: Sub2ApiSummary['accounts'] = [];
     const seen = new Set<number>();
     for (const row of this.db
@@ -180,15 +193,24 @@ export class Sub2ApiUsageCache {
       const { id, name, platform, quotaUnavailable, quotas } = readAccount(row);
       if (seen.has(id)) continue;
       seen.add(id);
-      const windows = {
-        fiveHour:
-          quotas.find(({ label }) => label === sub2ApiWindowLabels.fiveHour)?.usedPercent ?? null,
-        sevenDay:
-          quotas.find(({ label }) => label === sub2ApiWindowLabels.sevenDay)?.usedPercent ?? null,
-      };
+      const windows = emptyWindows();
       for (const key of ['fiveHour', 'sevenDay'] as const) {
-        const usage = windows[key];
-        if (usage !== null && (highest[key] === null || usage > highest[key])) highest[key] = usage;
+        const quota = quotas.find(({ label }) => label === sub2ApiWindowLabels[key]);
+        const usage = quota?.usedPercent ?? null;
+        const reset = resetAtMs(quota?.resetsAt);
+        windows[key] = usage;
+        windows.resetAtMs[key] = reset;
+        if (usage === null) continue;
+        const best = highest[key];
+        const earliest = highest.resetAtMs[key];
+        if (
+          best === null ||
+          usage > best ||
+          (usage === best && reset !== null && (earliest === null || reset < earliest))
+        ) {
+          highest[key] = usage;
+          highest.resetAtMs[key] = reset;
+        }
       }
       accounts.push({ id, name, platform, quotaUnavailable, ...windows });
     }

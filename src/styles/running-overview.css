@@ -469,15 +469,8 @@
 
 .overview-new-session[open] {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: auto auto minmax(70px, 1fr) auto;
-}
-
-.overview-new-session[data-fixed-project][open] {
-  grid-template-rows: auto minmax(0, 1fr);
-}
-
-.overview-new-session[data-fixed-project] > .new-session-composer {
-  overflow-y: auto;
 }
 
 .overview-new-session .overview-compose-header {

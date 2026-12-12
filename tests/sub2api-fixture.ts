@@ -22,24 +22,31 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
     redirect: false,
     failBatch: false,
     fiveHour: 18.5,
+    resets: new Map<number, { fiveHour?: string | number | null; sevenDay?: string | null }>(),
     accountName: 'Codex Plus',
     omitAccount: false,
     holdAccounts: undefined as Promise<void> | undefined,
   };
-  const createQuota = (utilization: number, utilizationUnknown = false, sevenDay = 0) => ({
-    updated_at: '2026-11-20T08:00:00Z',
-    five_hour: {
-      utilization,
-      utilization_unknown: utilizationUnknown,
-      resets_at: '2026-11-20T13:00:00Z',
-      window_stats: { requests: 178, tokens: 9_354_344 },
-    },
-    seven_day: {
-      utilization: sevenDay,
-      resets_at: '2026-11-24T04:00:00Z',
-      window_stats: { requests: 19_548, tokens: 2_530_953_480 },
-    },
-  });
+  const createQuota = (id: number) => {
+    const resets = behavior.resets.get(id) ?? {
+      fiveHour: '2026-11-20T13:00:00Z',
+      sevenDay: '2026-11-24T04:00:00Z',
+    };
+    return {
+      updated_at: '2026-11-20T08:00:00Z',
+      five_hour: {
+        utilization: id === 41 ? behavior.fiveHour : 0,
+        utilization_unknown: id === 43,
+        resets_at: resets.fiveHour,
+        window_stats: { requests: 178, tokens: 9_354_344 },
+      },
+      seven_day: {
+        utilization: id === 46 ? 54 : 0,
+        resets_at: resets.sevenDay,
+        window_stats: { requests: 19_548, tokens: 2_530_953_480 },
+      },
+    };
+  };
   const account = {
     id: 41,
     name: 'Codex Plus',
@@ -152,12 +159,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
         for await (const chunk of req) body += chunk.toString();
         const { account_ids } = JSON.parse(body) as { account_ids: number[] };
         const usage = Object.fromEntries(
-          account_ids
-            .filter((id) => id !== 42)
-            .map((id) => [
-              id,
-              createQuota(id === 41 ? behavior.fiveHour : 0, id === 43, id === 46 ? 54 : 0),
-            ]),
+          account_ids.filter((id) => id !== 42).map((id) => [id, createQuota(id)]),
         );
         return json(200, {
           usage,
@@ -165,7 +167,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
         });
       }
       case '/accounts/41/usage':
-        return json(200, createQuota(behavior.fiveHour));
+        return json(200, createQuota(41));
       case '/openai/accounts/41/quota':
         if (behavior.rejectCredits) return json(403, { message: upstreamCredential });
         return json(200, {

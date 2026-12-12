@@ -28,6 +28,15 @@ test('architecture confines recent session snapshots to the authenticated gatewa
   assert.deepEqual(errors, ['server/source.ts:1: recent session snapshots belong to the authenticated workspace gateway']);
 });
 
+test('architecture confines overview progress to the authenticated gateway', () => {
+  const errors = inspect({
+    'server/workspaces/overview-progress.ts': 'export class OverviewProgressCache {}',
+    'server/workspaces/gateway.ts': 'import "./overview-progress.js";',
+    'server/client/connection.ts': 'import "../workspaces/overview-progress.js";',
+  });
+  assert.deepEqual(errors, ['server/client/connection.ts:1: overview progress belongs to the authenticated workspace gateway']);
+});
+
 test('architecture confines latency probes to the authenticated gateway', () => {
   const errors = inspect({
     'server/workspaces/latency.ts': 'export function streamLatency() {}',

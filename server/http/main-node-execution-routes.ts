@@ -19,6 +19,7 @@ import {
   type MainNodeExecutionProjects,
   type MainNodeExecutions,
   type MainNodeOverviewBase,
+  type MainNodeOrdinarySession,
   type MainNodeSession,
   type MainNodeTarget,
 } from '../../src/control-types.js';
@@ -28,6 +29,7 @@ import { ControlError } from '../control-error.js';
 import { managedBindings, managedDispatches, managedExecutionLinks } from '../main-node-merge-executions.js';
 import type { MainNodeOwnership } from '../main-node-merge.js';
 import type { CodexSource } from '../source.js';
+import type { WorkspaceGateway } from '../workspaces/gateway.js';
 import { validId } from '../source/session.js';
 import type { installAttentionRoute } from './attention-route.js';
 import {
@@ -178,8 +180,10 @@ const batchTarget = targetActivity.extend({
 const targetBatch = z.strictObject({ targets: z.record(validSessionId, batchTarget) });
 const overviewLookup = z.strictObject({ snapshot: z.uuid() });
 const overviewProgress = overviewLookup.extend({
-  parents: z.array(validSessionId).min(1).max(MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE),
-});
+  parents: z.array(validSessionId).max(MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE),
+  standalone: z.array(validSessionId).max(MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE).default([]),
+}).refine(({ parents, standalone }) => parents.length + standalone.length > 0 &&
+  parents.length + standalone.length <= MAIN_NODE_OVERVIEW_PROGRESS_BATCH_SIZE);
 const listQuery = z.strictObject({
   q: z.string().max(200).optional(),
   project: project.optional(),
@@ -192,6 +196,7 @@ const listQuery = z.strictObject({
 });
 const sourceList = z.object({
   total: z.number().int().nonnegative(),
+  lastUserMessages: sourceCounts.shape.lastUserMessages,
   sessions: z.array(z.object({
     id: validSessionId,
     title: z.string(),
@@ -206,10 +211,41 @@ const sourceList = z.object({
     status: sessionStatus,
     statusSource: z.string(),
     parentId: z.string().optional(),
+    subagent: z.boolean().optional(),
     latestTurn: z.string().optional(),
     hasPendingApproval: z.literal(true).optional(),
   }) satisfies z.ZodType<Session>).max(100),
 });
+
+async function readOrdinarySessions(gateway: ExecutionGateway, authorize: Grant, id: string, signal: AbortSignal, excludeProject?: string) {
+  const search = new URLSearchParams({
+    archived: 'all', subagents: 'false', sort: 'recent', limit: '100', includeLastUserMessages: '1',
+  });
+  const admin = authorize()?.user.role === 'admin';
+  if (admin) search.set('pendingApprovals', 'true');
+  const sessions = new Map<string, MainNodeOrdinarySession & { hasPendingApproval?: true }>();
+  for (let offset = 0; offset <= 100000; offset += 100) {
+    search.set('offset', String(offset));
+    const read = () => gateway.requestJson(id, authorize, 'GET', `/api/sessions?${search}`, undefined, signal);
+    let response = await read();
+    if (response.status === 400 && search.has('includeLastUserMessages')) {
+      search.delete('includeLastUserMessages');
+      response = await read();
+    }
+    const page = sourceList.safeParse(response.body);
+    if (response.status === 401 || response.status === 403)
+      throw new OperationError('无权读取普通会话。', response.status);
+    if (response.status !== 200 || !page.success) throw new OperationError('暂时无法读取普通会话。', 503);
+    for (const session of page.data.sessions) {
+      if (session.parentId || session.subagent || session.cwd === excludeProject) continue;
+      const { id, title, project, createdAt, updatedAt, status, archived, hasPendingApproval } = session;
+      sessions.set(id, { id, title, project, createdAt, updatedAt, status, archived,
+        lastUserMessageAt: page.data.lastUserMessages?.[id], hasPendingApproval: admin ? hasPendingApproval : undefined });
+    }
+    if (offset + 100 >= page.data.total) break;
+  }
+  return [...sessions.values()];
+}
 
 export function installWorkspaceExecutionRoutes(
   app: Express,
@@ -427,6 +463,8 @@ async function readExecutionTargets(
         response = await read();
       }
       if (mode === 'progress' && response.status !== 200) {
+        if (response.status === 401 || response.status === 403)
+          throw new OperationError('无权读取会话进展。', response.status);
         // Older Clients can lack the batch progress route.
         unavailable ||= response.status !== 404 && response.status !== 400;
         return;
@@ -542,16 +580,18 @@ function mergeDispatches(links: MainNodeExecutionLink[], dispatches: OverviewDis
 export function installMainNodeExecutionRoute(
   app: Express,
   auth: Pick<WorkspaceAuth, 'authenticate'>,
-  gateway: ExecutionGateway,
+  gateway: ExecutionGateway & Pick<WorkspaceGateway, 'overviewProgress'>,
   target: () => MainNodeTarget | null,
   overview: MainNodeOverviewServices,
 ) {
+  const progressCache = gateway.overviewProgress;
   type OverviewSnapshot = {
     expires: number;
     revision: string;
     device: string;
     role: 'admin' | 'viewer';
     scope: ReturnType<typeof mainNodeOverviewBase>['scope'];
+    base?: Omit<MainNodeOverviewBase, 'snapshot'>;
   };
   const overviewSnapshots = new Map<string, OverviewSnapshot>();
 
@@ -758,7 +798,7 @@ export function installMainNodeExecutionRoute(
       if (response.status !== 200 || !data.success)
         throw new OperationError('暂时无法读取主会话。', 503);
       for (const session of data.data.sessions) {
-        if (session.cwd === saved.projectPath && !session.parentId) candidates.set(session.id, session);
+        if (session.cwd === saved.projectPath && !session.parentId && !session.subagent) candidates.set(session.id, session);
       }
       if (offset + 100 >= data.data.total) break;
     }
@@ -815,6 +855,24 @@ export function installMainNodeExecutionRoute(
       const source = sourceForRevision(req, signal);
       const identity = source.authorize();
       if (!identity) throw new OperationError('登录已过期，请重新登录', 401);
+      const sourceNode = source.sourceWorkspace();
+      if (sourceNode && !sourceNode.online) {
+        const previous = [...overviewSnapshots].reverse().find(([, entry]) => entry.base && entry.expires > Date.now() &&
+          entry.device === identity.sessionId && entry.role === identity.user.role && entry.revision === source.saved.revision);
+        if (!previous) throw new OperationError('主节点离线。', 503);
+        const [snapshot, entry] = previous;
+        const cache = progressCache.begin(JSON.stringify([entry.device, entry.role, entry.revision]), sourceNode.id);
+        const nodes = new Map(gateway.list(false).map((node) => [node.id, node]));
+        const groups = entry.base!.groups.filter(({ parent }) => cache.read(parent.id)).map(({ parent, links }) => ({
+          parent: { ...parent, status: 'stale' as const, hasPendingApproval: undefined, executionState: 'source-offline' as const },
+          associationsComplete: false, unconfirmedDelivery: false,
+          links: links.map(({ workspaceId, sessionId, binding }) => ({ workspaceId, sessionId, binding })),
+        }));
+        if (!groups.length) throw new OperationError('主节点离线。', 503);
+        return { snapshot, groups, workspaces: entry.base!.workspaces.map(({ id, lookupKey }) => ({
+          id, lookupKey, name: nodes.get(id)?.name ?? null, online: !!nodes.get(id)?.online,
+        })) };
+      }
       const parents = await readParents(source, signal, { archived: 'all', pendingApprovals: 'true' });
       const ids = parents.map(({ id }) => id);
       if (!ids.length) {
@@ -844,17 +902,18 @@ export function installMainNodeExecutionRoute(
       const now = Date.now();
       for (const [id, saved] of overviewSnapshots) {
         if (saved.expires <= now || saved.revision !== source.saved.revision) overviewSnapshots.delete(id);
+        else if (saved.device === identity.sessionId) saved.base = undefined;
       }
       if (overviewSnapshots.size >= 128) overviewSnapshots.delete(overviewSnapshots.keys().next().value!);
       const snapshot = randomUUID();
       overviewSnapshots.set(snapshot, {
-        expires: now + 30000, revision: source.saved.revision, device: identity.sessionId, role: identity.user.role, scope,
+        expires: now + 30000, revision: source.saved.revision, device: identity.sessionId, role: identity.user.role, scope, base,
       });
       return { ...base, snapshot };
     }),
   );
 
-  async function readOverviewSlice(req: Request, signal: AbortSignal, snapshotId: string, parents?: string[]) {
+  async function readOverviewSlice(req: Request, signal: AbortSignal, snapshotId: string, progress?: z.infer<typeof overviewProgress>) {
     const source = sourceForRevision(req, signal);
     const snapshot = overviewSnapshots.get(snapshotId);
     if (!snapshot || snapshot.expires <= Date.now() || snapshot.revision !== source.saved.revision)
@@ -872,23 +931,49 @@ export function installMainNodeExecutionRoute(
     const workspaceId = String(req.params.workspaceId);
     const scope = snapshot.scope.get(workspaceId);
     if (!scope) throw new OperationError('该工作空间不在全览范围内。', 403);
-    const online = () => gateway.list(false).some(({ id, online }) => id === workspaceId && online);
-    if (!online()) throw new OperationError('目标工作空间离线。', 503);
+    const node = () => gateway.list().find(({ id }) => id === workspaceId);
+    const current = node();
+    if (!current) throw new OperationError('目标工作空间不可用。', 403);
+    const cache = progressCache.begin(JSON.stringify([snapshot.device, snapshot.role, snapshot.revision]), workspaceId);
+    const confirmRead = () => {
+      confirm();
+      const latest = node();
+      if (!latest || latest.connectionId !== current.connectionId) throw new OperationError('工作空间连接已变更。', 409);
+    };
+    if (!current.online && !progress) {
+      const standalone = scope.standalone && cache.standalone().filter(({ id }) => !scope.sessions.has(id) && !scope.parents.has(id));
+      if (standalone) scope.standalone = new Map(standalone.map((session) => [session.id, session]));
+      return { targets: {}, blockers: {}, turns: {}, standalone };
+    }
     const timeout = AbortSignal.timeout(8000);
     const operation = new AbortController();
     const deadline = AbortSignal.any([signal, timeout, operation.signal]);
     try {
-      const result = parents
-        ? await readOverviewProgress(workspaceId, scope, parents, deadline,
-            (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'progress'))
-        : await readOverviewWorkspace(gateway, authorize, workspaceId, scope, deadline,
-            (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'summary'));
+      if (progress) {
+        return await readOverviewProgress(workspaceId, scope, progress.parents, progress.standalone, deadline,
+          (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'progress'), cache, confirmRead);
+      }
+      const result = await readOverviewWorkspace(gateway, authorize, workspaceId, scope, deadline,
+        (addresses, abort) => readExecutionTargets(gateway, authorize, addresses, abort, 'summary'),
+        () => readOrdinarySessions(gateway, authorize, workspaceId, deadline,
+          workspaceId === source.saved.workspaceId ? source.saved.projectPath : undefined));
       if (timeout.aborted) throw timeout.reason;
-      confirm();
-      if (!online()) throw new OperationError('目标工作空间离线。', 503);
+      confirmRead();
+      if (result.standalone) scope.standalone = new Map(result.standalone.map((session) => [session.id, session]));
+      for (const [id, target] of Object.entries(result.targets)) if (target.state === 'missing-session') cache.forget(id);
+      if (scope.standalone) {
+        for (const { id } of cache.standalone()) {
+          if (!scope.standalone.has(id) && !scope.sessions.has(id)) cache.forget(id);
+        }
+      }
       return result;
     } catch (error) {
       confirm();
+      if (!progress && error instanceof OperationError && [401, 403].includes(error.status)) {
+        scope.standalone?.clear();
+        for (const { id } of cache.standalone()) cache.forget(id);
+      }
+      if (error instanceof OperationError && [400, 401, 403, 409].includes(error.status)) throw error;
       if (timeout.aborted) throw new OperationError('工作空间读取超时。', 504);
       throw error;
     } finally {
@@ -905,7 +990,7 @@ export function installMainNodeExecutionRoute(
   app.post(overviewWorkspaceRoute + '/progress', sendOperation((req, signal) => {
     const input = overviewProgress.safeParse(req.body);
     if (!input.success) throw new OperationError('全览进展查询参数无效。', 400);
-    return readOverviewSlice(req, signal, input.data.snapshot, input.data.parents);
+    return readOverviewSlice(req, signal, input.data.snapshot, input.data);
   }));
 
   app.get(

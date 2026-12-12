@@ -187,7 +187,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   const parent = overview.row(titles.parent);
   const runner = overview.row(titles.running);
   const reviewer = overview.row(titles.approval);
-  await expect(overview.filters.getByRole('button', { name: '全部 108', exact: true })).toHaveAttribute('aria-pressed', 'true');
+  await expect(overview.filters.getByRole('button', { name: '全部 110', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect(overview.filters.getByRole('button', { name: '待处理 1', exact: true })).toBeVisible();
   await expect(overview.filters.getByRole('button', { name: '进行中 1', exact: true })).toBeVisible();
   await expect(overview.filters.getByRole('button', { name: '已归档 103', exact: true })).toBeVisible();
@@ -244,7 +244,7 @@ test('Main Node overview groups verified dispatches, opens real approvals and se
   await expect(undatedTool.locator('time')).toHaveCount(0);
   await expect(failed.locator('.linked-overview-name').getByText('投递失败', { exact: true })).toBeVisible();
   await expect(overview.row(titles.syncing).getByText('执行关联同步中', { exact: true })).toBeVisible();
-  await expect(overview.list.getByText('未关联节点', { exact: true })).toHaveCount(0);
+  await expect(overview.row('整理验收清单')).toContainText('未关联节点 · project');
   await expect(overview.detail).toHaveCount(0);
   expect(details).toEqual([]);
   expect(recordsRead).toEqual([]);
@@ -482,5 +482,5 @@ test('Main Node overview distinguishes loading, empty data and an unsuccessful r
   await expect(overview.list.getByRole('alert')).toContainText('暂时无法读取主会话。');
   await page.unroute(route);
   await overview.list.getByRole('button', { name: '重试' }).click();
-  await expect(overview.list.getByRole('status')).toHaveText('此项目暂无主会话。');
+  await expect(overview.list.getByRole('status')).toHaveText('暂无会话。');
 });

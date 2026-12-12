@@ -16,6 +16,9 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
   local.control.projects = async () => projects.map((entry) => ({ ...entry, name: projectName }));
   const upstream = await sub2ApiFixture();
   upstream.behavior.accountName = 'Codex Plus 给开发用的订阅账号';
+  upstream.behavior.resets.set(41, { fiveHour: '2026-11-20T12:35:00Z', sevenDay: '2026-11-26T21:00:00Z' });
+  upstream.behavior.resets.set(46, { fiveHour: '2026-11-20T07:00:00Z', sevenDay: '2026-11-22T11:00:00Z' });
+  await page.clock.setFixedTime(new Date('2026-11-20T08:00:00Z'));
   const browser = await page.context().newCDPSession(page);
   try {
     const desk = new MainNodeShortcutsPage(page);
@@ -83,9 +86,10 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
       expect(scopeBox!.x + scopeBox!.width).toBeLessThanOrEqual(createBox!.x);
       expect(createBox!.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height);
       await create.tap();
-      const composer = page.getByRole('dialog', { name: '新建主会话', exact: true });
+      const composer = page.getByRole('dialog', { name: '新建会话', exact: true });
       await expect(composer).toBeVisible();
-      await composer.getByRole('button', { name: '关闭新建主会话', exact: true }).tap();
+      await expect(composer.getByRole('tab', { selected: true })).toContainText(workspaceName);
+      await composer.getByRole('button', { name: '关闭新建会话', exact: true }).tap();
       await expect(create).toBeFocused();
 
       await toDark.tap();
@@ -105,12 +109,23 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
       await expect(summary).toContainText(upstream.behavior.accountName);
       await expect(summary).toContainText('5 小时 18.5%');
       await expect(summary).toContainText('7 天 0%');
+      await expect(summary.locator('.sub2api-reset')).toHaveText(['4h 35m', '6d 13h']);
+      await expect(popup.getByRole('row').filter({ hasText: 'Claude OAuth' }).locator('.sub2api-reset')).toHaveText(['现在', '2d 3h']);
+      const buttonBox = (await summary.boundingBox())!;
+      for (const reset of await summary.locator('.sub2api-reset').all()) {
+        await expect(reset).toBeInViewport({ ratio: 1 });
+        const box = (await reset.boundingBox())!;
+        expect(box.x).toBeGreaterThanOrEqual(buttonBox.x);
+        expect(box.x + box.width).toBeLessThanOrEqual(buttonBox.x + buttonBox.width);
+        expect(box.y + box.height).toBeLessThanOrEqual(buttonBox.y + buttonBox.height);
+      }
       for (const element of [header, summary, popup]) {
         expect(await element.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
       }
       await desk.screenshot(info, `sub2api-selected-${width}`);
       await popup.getByText('最高', { exact: true }).tap();
       await expect(summary).toContainText('7 天 54%');
+      await expect(summary.locator('.sub2api-reset')).toHaveText(['4h 35m', '2d 3h']);
       const [popupBox, closeBox] = await Promise.all([popup.boundingBox(), close.boundingBox()]);
       expect(closeBox!.height).toBeGreaterThanOrEqual(44);
       expect(popupBox!.x).toBeGreaterThanOrEqual(12);

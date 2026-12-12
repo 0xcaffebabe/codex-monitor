@@ -236,8 +236,9 @@ for (const width of [320, 390]) {
     const sessions = dock.getByRole('button', { name: '会话', exact: true });
     const children = dock.getByRole('button', { name: '子会话', exact: true });
     const back = detail.getByRole('button', { name: '返回任务全览', exact: true });
+    await expect(list.locator('.linked-overview-standalone').first()).toBeVisible();
+    await parentA.scrollIntoViewIfNeeded();
     await expect(parentA).toBeInViewport();
-    await expect(parentB).toBeInViewport();
     await expect(overview.getByRole('button', { name: '分屏', exact: true })).toHaveCount(0);
 
     await parentA.tap();
@@ -269,6 +270,8 @@ for (const width of [320, 390]) {
     await sessions.tap();
     await expect(parentA).toBeFocused();
 
+    await parentB.scrollIntoViewIfNeeded();
+    await expect(parentB).toBeInViewport();
     await parentB.tap();
     await expect(detail.getByText('旧版会话读取成功。', { exact: true })).toBeVisible();
     await expect(detail.getByRole('heading', { name: mainTitle, exact: true })).toHaveCount(0);

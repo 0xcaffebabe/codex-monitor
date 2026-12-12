@@ -67,8 +67,22 @@ export class CodexSource {
   overview() {
     return this.index.overview();
   }
-  list(query: Parameters<SessionIndex['list']>[0], pendingApprovals?: ReadonlySet<string>) {
-    return this.index.list(query, pendingApprovals);
+  async list(query: Parameters<SessionIndex['list']>[0], pendingApprovals?: ReadonlySet<string>, userTimeSignal?: AbortSignal) {
+    const page = await this.index.list(query, pendingApprovals);
+    if (!userTimeSignal) return page;
+    const lastUserMessages: Record<string, number> = {};
+    const sessions = await this.getMany(page.sessions.map(({ id }) => id));
+    for (let offset = 0; offset < sessions.length; offset += 8) {
+      userTimeSignal.throwIfAborted();
+      await Promise.all(sessions.slice(offset, offset + 8).map(async (session) => {
+        if (session.subagent || session.parentId) return;
+        const summary = await this.executionReader.summary(session, userTimeSignal, false, false).catch(() => null);
+        userTimeSignal.throwIfAborted();
+        const at = latestActivityTimestamp(summary?.lastUserMessageAt, historyUserMessageTime(this.databases, session));
+        if (at) lastUserMessages[session.id] = at;
+      }));
+    }
+    return { ...page, lastUserMessages };
   }
   attentionSessions(since: number) {
     return this.index.attentionSessions(since);

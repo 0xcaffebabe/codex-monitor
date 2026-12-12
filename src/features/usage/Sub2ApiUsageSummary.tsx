@@ -2,10 +2,16 @@ import { ChevronDown, Gauge, TriangleAlert } from 'lucide-react';
 import { useId } from 'react';
 import { Popover } from '../../shared/ui/Popover';
 import { sub2ApiWindowLabels, type Sub2ApiSummary } from '../../sub2api-types';
-import { sub2ApiCollectionMessage, sub2ApiPercent, sub2ApiTimestamp } from './sub2api-format';
+import {
+  sub2ApiCollectionMessage,
+  sub2ApiPercent,
+  sub2ApiResetCountdown,
+  sub2ApiTimestamp,
+} from './sub2api-format';
 import { useSub2ApiSummary } from './useSub2ApiUsage';
 
 const label = 'Sub2API 用量';
+const windows = ['fiveHour', 'sevenDay'] as const;
 
 function accountName(account: Sub2ApiSummary['accounts'][number]) {
   return account.name.trim() || `#${account.id}`;
@@ -13,21 +19,33 @@ function accountName(account: Sub2ApiSummary['accounts'][number]) {
 
 export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; userId: string }) {
   const group = useId();
-  const { data, error, reread, selected, selectAccount, saveFailed } = useSub2ApiSummary(
+  const { data, now, error, reread, selected, selectAccount, saveFailed } = useSub2ApiSummary(
     revision,
     userId,
   );
   if ((!data && !error) || data?.configured === false) return null;
-  const { fiveHour, sevenDay } = selected ?? data?.highest ?? { fiveHour: null, sevenDay: null };
+  const current = selected ?? data?.highest;
   const source = selected
     ? `${accountName(selected)}（${selected.platform} · #${selected.id}）`
     : '各窗口最高使用率';
-  const showWindows = !!data?.collectedAt;
+  const showWindows = !!data?.collectedAt && !!current;
   const failed = !!(data?.collectionError || error);
   const message = error || (data && sub2ApiCollectionMessage(data));
   const status = failed ? '采集异常' : '待采集';
-  const description = showWindows
-    ? `${source}。${sub2ApiWindowLabels.fiveHour} ${sub2ApiPercent(fiveHour)}，${sub2ApiWindowLabels.sevenDay} ${sub2ApiPercent(sevenDay)}${failed ? '，采集异常' : ''}`
+  const readings = showWindows
+    ? windows.map((key) => {
+        const reset = sub2ApiResetCountdown(current.resetAtMs?.[key], now);
+        const percent = sub2ApiPercent(current[key], '–');
+        return {
+          key,
+          percent,
+          reset,
+          description: `${sub2ApiWindowLabels[key]} ${percent}，距重置 ${reset}`,
+        };
+      })
+    : null;
+  const description = readings
+    ? `${source}。${readings.map((reading) => reading.description).join('；')}${failed ? '，采集异常' : ''}`
     : status;
 
   return (
@@ -52,14 +70,18 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
                   <span>最高</span>
                 ) : null}
               </span>
-              {showWindows ? (
+              {readings ? (
                 <span className="sub2api-summary-windows">
-                  <span>
-                    {sub2ApiWindowLabels.fiveHour} <b>{sub2ApiPercent(fiveHour, '–')}</b>
-                  </span>
-                  <span>
-                    {sub2ApiWindowLabels.sevenDay} <b>{sub2ApiPercent(sevenDay, '–')}</b>
-                  </span>
+                  {readings.map(({ key, percent, reset }) => (
+                    <span key={key}>
+                      <span className="sub2api-short-period">
+                        {key === 'fiveHour' ? '5h' : '7d'}
+                      </span>
+                      <span className="sub2api-period">{sub2ApiWindowLabels[key]}</span>{' '}
+                      <b>{percent}</b>
+                      <small className="sub2api-reset">{reset}</small>
+                    </span>
+                  ))}
                 </span>
               ) : (
                 <span>{status}</span>
@@ -119,17 +141,25 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
                               />
                               <span>
                                 <strong>{account ? accountName(account) : '最高'}</strong>
-                                {account && (
+                                {account ? (
                                   <small>
                                     {account.platform} · #{account.id}
                                   </small>
+                                ) : (
+                                  <small>并列取最早重置</small>
                                 )}
                                 {account?.quotaUnavailable && <small>额度暂不可用</small>}
                               </span>
                             </label>
                           </td>
-                          <td>{sub2ApiPercent(usage.fiveHour, '–')}</td>
-                          <td>{sub2ApiPercent(usage.sevenDay, '–')}</td>
+                          {windows.map((key) => (
+                            <td key={key}>
+                              <span>{sub2ApiPercent(usage[key], '–')}</span>
+                              <small className="sub2api-reset">
+                                {sub2ApiResetCountdown(usage.resetAtMs?.[key], now)}
+                              </small>
+                            </td>
+                          ))}
                         </tr>
                       );
                     })}
