@@ -752,6 +752,13 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - macOS 定向 `npm run check:quick` 通过生产构建、345 个模块架构检查、58 项单元及接口和 4 项桌面／手机 Chromium。报告在 `/private/tmp/codex-monitor-check-IxsXeX`。未跑全量、真实桌面、Windows 或 Linux；未操作生产队列或重启真实服务。需升级中心 Server 和主会话 Client，升级后对目标会话执行停止才会撤销积压续跑。
 - 提交前复核复现两处误取消：成功回执已入账但队列尚未轮询时，停止可能覆盖已送达的终态，或由原负责人取消已转交的等待。停止事务先核对已确认回执，迟到的轮询只更新仍活动的续跑。两项回归均从失败转为通过。扩大到网关握手、传输与设备撤权后的 macOS 定向 `npm run check:quick` 通过生产构建、345 个模块架构检查、77 项单元及接口和 4 项桌面／手机 Chromium，报告在 `/private/tmp/codex-monitor-check-01cOAE`。
 
+## G110 Sub2API 顶栏账号选择
+
+- 全览列表和分屏共用现有摘要弹窗。可点选整行或用单选框切换，保留全部订阅账号和「最高」。浏览器按登录用户只保存订阅账号 ID，改名后跟随最新快照。单个窗口无值显示短横线，采集失败时保留偏好，成功快照确认账号消失后清除。未改 Server 配置、采集或接口。见 [ADR-048](decisions.md#adr-048-sub2api-订阅账号快照由-server-采集)。
+- 首轮新增用例发现整行标签覆盖文字，桌面及手机点击超时。移除覆盖层后两项单独复跑通过。macOS 最终定向 `npm run check:quick` 通过生产构建、345 个模块架构检查、3 项 Sub2API 接口和 14 项 Sub2API、Main Node 快捷入口 Chromium。覆盖刷新记忆、恢复默认、改名、账号消失及重新出现、缺失值与 0%、采集异常、761/1120/1440 像素桌面和 320/390 像素触屏。报告和截图在 `/private/tmp/codex-monitor-check-CTacej`。离线组件另验关闭重开及拒绝写入时的提示。
+- 提交前双标签页回归复现旧页在账号消失时误删另一页新选择。自动清理前核对本地 ID，复验旧页从账号 #41 回退后，刷新仍能恢复另一页选中的 #46。修复后同范围 `npm run check:quick` 通过构建、345 个模块架构检查、3 项接口和 14 项 Chromium，报告在 `/private/tmp/codex-monitor-check-mj46Kn`。
+- 未跑全量、Windows、Linux、Safari、手机真机或生产 Sub2API，未重启真实服务。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

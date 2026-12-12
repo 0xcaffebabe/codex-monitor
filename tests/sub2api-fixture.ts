@@ -23,6 +23,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
     failBatch: false,
     fiveHour: 18.5,
     accountName: 'Codex Plus',
+    omitAccount: false,
     holdAccounts: undefined as Promise<void> | undefined,
   };
   const createQuota = (utilization: number, utilizationUnknown = false, sevenDay = 0) => ({
@@ -116,7 +117,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
           url.searchParams.get('type') === 'setup-token'
             ? [{ ...account, id: 43, name: 'Claude subscription', platform: 'anthropic' }]
             : [
-                { ...account, name: behavior.accountName },
+                ...(behavior.omitAccount ? [] : [{ ...account, name: behavior.accountName }]),
                 { ...account, id: 42, name: 'Codex backup', status: 'inactive' },
                 { ...account, id: 46, name: 'Claude OAuth', platform: 'anthropic' },
                 ...(creditVariants

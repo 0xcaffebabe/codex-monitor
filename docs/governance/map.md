@@ -85,6 +85,7 @@ flowchart TD
 | 会话索引/outline/图片缓存 | Source readers / ImagePreviews 实例 | 按来源版本失效，限制体积和并发，close 释放 |
 | 用量扫描断点/派生缓存 | UsageStore / usage.sqlite | 可重建；parser/价格变化触发对应失效 |
 | Sub2API 配置及订阅账号快照 | Sub2ApiUsageCache / Server monitor.sqlite | 按当前配置保存账号、额度、账号详情和采集时间。配置切换原子废弃旧数据，关闭 Server 停止采集 |
+| Sub2API 顶栏账号 | useSub2ApiSummary / localStorage | 按登录用户保存订阅账号 ID，默认取各窗口最高值。切换仅改变当前浏览器的展示，不写入 Server 配置 |
 | 通知事件与待答问题 | Client report-store | Server 确认后清理，重启/重连可重传 |
 | 通知策略/投递/去重 | Server notification store | 主轮次私聊卡随终态上报入队，工作空间、会话和轮次共用原持久去重，有限重试，不确定回执不能当成未发送 |
 | Lark卡片已读跟踪 | Server LarkReadTracker / 内存Map | 按消息 ID 和收件人匹配，支持发送响应前到达的回执；配置变更使旧关联失效 |

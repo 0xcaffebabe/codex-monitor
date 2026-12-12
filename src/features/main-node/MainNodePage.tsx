@@ -235,7 +235,7 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
           overviewActions={
             <>
               <ThemeToggle dark={dark} setDark={setDark} />
-              {admin && <Sub2ApiUsageSummary revision={sub2ApiRevision} />}
+              {admin && <Sub2ApiUsageSummary key={user.id} userId={user.id} revision={sub2ApiRevision} />}
               {shortcuts(target.workspaceId, undefined, true)}
             </>
           }

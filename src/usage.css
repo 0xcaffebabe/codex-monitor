@@ -443,6 +443,11 @@
   align-items: center;
   gap: 6px;
 }
+.sub2api-summary-account {
+  max-width: 10em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .sub2api-summary-windows {
   display: flex;
   gap: 2px 8px;
@@ -465,6 +470,30 @@
 }
 .sub2api-summary-table :is(th, td):not(:first-child) {
   text-align: end;
+}
+.sub2api-summary-table tbody tr {
+  cursor: pointer;
+}
+.sub2api-summary-table tbody tr:hover {
+  background: var(--surface2);
+}
+.sub2api-summary-table tbody tr:has(:checked) {
+  background: var(--accent-bg);
+  color: var(--accent);
+}
+.sub2api-summary-table label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  cursor: pointer;
+}
+.sub2api-summary-table input {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 1px 0 0;
+  accent-color: var(--accent);
+  cursor: pointer;
 }
 .sub2api-toolbar,
 .sub2api-filters,
@@ -638,6 +667,9 @@
   accent-color: var(--accent);
 }
 @media (761px <= width <= 900px) {
+  .sub2api-summary-account {
+    max-width: 6em;
+  }
   .sub2api-summary-brand,
   .sub2api-summary-chevron {
     display: none;
@@ -661,7 +693,14 @@
     gap: 2px;
   }
   .sub2api-summary-label {
+    max-width: 100%;
     gap: 4px;
+  }
+  .sub2api-summary-label:has(.sub2api-summary-account) .sub2api-summary-brand {
+    display: none;
+  }
+  .sub2api-summary-table :is(th, td) {
+    padding: 13px 8px;
   }
   .sub2api-summary-windows {
     flex-direction: column;

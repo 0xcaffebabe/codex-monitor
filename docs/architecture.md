@@ -48,7 +48,7 @@ src/
 | `useApprovals`     | 审批轮询、单次答复锁、未知回执查询恢复        | 显示审批与回执，调用答复动作 |
 | `useRunningOverview` | 本次访问面板跟踪、排序与布局偏好持久化    | 展示面板，触发布局切换、移动、添加和移除 |
 | `useSub2ApiUsage`  | 订阅快照读取、分页、日期及筛选联动、显式刷新  | 展示指标与分页，提交筛选     |
-| `useSub2ApiSummary` | 读取订阅额度摘要和采集状态                    | 在全览顶栏展示各窗口最高值和账号明细 |
+| `useSub2ApiSummary` | 读取订阅额度摘要和采集状态，按登录用户在浏览器记忆订阅账号 ID | 在全览顶栏切换各窗口最高值和指定账号用量 |
 | `useUsage`         | 用量请求取消、筛选切换、扫描轮询               | 消费查询结果，触发刷新        |
 
 `session-model.ts`、`session-list-model.ts` 和 `running-overview-model.ts` 是不依赖 React、网络或存储的纯模型。历史合并、活动分组和列表分组通过独立测试约束行为，依赖闭包由架构守卫验证。图片格式探测由 image-preview 负责，HTTP/Blob 请求统一通过 api。

@@ -85,14 +85,52 @@ function useQuery<T>(
   return { data: current?.data, error: busy ? undefined : current?.error, busy };
 }
 
-export function useSub2ApiSummary(configurationRevision: number) {
+export function useSub2ApiSummary(configurationRevision: number, userId: string) {
+  const storageKey = `codex-monitor.sub2api.summary-account.${userId}`;
+  const [accountId, setAccountId] = useState(() => {
+    try {
+      return localStorage.getItem(storageKey);
+    } catch {
+      return null;
+    }
+  });
+  const [saveFailed, setSaveFailed] = useState(false);
+  const selectAccount = (id: number | null) => {
+    const value = id === null ? null : String(id);
+    setAccountId(value);
+    try {
+      if (value === null) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, value);
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  };
   const [revision, setRevision] = useState(0);
   const summary = useQuery<Sub2ApiSummary>('/api/sub2api/summary', {
     revision,
     scope: configurationRevision,
     pollAfter: summaryPollDelay,
   });
-  return { ...summary, reread: () => setRevision((value) => value + 1) };
+  const { data } = summary;
+  const selected = data?.accounts.find((account) => String(account.id) === accountId);
+  useEffect(() => {
+    if (accountId === null || selected || !data?.collectedAt || data.collectionError) return;
+    setAccountId(null);
+    try {
+      if (localStorage.getItem(storageKey) === accountId) localStorage.removeItem(storageKey);
+      setSaveFailed(false);
+    } catch {
+      setSaveFailed(true);
+    }
+  }, [accountId, selected, data, storageKey]);
+  return {
+    ...summary,
+    selected,
+    selectAccount,
+    saveFailed,
+    reread: () => setRevision((value) => value + 1),
+  };
 }
 
 export function useSub2ApiUsage(revision = 0) {

@@ -164,6 +164,131 @@ test('Main Code keeps the redesigned overview and split headers reachable with c
   }
 });
 
+test('Sub2API remembers the selected account by ID and restores window maxima', async ({
+  signedIn: { browserPage: page, usage },
+  local,
+}, info) => {
+  const upstream = await sub2ApiFixture();
+  try {
+    await usage.open();
+    await usage.configureSub2Api(upstream.baseUrl, sub2ApiAdminKey);
+    await expect(usage.relayAdminKey).toHaveValue('');
+    await usage.closeSettings();
+    await expect(usage.subscriptionAccount('Codex Plus')).toContainText('18.5%');
+    const desk = new MainNodeShortcutsPage(page);
+    await page.goto('/main-node');
+    await desk.setMainProject(local.id);
+    await page.getByRole('button', { name: '全览', exact: true }).click();
+    const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
+    const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
+    const highest = popup.getByRole('radio', { name: '最高' });
+    const plus = popup.getByRole('radio', { name: /#41/ });
+    const preference = () => page.evaluate(() => Object.keys(localStorage)
+      .filter((key) => key.startsWith('codex-monitor.sub2api.summary-account.'))
+      .map((key) => localStorage.getItem(key)));
+    const calls = upstream.calls.length;
+    await summary.click();
+    await expect(highest).toBeChecked();
+    await popup.getByText('Codex Plus', { exact: true }).click();
+    await expect(plus).toBeChecked();
+    await expect(summary).toContainText('Codex Plus');
+    await expect(summary).toContainText('5 小时 18.5%');
+    await expect(summary).toContainText('7 天 0%');
+    await expect(popup.getByRole('radio')).toHaveCount(5);
+    expect(await preference()).toEqual(['41']);
+    await desk.screenshot(info, 'sub2api-selected');
+    await page.reload();
+    await expect(summary).toContainText('Codex Plus');
+    await summary.click();
+    await expect(plus).toBeChecked();
+    await desk.screenshot(info, 'sub2api-restored');
+    await plus.press('ArrowDown');
+    await expect(summary).toContainText('Codex backup');
+    await expect(summary).toContainText('5 小时 –');
+    await expect(summary).toContainText('7 天 –');
+    await popup.getByRole('radio', { name: /Claude subscription/ }).check();
+    await expect(summary).toContainText('5 小时 –');
+    await expect(summary).toContainText('7 天 0%');
+    await popup.getByRole('row').filter({ hasText: 'Claude OAuth' }).getByText('54%').click();
+    await expect(summary).toContainText('5 小时 0%');
+    await expect(summary).toContainText('7 天 54%');
+    await highest.check();
+    await expect(summary).toContainText('最高');
+    expect(await preference()).toEqual([]);
+    await expect(summary).toContainText('5 小时 18.5%');
+    await page.reload();
+    await expect(summary).toContainText('最高');
+    await expect(summary).toContainText('7 天 54%');
+    await summary.click();
+    await expect(highest).toBeChecked();
+    await desk.screenshot(info, 'sub2api-default');
+    expect(upstream.calls.length).toBe(calls);
+    await plus.check();
+    await page.keyboard.press('Escape');
+
+    const refresh = async () => {
+      await overview.getByRole('button', { name: '任务台操作' }).click();
+      await overview.getByRole('button', { name: '用量统计', exact: true }).click();
+      await desk.dialog('usage').getByRole('button', { name: 'Sub2API', exact: true }).click();
+      const done = page.waitForResponse((response) => response.url().endsWith('/api/sub2api/refresh'));
+      await usage.refreshSub2Api();
+      await done;
+      await desk.closeButton('usage').click();
+    };
+    upstream.behavior.accountName = '给开发用的订阅账号'.repeat(4);
+    upstream.behavior.fiveHour = 12;
+    await refresh();
+    await expect(summary).toContainText(upstream.behavior.accountName);
+    await expect(summary).toContainText('5 小时 12%');
+    await page.setViewportSize({ width: 761, height: 820 });
+    await overview.getByRole('button', { name: '分屏', exact: true }).click();
+    await expect(summary).toBeInViewport({ ratio: 1 });
+    await summary.click();
+    await expect(plus).toBeChecked();
+    await desk.screenshot(info, 'sub2api-split-761');
+    await page.keyboard.press('Escape');
+    await overview.getByRole('button', { name: '返回全览列表' }).click();
+    upstream.behavior.failBatch = true;
+    await refresh();
+    await expect(summary).toHaveAccessibleDescription(/#41.*采集异常/);
+    await expect(summary).toContainText('7 天 0%');
+    upstream.behavior.failBatch = false;
+    upstream.behavior.omitAccount = true;
+    await refresh();
+    await expect(summary).toContainText('最高');
+    await expect(summary).toContainText('7 天 54%');
+    await summary.click();
+    await expect(plus).toHaveCount(0);
+    await expect(highest).toBeChecked();
+    expect(await preference()).toEqual([]);
+    await page.keyboard.press('Escape');
+    upstream.behavior.omitAccount = false;
+    await refresh();
+    await expect(summary).toContainText('5 小时 12%');
+    await expect(summary).toContainText('最高');
+
+    await summary.click();
+    await plus.check();
+    await page.keyboard.press('Escape');
+    const otherTab = await page.context().newPage();
+    await otherTab.goto('/main-node');
+    const otherSummary = otherTab.getByRole('button', { name: 'Sub2API 用量', exact: true });
+    await expect(otherSummary).toContainText(upstream.behavior.accountName);
+    await otherSummary.click();
+    await otherTab.getByRole('radio', { name: /Claude OAuth/ }).check();
+    await otherTab.close();
+    expect(await preference()).toEqual(['46']);
+    upstream.behavior.omitAccount = true;
+    await refresh();
+    await expect(summary).toContainText('7 天 54%');
+    await page.reload();
+    await expect(summary).toContainText('Claude OAuth');
+  } finally {
+    await upstream.close();
+  }
+});
+
 test('the overview usage dialog reuses Sub2API configuration and reports', async ({
   signedIn: { browserPage: page },
 }) => {

@@ -15,6 +15,7 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
   const projects = await local.control.projects();
   local.control.projects = async () => projects.map((entry) => ({ ...entry, name: projectName }));
   const upstream = await sub2ApiFixture();
+  upstream.behavior.accountName = 'Codex Plus 给开发用的订阅账号';
   const browser = await page.context().newCDPSession(page);
   try {
     const desk = new MainNodeShortcutsPage(page);
@@ -99,6 +100,17 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
       await summary.tap();
       await expect(popup.getByRole('table', { name: '各订阅账号用量' })).toContainText('Claude subscription');
       await expect(popup.locator('time')).toBeVisible();
+      await popup.getByText(upstream.behavior.accountName).tap();
+      await expect(popup.getByRole('radio', { name: /#41/ })).toBeChecked();
+      await expect(summary).toContainText(upstream.behavior.accountName);
+      await expect(summary).toContainText('5 小时 18.5%');
+      await expect(summary).toContainText('7 天 0%');
+      for (const element of [header, summary, popup]) {
+        expect(await element.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      }
+      await desk.screenshot(info, `sub2api-selected-${width}`);
+      await popup.getByText('最高', { exact: true }).tap();
+      await expect(summary).toContainText('7 天 54%');
       const [popupBox, closeBox] = await Promise.all([popup.boundingBox(), close.boundingBox()]);
       expect(closeBox!.height).toBeGreaterThanOrEqual(44);
       expect(popupBox!.x).toBeGreaterThanOrEqual(12);

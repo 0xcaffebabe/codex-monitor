@@ -1,22 +1,33 @@
 import { ChevronDown, Gauge, TriangleAlert } from 'lucide-react';
+import { useId } from 'react';
 import { Popover } from '../../shared/ui/Popover';
-import { sub2ApiWindowLabels } from '../../sub2api-types';
+import { sub2ApiWindowLabels, type Sub2ApiSummary } from '../../sub2api-types';
 import { sub2ApiCollectionMessage, sub2ApiPercent, sub2ApiTimestamp } from './sub2api-format';
 import { useSub2ApiSummary } from './useSub2ApiUsage';
 
 const label = 'Sub2API 用量';
 
-export function Sub2ApiUsageSummary({ revision }: { revision: number }) {
-  const { data, error, reread } = useSub2ApiSummary(revision);
+function accountName(account: Sub2ApiSummary['accounts'][number]) {
+  return account.name.trim() || `#${account.id}`;
+}
+
+export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; userId: string }) {
+  const group = useId();
+  const { data, error, reread, selected, selectAccount, saveFailed } = useSub2ApiSummary(
+    revision,
+    userId,
+  );
   if ((!data && !error) || data?.configured === false) return null;
-  const { fiveHour, sevenDay } = data?.highest ?? { fiveHour: null, sevenDay: null };
-  const highest = (data?.accounts.length ?? 0) > 1;
+  const { fiveHour, sevenDay } = selected ?? data?.highest ?? { fiveHour: null, sevenDay: null };
+  const source = selected
+    ? `${accountName(selected)}（${selected.platform} · #${selected.id}）`
+    : '各窗口最高使用率';
   const showWindows = !!data?.collectedAt;
   const failed = !!(data?.collectionError || error);
   const message = error || (data && sub2ApiCollectionMessage(data));
   const status = failed ? '采集异常' : '待采集';
   const description = showWindows
-    ? `${highest ? '各窗口最高使用率。' : ''}${sub2ApiWindowLabels.fiveHour} ${sub2ApiPercent(fiveHour)}，${sub2ApiWindowLabels.sevenDay} ${sub2ApiPercent(sevenDay)}${failed ? '，采集异常' : ''}`
+    ? `${source}。${sub2ApiWindowLabels.fiveHour} ${sub2ApiPercent(fiveHour)}，${sub2ApiWindowLabels.sevenDay} ${sub2ApiPercent(sevenDay)}${failed ? '，采集异常' : ''}`
     : status;
 
   return (
@@ -35,7 +46,11 @@ export function Sub2ApiUsageSummary({ revision }: { revision: number }) {
             <span className="sub2api-summary-content">
               <span className="sub2api-summary-label">
                 <b className="sub2api-summary-brand">Sub2API</b>
-                {highest && <span>最高</span>}
+                {selected ? (
+                  <span className="sub2api-summary-account">{accountName(selected)}</span>
+                ) : (data?.accounts.length ?? 0) > 0 ? (
+                  <span>最高</span>
+                ) : null}
               </span>
               {showWindows ? (
                 <span className="sub2api-summary-windows">
@@ -72,29 +87,52 @@ export function Sub2ApiUsageSummary({ revision }: { revision: number }) {
                   {message}
                 </p>
               )}
+              {saveFailed && <p role="status">浏览器无法保存选择，仅当前页面生效。</p>}
               {data && data.accounts.length > 0 ? (
                 <table className="sub2api-table sub2api-summary-table" aria-label="各订阅账号用量">
                   <thead>
                     <tr>
-                      <th scope="col">订阅账号</th>
+                      <th scope="col">顶栏显示</th>
                       <th scope="col">{sub2ApiWindowLabels.fiveHour}</th>
                       <th scope="col">{sub2ApiWindowLabels.sevenDay}</th>
                     </tr>
                   </thead>
                   <tbody>
-                    {data.accounts.map((account) => (
-                      <tr key={account.id}>
-                        <td>
-                          <strong>{account.name}</strong>
-                          <small>
-                            {account.platform} · #{account.id}
-                          </small>
-                          {account.quotaUnavailable && <small>额度暂不可用</small>}
-                        </td>
-                        <td>{sub2ApiPercent(account.fiveHour, '–')}</td>
-                        <td>{sub2ApiPercent(account.sevenDay, '–')}</td>
-                      </tr>
-                    ))}
+                    {[null, ...data.accounts].map((account) => {
+                      const usage = account ?? data.highest;
+                      const select = () => selectAccount(account?.id ?? null);
+                      return (
+                        <tr
+                          key={account?.id ?? 'highest'}
+                          onClick={(event) => {
+                            if (event.target instanceof Element && !event.target.closest('label'))
+                              select();
+                          }}
+                        >
+                          <td>
+                            <label>
+                              <input
+                                type="radio"
+                                name={group}
+                                checked={selected?.id === account?.id}
+                                onChange={select}
+                              />
+                              <span>
+                                <strong>{account ? accountName(account) : '最高'}</strong>
+                                {account && (
+                                  <small>
+                                    {account.platform} · #{account.id}
+                                  </small>
+                                )}
+                                {account?.quotaUnavailable && <small>额度暂不可用</small>}
+                              </span>
+                            </label>
+                          </td>
+                          <td>{sub2ApiPercent(usage.fiveHour, '–')}</td>
+                          <td>{sub2ApiPercent(usage.sevenDay, '–')}</td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               ) : (
