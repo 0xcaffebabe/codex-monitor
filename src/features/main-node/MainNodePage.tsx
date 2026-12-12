@@ -108,6 +108,16 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
         hasTarget={!!target}
         mobile={mobile}
         inOverview={inOverview}
+        overviewMenu={mobile && inOverview && target ? (close) => (
+          <>
+            <div className="main-node-menu-location" role="group" aria-label="当前工作空间和项目">
+              <span>{workspace?.name ?? target.workspaceId}</span>
+              <strong>{target.projectName}</strong>
+              <MainNodeConnection workspace={workspace} />
+            </div>
+            <ThemeToggle dark={dark} showLabel setDark={(next) => { setDark(next); close(); }} />
+          </>
+        ) : undefined}
         detailLabel={detailLabel}
         onManageWorkspaces={() => workspaceModel.setManaging(true)}
         onAction={(action) => setShortcut({ action, workspaceId })}
@@ -234,7 +244,7 @@ export default function MainNodePage({ user, onLogout, dark, setDark }: {
           header={header}
           overviewActions={
             <>
-              <ThemeToggle dark={dark} setDark={setDark} />
+              {!mobile && <ThemeToggle dark={dark} setDark={setDark} />}
               {admin && <Sub2ApiUsageSummary key={user.id} userId={user.id} revision={sub2ApiRevision} />}
               {shortcuts(target.workspaceId, undefined, true)}
             </>

@@ -2,12 +2,12 @@ import { sub2ApiAdminKey, sub2ApiFixture } from '../sub2api-fixture.js';
 import { expect, test } from './monitor.js';
 import { MainNodeShortcutsPage } from './pages/main-node-shortcuts.js';
 
-test('Main Node keeps the redesigned overview header reachable at 320px and 390px', async ({
+test('Main Node keeps one overview toolbar at 320px, 390px and 440px', async ({
   signedIn: { browserPage: page, usage },
   local,
   monitor,
 }, info) => {
-  test.setTimeout(60000);
+  test.setTimeout(90000);
   await page.setViewportSize({ width: 390, height: 844 });
   const workspaceName = 'mac-mini 构建节点';
   const projectName = 'WorkBuddy 企业版前端与管理后台及跨工作空间交付验收';
@@ -27,6 +27,9 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
     await page.getByRole('button', { name: '全览', exact: true }).tap();
     const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
     const actions = overview.getByRole('button', { name: '任务台操作', exact: true });
+    const header = overview.locator('.main-node-overview-header');
+    await expect(header.locator('.sub2api-summary')).toHaveCount(0);
+    expect((await header.boundingBox())!.height).toBeLessThanOrEqual(54);
     await actions.tap();
     await page.getByRole('button', { name: '系统设置', exact: true }).tap();
     await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).tap();
@@ -40,51 +43,40 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
     const toDark = overview.getByRole('button', { name: '切换深色模式', exact: true });
     const toLight = overview.getByRole('button', { name: '切换浅色模式', exact: true });
     const heading = overview.getByRole('heading', { name: '任务全览', exact: true });
-    const header = overview.locator('.main-node-overview-header');
+    const menu = overview.getByRole('dialog', { name: '任务台操作', exact: true });
     const scope = header.getByRole('group', { name: 'Main Node 工作空间和项目', exact: true });
     const create = header.getByRole('button', { name: '新建会话', exact: true });
     const exit = overview.getByRole('button', { name: '退出全览', exact: true });
     const theme = page.locator('html');
     const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
     const close = popup.getByRole('button', { name: '关闭Sub2API 用量', exact: true });
-    for (const { width, height } of [{ width: 320, height: 720 }, { width: 390, height: 844 }]) {
+    for (const { width, height } of [{ width: 320, height: 720 }, { width: 440, height: 956 }, { width: 390, height: 844 }]) {
       const insets = { top: 24, bottom: 16, left: 10, right: 10 };
       await browser.send('Emulation.setSafeAreaInsetsOverride', { insets });
       await page.setViewportSize({ width, height });
       await expect(theme).toHaveAttribute('data-theme', 'light');
       await expect(summary).toContainText('5 小时 18.5%');
       await expect(summary).toContainText('7 天 54%');
-      await expect(summary.getByText('Sub2API', { exact: true })).toBeVisible();
-      const controls = [heading, toDark, summary, actions, exit];
+      await expect(summary.locator('.sub2api-summary-windows b')).toHaveText(['18.5%', '54%']);
+      await expect(summary.locator('.sub2api-reset')).toHaveText(['4h 35m', '2d 3h']);
+      const connection = scope.locator('.main-node-connection');
+      await expect(connection).toHaveAttribute('data-online', 'true');
+      const controls = [heading, connection, summary, create, actions, exit];
       for (const control of controls) await expect(control).toBeInViewport({ ratio: 1 });
       const boxes = await Promise.all(controls.map(async (control) => (await control.boundingBox())!));
-      const [titleBox, toggleBox, triggerBox] = boxes;
+      const [titleBox, statusBox, triggerBox, createBox] = boxes;
       for (const [index, box] of boxes.entries()) {
         expect(Math.abs(box.y + box.height / 2 - (titleBox.y + titleBox.height / 2))).toBeLessThanOrEqual(1);
         if (index) expect(box.x).toBeGreaterThanOrEqual(boxes[index - 1].x + boxes[index - 1].width);
       }
-      expect(toggleBox).toMatchObject({ width: 44, height: 44 });
-      expect((await actions.boundingBox())!.height).toBe(44);
+      expect((await header.boundingBox())!.height).toBeLessThanOrEqual(54);
+      for (const box of boxes.slice(3)) expect(box).toMatchObject({ width: 44, height: 44 });
       expect(triggerBox.height).toBe(44);
       expect(titleBox.y).toBeGreaterThanOrEqual(insets.top);
       expect(titleBox.x).toBeGreaterThanOrEqual(insets.left);
       const exitBox = boxes.at(-1)!;
       expect(exitBox.x + exitBox.width).toBeLessThanOrEqual(width - insets.right);
       expect(await overview.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
-      const project = scope.getByText(projectName, { exact: true });
-      const workspace = scope.getByText(workspaceName, { exact: true });
-      await expect(project).toBeVisible();
-      await expect(workspace).toBeVisible();
-      expect(await project.evaluate((element) => element.scrollWidth > element.clientWidth)).toBe(true);
-      const connection = scope.getByText('在线', { exact: true });
-      await expect(connection).toBeInViewport({ ratio: 1 });
-      const [scopeBox, createBox, workspaceBox, projectBox] = await Promise.all([
-        scope.boundingBox(), create.boundingBox(), workspace.boundingBox(), project.boundingBox(),
-      ]);
-      expect(projectBox!.y).toBeGreaterThanOrEqual(workspaceBox!.y + workspaceBox!.height);
-      expect(createBox!.height).toBe(44);
-      expect(scopeBox!.x + scopeBox!.width).toBeLessThanOrEqual(createBox!.x);
-      expect(createBox!.y).toBeGreaterThanOrEqual(triggerBox.y + triggerBox.height);
       await create.tap();
       const composer = page.getByRole('dialog', { name: '新建会话', exact: true });
       await expect(composer).toBeVisible();
@@ -92,11 +84,18 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
       await composer.getByRole('button', { name: '关闭新建会话', exact: true }).tap();
       await expect(create).toBeFocused();
 
+      await actions.tap();
+      const location = menu.getByRole('group', { name: '当前工作空间和项目' });
+      for (const name of [workspaceName, projectName, '在线']) {
+        const item = location.getByText(name, { exact: true });
+        await expect(item).toBeInViewport({ ratio: 1 });
+        expect(await item.evaluate((node) => node.scrollWidth <= node.clientWidth)).toBe(true);
+      }
       await toDark.tap();
       await expect(theme).toHaveAttribute('data-theme', 'dark');
       await expect(overview.locator('.linked-overview')).toHaveCSS('background-color', 'rgb(32, 32, 32)');
       await page.reload();
-      await expect(toLight).toBeInViewport({ ratio: 1 });
+      await expect(actions).toBeInViewport({ ratio: 1 });
       await expect(theme).toHaveAttribute('data-theme', 'dark');
       await expect(summary).toContainText('7 天 54%');
       await desk.screenshot(info, `main-node-theme-${width}-dark`);
@@ -131,20 +130,18 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
       expect(popupBox!.x).toBeGreaterThanOrEqual(12);
       expect(popupBox!.x + popupBox!.width).toBeLessThanOrEqual(width - 12);
       await info.attach(`${width}px geometry`, {
-        body: JSON.stringify({ titleBox, toggleBox, triggerBox, scopeBox, createBox, popupBox, closeBox }, null, 2),
+        body: JSON.stringify({ titleBox, statusBox, triggerBox, createBox, popupBox, closeBox }, null, 2),
         contentType: 'application/json',
       });
       await close.tap();
       await expect(summary).toBeFocused();
 
       await actions.tap();
-      const menu = overview.getByRole('dialog', { name: '任务台操作', exact: true });
       await expect(menu.getByRole('button', { name: '系统设置', exact: true })).toBeVisible();
-      await menu.getByRole('button', { name: '关闭任务台操作' }).tap();
       await toLight.tap();
       await expect(theme).toHaveAttribute('data-theme', 'light');
       await page.reload();
-      await expect(toDark).toBeVisible();
+      await expect(actions).toBeVisible();
       await expect(theme).toHaveAttribute('data-theme', 'light');
       await expect(summary).toContainText('7 天 54%');
       await desk.screenshot(info, `main-node-theme-${width}-light`);
@@ -168,12 +165,15 @@ test('Main Node keeps the redesigned overview header reachable at 320px and 390p
     await expect(popup).toContainText('Codex Plus');
     await close.tap();
     await page.setViewportSize({ width: 320, height: 720 });
+    await actions.tap();
     await toDark.tap();
     await local.stop();
-    await expect(scope.getByText('离线', { exact: true })).toBeInViewport({ ratio: 1 });
+    await expect(scope.locator('.main-node-connection')).toHaveAttribute('data-online', 'false');
     await expect(create).toBeInViewport({ ratio: 1 });
     await expect(summary).toBeInViewport({ ratio: 1 });
     await desk.screenshot(info, 'main-node-overview-320-offline-dark');
+    await actions.tap();
+    await expect(menu.getByText('离线', { exact: true })).toBeVisible();
   } finally {
     await browser.detach();
     await upstream.close();

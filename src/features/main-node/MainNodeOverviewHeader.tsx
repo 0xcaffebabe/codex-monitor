@@ -6,7 +6,7 @@ import type { ManagedWorkspace } from '../../workspaces';
 export function MainNodeConnection({ workspace }: { workspace: ManagedWorkspace | null }) {
   return (
     <span className="main-node-connection" data-online={!!workspace?.online}>
-      {workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}
+      <span>{workspace ? (workspace.online ? '在线' : '离线') : '工作空间已移除'}</span>
     </span>
   );
 }
@@ -39,7 +39,7 @@ export function MainNodeOverviewHeader({
         <h2 id={headingId} ref={headingRef} tabIndex={-1}>任务全览</h2>
         {runningCount !== undefined && <span className="running-overview-scope">{runningCount} 个运行中</span>}
       </div>
-      <div className="main-node-overview-target" role="group" aria-label="Main Node 工作空间和项目">
+      <div className="main-node-overview-target" role="group" aria-label="Main Node 工作空间和项目" data-removed={!workspace || undefined}>
         <div className="main-node-overview-location">
           <span className="main-node-overview-workspace" title={workspaceName}>{workspaceName}</span>
           <span className="main-node-overview-separator" aria-hidden="true"> / </span>
@@ -50,11 +50,11 @@ export function MainNodeOverviewHeader({
         <MainNodeConnection workspace={workspace} />
       </div>
       {onCreate && (
-        <button type="button" className="primary main-node-overview-create" aria-haspopup="dialog" onClick={(event) => {
+        <button type="button" className="primary main-node-overview-create" aria-label="新建会话" title="新建会话" aria-haspopup="dialog" onClick={(event) => {
           event.currentTarget.focus({ preventScroll: true });
           onCreate();
         }}>
-          <Plus size={16} aria-hidden="true" /> 新建会话
+          <Plus size={16} aria-hidden="true" /><span>新建会话</span>
         </button>
       )}
       <div className="main-node-overview-tools" role="group" aria-label="全览操作">

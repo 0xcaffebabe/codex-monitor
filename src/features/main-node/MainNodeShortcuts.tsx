@@ -1,4 +1,5 @@
 import { Ellipsis, History, Menu, Settings2 } from 'lucide-react';
+import type { ReactNode } from 'react';
 import { Popover } from '../../shared/ui/Popover';
 import { useMediaQuery } from '../../shared/useMediaQuery';
 import type { User } from '../../types';
@@ -21,6 +22,7 @@ export function MainNodeShortcuts({
   hasTarget,
   mobile,
   inOverview = false,
+  overviewMenu,
   detailLabel,
   onManageWorkspaces,
   onAction,
@@ -31,6 +33,7 @@ export function MainNodeShortcuts({
   hasTarget: boolean;
   mobile: boolean;
   inOverview?: boolean;
+  overviewMenu?: (close: () => void) => ReactNode;
   detailLabel?: string;
   onManageWorkspaces: () => void;
   onAction: (action: WorkspaceAction) => void;
@@ -78,6 +81,7 @@ export function MainNodeShortcuts({
     >
       {(close) => (
         <div className="session-action-options">
+          {overviewMenu?.(close)}
           {showActionsInMenu
             ? actions(close)
             : admin && (
