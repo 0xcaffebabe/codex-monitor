@@ -1,5 +1,7 @@
 export const HOST_RESOURCE_INTERVAL_MS = 5000;
 export const HOST_RESOURCE_STALE_MS = 15000;
+export const WORKSPACE_PING_TIMEOUT_MS = 5000;
+export type WorkspaceLatency = { connectionId: string; rttMs: number };
 
 export const CLIENT_UPDATE_TIMEOUT_MS = 26 * 60_000;
 export const clientUpdatePhases = [
@@ -34,6 +36,7 @@ export type ManagedWorkspace = {
   id: string;
   name: string;
   online: boolean;
+  connectionId?: string;
   createdAt: number;
   lastSeen: number | null;
   hostname: string;

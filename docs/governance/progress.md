@@ -774,6 +774,11 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 
 - G111/G112 提交前复核：补充同步调用有输出和总耗时但缺首字的浏览器断言，以及旧版 SQLite 缓存重扫前后的费用与未定价计数回归。README 区分本地日志和 Sub2API 的 TPS 口径。macOS 定向 `npm run check:quick` 通过构建、345 模块架构检查、23 项单元/API 及 9 项桌面和移动 Chromium，报告在 `/private/tmp/codex-monitor-check-NzZyCE`。与 `cf495bd` 旧价表逐一对照 42 个已有模型，三种输入量、逐请求和累计差额共 252 次金额核算一致。
 
+## G113 工作空间两段连接延迟
+
+- 管理工作空间支持手动测量全部、单行测量和重测。浏览器用健康接口测 HTTP，Server 在已认证工作空间连接上用带随机标识的 WebSocket Ping/Pong 测往返，分别使用单调时钟。样本只在弹窗内存中保留，按连接隔离。无需升级 Client。见[测量说明](../server-client.md#测量连接延迟)。
+- macOS 定向 `npm run check:quick`（`/private/tmp/codex-monitor-check-fvqxxF`）通过构建、346 模块架构检查、14 项单元及接口、8 项桌面与手机 Chromium，另 1 项 Windows 条件跳过，墙钟 33.9 秒。隔离验证旧协议自动回包、并发乱序、迟到、超时、权限复核、取消释放、离线重连、单行重测及管理回归。人工检查深色桌面和 320、390 CSS 像素截图。未跑全量、海外网络、生产部署、Windows、Linux、Safari 和手机真机。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。
