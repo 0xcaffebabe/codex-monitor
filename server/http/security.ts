@@ -14,6 +14,7 @@ function requestRejection(config: Config) {
     'localhost',
     '127.0.0.1',
     '159.75.6.20',
+    'cm.ismy.wang',
     '::1',
     os.hostname().toLowerCase(),
     ...Object.values(os.networkInterfaces()).flatMap((n) => n?.map((x) => x.address) ?? []),
