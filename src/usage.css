@@ -415,6 +415,24 @@
 .sub2api-heading {
   padding: 12px 16px;
 }
+.sub2api-heading-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.sub2api-endpoint-choice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 16px 12px;
+  color: var(--muted);
+  font-size: var(--font-meta);
+}
+.sub2api-endpoint-choice select {
+  max-width: 20em;
+  flex: 1;
+  color: var(--ink);
+}
 .sub2api-collected-at {
   display: block;
   margin-block-start: 3px;
@@ -477,9 +495,32 @@
 .sub2api-summary-body > p {
   margin: 0 14px 10px;
 }
+.sub2api-endpoint-status {
+  margin: 0 0 8px;
+  padding: 0 14px;
+  list-style: none;
+  font-size: var(--font-meta);
+  overflow-wrap: anywhere;
+}
+.sub2api-endpoint-status li {
+  display: grid;
+  gap: 3px;
+  padding-block: 5px;
+}
+.sub2api-endpoint-status li + li { border-top: 1px solid var(--line); }
+.sub2api-endpoint-status li > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 3px 8px;
+}
+.sub2api-endpoint-status li > div > span { color: var(--muted); }
+.sub2api-endpoint-status p { margin: 0; }
 .sub2api-summary-panel .sub2api-summary-table {
   min-width: 0;
   table-layout: fixed;
+  overflow-wrap: anywhere;
 }
 .sub2api-summary-table :is(th, td):first-child {
   width: 55%;
@@ -548,6 +589,7 @@
   justify-content: flex-end;
   min-width: 0;
 }
+.sub2api-endpoint-choice select,
 .sub2api-filters select,
 .sub2api-filters input,
 .sub2api-call-filters :is(input, select) {

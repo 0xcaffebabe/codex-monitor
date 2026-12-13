@@ -37,6 +37,7 @@ test('Main Code keeps the redesigned overview and split headers reachable with c
     await more.click();
     await menu.getByRole('button', { name: '系统设置', exact: true }).click();
     await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).click();
+    await usage.relayName.fill('测试端点');
     await usage.relayAddress.fill(upstream.baseUrl);
     await usage.relayAdminKey.fill(sub2ApiAdminKey);
     await usage.settings.getByRole('button', { name: '保存 Sub2API 配置', exact: true }).click();
@@ -205,7 +206,7 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     await expect(summary).toContainText('5 小时 18.5%');
     await expect(summary).toContainText('7 天 0%');
     await expect(popup.getByRole('radio')).toHaveCount(5);
-    expect(await preference()).toEqual(['41']);
+    expect(await preference()).toEqual([expect.stringMatching(/^[0-9a-f-]+:41$/)]);
     await desk.screenshot(info, 'sub2api-selected');
     await page.reload();
     await expect(summary).toContainText('Codex Plus');
@@ -245,7 +246,7 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
       await overview.getByRole('button', { name: '任务台操作' }).click();
       await overview.getByRole('button', { name: '用量统计', exact: true }).click();
       await desk.dialog('usage').getByRole('button', { name: 'Sub2API', exact: true }).click();
-      const done = page.waitForResponse((response) => response.url().endsWith('/api/sub2api/refresh'));
+      const done = page.waitForResponse((response) => new URL(response.url()).pathname === '/api/sub2api/refresh');
       await usage.refreshSub2Api();
       await done;
       await desk.closeButton('usage').click();
@@ -294,7 +295,7 @@ test('Sub2API remembers the selected account by ID and restores window maxima', 
     await otherSummary.click();
     await otherTab.getByRole('radio', { name: /Claude OAuth/ }).check();
     await otherTab.close();
-    expect(await preference()).toEqual(['46']);
+    expect(await preference()).toEqual([expect.stringMatching(/^[0-9a-f-]+:46$/)]);
     upstream.behavior.omitAccount = true;
     await refresh();
     await expect(summary).toContainText('7 天 54%');
@@ -368,6 +369,7 @@ test('the overview usage dialog reuses Sub2API configuration and reports', async
     await dialog.getByRole('button', { name: 'Sub2API', exact: true }).click();
     await expect(relay.getByRole('heading', { name: 'Sub2API 用量' })).toBeInViewport();
     await relay.getByRole('button', { name: '配置 Sub2API', exact: true }).click();
+    await relay.getByLabel('端点名称', { exact: true }).fill('测试端点');
     await relay.getByLabel('Sub2API 站点地址').fill(upstream.baseUrl);
     await relay.getByLabel('管理员 Key', { exact: true }).fill(sub2ApiAdminKey);
     await relay.getByRole('button', { name: '保存 Sub2API 配置' }).click();
@@ -557,5 +559,151 @@ test('query Sub2API call records by date, API Key and model', async ({
     await expect(usage.callFilters.getByLabel('请求类型')).toHaveValue('');
   } finally {
     await upstream.close();
+  }
+});
+
+test('Sub2API manages endpoints, reports both sources and isolates usage on switch', async ({
+  signedIn: { browserPage: page, usage },
+  local,
+}, info) => {
+  test.setTimeout(90000);
+  const first = await sub2ApiFixture();
+  const secondKey = 'secondary-test-admin-key';
+  const second = await sub2ApiFixture({ adminKey: secondKey });
+  const lateUsage = sub2ApiGate();
+  first.behavior.sevenDay = 71;
+  second.behavior.fiveHour = 36;
+  second.behavior.balance = '20.25';
+  second.behavior.keyRequests = 12;
+  second.behavior.model = 'secondary-model';
+  await page.clock.setFixedTime(new Date('2026-11-20T08:00:00Z'));
+  try {
+    const desk = new MainNodeShortcutsPage(page);
+    await page.goto('/main-code');
+    await desk.setMainProject(local.id);
+    await page.getByRole('button', { name: '全览', exact: true }).click();
+    const overview = page.getByRole('dialog', { name: '任务全览', exact: true });
+    const more = overview.getByRole('button', { name: '任务台操作', exact: true });
+    const menu = overview.getByRole('dialog', { name: '任务台操作', exact: true });
+    const openSettings = async () => {
+      await more.click();
+      await menu.getByRole('button', { name: '系统设置', exact: true }).click();
+      await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).click();
+    };
+    const manage = usage.settings.getByLabel('管理 Sub2API 端点');
+    const save = usage.settings.getByRole('button', { name: '保存 Sub2API 配置', exact: true });
+    const add = async (name: string, baseUrl: string, key: string) => {
+      await usage.relayName.fill(name);
+      await usage.relayAddress.fill(baseUrl);
+      await usage.relayAdminKey.fill(key);
+      await save.click();
+      await expect(manage.locator('option:checked')).toHaveText(name);
+      await expect(usage.relayAdminKey).toHaveValue('');
+    };
+    await openSettings();
+    await add('开发', first.baseUrl, sub2ApiAdminKey);
+    await usage.settings.getByRole('button', { name: '添加端点', exact: true }).click();
+    await add('生产', second.baseUrl, secondKey);
+    await expect(manage.locator('option')).toHaveText(['开发', '生产']);
+    await desk.screenshot(info, 'multi-endpoint-settings-1440');
+    await page.setViewportSize({ width: 320, height: 720 });
+    await manage.scrollIntoViewIfNeeded();
+    await expect(manage).toBeInViewport({ ratio: 1 });
+    await expect(usage.relayAddress).toHaveValue(second.baseUrl);
+    await desk.screenshot(info, 'multi-endpoint-settings-320');
+    await usage.closeSettings();
+    await page.setViewportSize({ width: 1440, height: 1000 });
+
+    const summary = overview.getByRole('button', { name: 'Sub2API 用量', exact: true });
+    const popup = overview.getByRole('dialog', { name: 'Sub2API 用量', exact: true });
+    const row = (name: string) => popup.getByRole('row').filter({ hasText: name });
+    await expect(summary).toContainText('5 小时 36%');
+    await expect(summary).toContainText('7 天 71%');
+    await summary.click();
+    await expect(row('最高').getByRole('cell').nth(1)).toContainText('生产');
+    await expect(row('最高').getByRole('cell').nth(2)).toContainText('开发');
+    const firstRadio = popup.getByRole('radio', { name: /Codex Plus.*开发.*#41/ });
+    const secondRadio = popup.getByRole('radio', { name: /Codex Plus.*生产.*#41/ });
+    await firstRadio.check();
+    await expect(summary).toContainText('5 小时 18.5%');
+    await secondRadio.check();
+    await expect(summary).toContainText('5 小时 36%');
+    await desk.screenshot(info, 'multi-endpoint-overview-1440');
+    await page.reload();
+    await expect(summary).toContainText('生产 · Codex Plus');
+    await summary.click();
+    await expect(secondRadio).toBeChecked();
+    await page.keyboard.press('Escape');
+
+    await more.click();
+    await menu.getByRole('button', { name: '用量统计', exact: true }).click();
+    await desk.dialog('usage').getByRole('button', { name: 'Sub2API', exact: true }).click();
+    const endpoint = usage.sub2api.getByRole('combobox', { name: 'Sub2API 端点', exact: true });
+    const balance = usage.subscriptionAccount('Codex Plus').getByRole('status', { name: '点数余额' });
+    await expect(balance).toHaveText('1250.50 点');
+    await endpoint.selectOption({ label: '生产' });
+    await expect(balance).toHaveText('20.25 点');
+    await desk.screenshot(info, 'multi-endpoint-usage-1440');
+    await usage.showApiKeys();
+    await expect(usage.apiKey('CI runner').getByRole('cell').nth(1)).toHaveText('17');
+    await endpoint.selectOption({ label: '开发' });
+    await expect(usage.apiKey('CI runner').getByRole('cell').nth(1)).toHaveText('9');
+
+    first.behavior.holdUsage = lateUsage.promise;
+    await usage.showCallRecords();
+    await expect.poll(() => first.calls.filter(({ path }) => path === '/usage').length).toBe(1);
+    const cancelled = page.waitForEvent('requestfailed', (request) =>
+      new URL(request.url()).pathname === '/api/sub2api/calls',
+    );
+    await endpoint.selectOption({ label: '生产' });
+    await cancelled;
+    await expect(usage.callRecords).toContainText('secondary-model');
+    lateUsage.resolve();
+    await expect(usage.callRecords.getByRole('row').nth(1)).toContainText('secondary-model');
+    await page.setViewportSize({ width: 390, height: 844 });
+    await endpoint.scrollIntoViewIfNeeded();
+    await expect(endpoint).toBeInViewport({ ratio: 1 });
+    await desk.screenshot(info, 'multi-endpoint-usage-390');
+
+    await usage.sub2api.getByRole('button', { name: '订阅账号', exact: true }).click();
+    await endpoint.selectOption({ label: '开发' });
+    const before = second.calls.length;
+    first.behavior.failBatch = true;
+    await usage.refreshSub2Api();
+    await expect(usage.sub2api.getByRole('status').filter({ hasText: 'HTTP 503' })).toBeVisible();
+    await expect(balance).toHaveText('1250.50 点');
+    expect(second.calls.length).toBe(before);
+    await endpoint.selectOption({ label: '生产' });
+    await expect(balance).toHaveText('20.25 点');
+    await expect(usage.sub2api.getByText(/HTTP 503/)).toHaveCount(0);
+    await desk.closeButton('usage').click();
+    await expect(summary).toHaveAccessibleDescription(/采集异常/);
+    await summary.click();
+    await expect(popup.getByRole('list', { name: '端点采集状态' }).getByRole('listitem')
+      .filter({ hasText: '开发' })).toContainText('HTTP 503');
+    await expect(secondRadio).toBeChecked();
+    const popupBox = (await popup.boundingBox())!;
+    expect(popupBox.x).toBeGreaterThanOrEqual(0);
+    expect(popupBox.x + popupBox.width).toBeLessThanOrEqual(390);
+    expect(await popup.evaluate((element) => element.scrollWidth <= element.clientWidth)).toBe(true);
+    await desk.screenshot(info, 'multi-endpoint-overview-390-partial-failure');
+    await page.keyboard.press('Escape');
+
+    await openSettings();
+    await manage.selectOption({ label: '生产' });
+    await usage.relayName.fill('备用');
+    await save.click();
+    await expect(manage.locator('option:checked')).toHaveText('备用');
+    await manage.selectOption({ label: '开发' });
+    await usage.settings.getByRole('button', { name: '移除配置', exact: true }).click();
+    await expect(manage.locator('option')).toHaveText(['备用']);
+    await usage.closeSettings();
+    await expect(summary).toHaveAccessibleDescription(/备用 · Codex Plus/);
+    await summary.click();
+    await expect(firstRadio).toHaveCount(0);
+    await expect(popup.getByRole('radio', { name: /Codex Plus.*备用.*#41/ })).toBeChecked();
+  } finally {
+    lateUsage.resolve();
+    await Promise.all([first.close(), second.close()]);
   }
 });

@@ -9,7 +9,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createMonitorServer } from '../server/server-app.js';
 import { sub2ApiOutputTps, sub2ApiResetCountdown } from '../src/features/usage/sub2api-format.js';
-import type { Sub2ApiSummary } from '../src/sub2api-types.js';
+import {
+  legacySub2ApiEndpointId,
+  type Sub2ApiSettings,
+  type Sub2ApiSummary,
+} from '../src/sub2api-types.js';
 import {
   sub2ApiAdminKey,
   sub2ApiFixture,
@@ -38,7 +42,7 @@ test('Sub2API output TPS never falls back to whole-request duration for missing 
   }
 });
 
-async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string) {
+async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string, legacySnapshot = false) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'codex-monitor-sub2api-'));
   if (legacyBaseUrl) {
     const db = new DatabaseSync(path.join(root, 'monitor.sqlite'));
@@ -47,6 +51,34 @@ async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string) {
         id INTEGER PRIMARY KEY CHECK(id=1), base_url TEXT NOT NULL, admin_key TEXT NOT NULL
       )`);
       db.prepare('INSERT INTO sub2api_settings VALUES(1,?,?)').run(legacyBaseUrl, sub2ApiAdminKey);
+      if (legacySnapshot) {
+        db.exec(`
+          CREATE TABLE sub2api_usage_snapshot (
+            id INTEGER PRIMARY KEY REFERENCES sub2api_settings(id) ON DELETE CASCADE,
+            generation TEXT NOT NULL, collected_at TEXT, collection_error TEXT
+          );
+          CREATE TABLE sub2api_usage_accounts (
+            snapshot_id INTEGER NOT NULL DEFAULT 1 REFERENCES sub2api_usage_snapshot(id) ON DELETE CASCADE,
+            account_type TEXT NOT NULL, account_id INTEGER NOT NULL, position INTEGER NOT NULL,
+            search_name TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY (account_type, account_id)
+          );
+          INSERT INTO sub2api_usage_snapshot VALUES (1, 'legacy-generation', '2026-11-20T08:00:00Z', 'legacy-error');
+        `);
+        db.prepare(
+          'INSERT INTO sub2api_usage_accounts(account_type, account_id, position, search_name, payload) VALUES (?, ?, ?, ?, ?)',
+        ).run(
+          'oauth',
+          41,
+          0,
+          'codex plus',
+          JSON.stringify({
+            id: 41,
+            name: 'Codex Plus',
+            platform: 'openai',
+            quotas: [{ label: '5 小时', usedPercent: 72, resetsAt: '2026-11-20T13:00:00Z' }],
+          }),
+        );
+      }
     } finally {
       db.close();
     }
@@ -95,8 +127,22 @@ async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string) {
   };
   const request = (route: string, options?: RequestInit) =>
     fetch(`${base}/api/sub2api/${route}`, { headers, ...options });
-  const save = (baseUrl: string, adminKey?: string) =>
-    request('settings', { method: 'PUT', body: JSON.stringify({ baseUrl, adminKey }) });
+  const settings = async () => (await (await request('settings')).json()) as Sub2ApiSettings;
+  const create = (name: string, baseUrl: string, adminKey: string) =>
+    request('settings', { method: 'POST', body: JSON.stringify({ name, baseUrl, adminKey }) });
+  const save = async (baseUrl: string, adminKey?: string) => {
+    const saved = (await settings()).endpoints[0];
+    return saved
+      ? request(`settings/${saved.id}`, {
+          method: 'PUT',
+          body: JSON.stringify({ name: saved.name, baseUrl, adminKey }),
+        })
+      : create('测试端点', baseUrl, adminKey!);
+  };
+  const remove = async (id?: string) => {
+    const target = id ?? (await settings()).endpoints[0].id;
+    return request(`settings/${target}`, { method: 'DELETE' });
+  };
   const summarize = async () => {
     const response = await request('summary');
     assert.equal(response.status, 200);
@@ -113,6 +159,9 @@ async function sub2ApiMonitor(t: TestContext, legacyBaseUrl?: string) {
     request,
     requests,
     save,
+    settings,
+    create,
+    remove,
     summarize,
     start,
     stop,
@@ -153,7 +202,7 @@ test('Sub2API pairs each maximum with its reset and breaks ties by the earliest 
   upstream.behavior.resets.set(46, { fiveHour: early, sevenDay: late });
   upstream.behavior.resets.set(43, { fiveHour: '2026-11-20T08:00:00Z' });
   await monitor.save(upstream.baseUrl, sub2ApiAdminKey);
-  const initial = await until(monitor.summarize, (summary) => !!summary.collectedAt);
+  const initial = await until(monitor.summarize, (summary) => !!summary.endpoints[0]?.collectedAt);
   assert.deepEqual(initial.highest.resetAtMs, {
     fiveHour: Date.parse(late),
     sevenDay: Date.parse(late),
@@ -216,7 +265,7 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
   assert.equal((await request('refresh', { method: 'POST', headers: {} })).status, 401);
   assert.equal((await request('refresh', { method: 'POST', headers: viewerHeaders })).status, 403);
   assert.equal((await monitor.refresh()).status, 409);
-  assert.equal((await monitor.summarize()).configured, false);
+  assert.equal((await monitor.summarize()).endpoints.length, 0);
   assert.equal((await request('accounts')).status, 409);
   assert.equal((await request('account-details?accountId=41&platform=openai')).status, 409);
   assert.equal((await request(`calls?${range}`)).status, 409);
@@ -224,11 +273,12 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
   assert.equal(upstream.calls.length, 0);
   const config = await save(`${upstream.baseUrl}/api/v1/`, sub2ApiAdminKey);
   assert.equal(config.status, 200);
-  assert.deepEqual(await config.json(), { configured: true, baseUrl: upstream.baseUrl });
-  assert.deepEqual(await (await request('settings')).json(), {
-    configured: true,
-    baseUrl: upstream.baseUrl,
-  });
+  const {
+    endpoints: [endpoint],
+  } = (await config.json()) as Sub2ApiSettings;
+  assert.deepEqual(Object.keys(endpoint).sort(), ['baseUrl', 'id', 'name', 'version']);
+  assert.equal(endpoint.baseUrl, upstream.baseUrl);
+  assert.deepEqual(await monitor.settings(), { endpoints: [endpoint] });
   assert.equal((await save(upstream.baseUrl)).status, 200);
   assert.equal((await save(`${upstream.baseUrl}/different`)).status, 400);
   assert.equal((await request('accounts?type=apikey')).status, 400);
@@ -257,9 +307,8 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
   });
   assert.deepEqual(await (await request('account-credits?accountId=41')).json(), null);
   assert.deepEqual(await monitor.summarize(), {
-    configured: true,
-    collectedAt: null,
-    collectionError: null,
+    endpoints: [{ id: endpoint.id, name: endpoint.name, collectedAt: null, collectionError: null }],
+    highestEndpointIds: { fiveHour: null, sevenDay: null },
     highest: { fiveHour: null, sevenDay: null, resetAtMs: { fiveHour: null, sevenDay: null } },
     accounts: [],
   });
@@ -296,7 +345,7 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
   assert.equal(accountItems[1].quotaUnavailable, true);
   assert.equal(accountItems[0].details.credits.balance, '1250.50');
   const summary = await monitor.summarize();
-  assert.equal(summary.collectedAt, collectedAt);
+  assert.equal(summary.endpoints[0]?.collectedAt, collectedAt);
   assert.equal(summary.accounts.length, 16);
   assert.deepEqual(summary.highest, {
     fiveHour: 18.5,
@@ -497,20 +546,20 @@ test('Sub2API admin usage reads one cached subscription snapshot and queries key
   upstream.behavior.redirect = true;
   assert.equal((await monitor.refresh()).status, 204);
   const redirected = await monitor.summarize();
-  assert.equal(redirected.collectedAt, last.collectedAt);
+  assert.equal(redirected.endpoints[0]?.collectedAt, last.endpoints[0]?.collectedAt);
   assert.deepEqual(redirected.accounts, last.accounts);
-  assert.match(redirected.collectionError ?? '', /无法连接/);
+  assert.match(redirected.endpoints[0]?.collectionError ?? '', /无法连接/);
   assert.ok(!upstream.calls.some(({ path }) => path === '/unexpected-redirect'));
   await save(upstream.baseUrl, 'wrong-key');
-  const unauthorized = await until(monitor.summarize, (snapshot) => !!snapshot.collectionError);
-  assert.match(unauthorized.collectionError ?? '', /管理员 Key 无效/);
-  assert.equal(unauthorized.collectedAt, null);
+  const unauthorized = await until(
+    monitor.summarize,
+    (snapshot) => !!snapshot.endpoints[0]?.collectionError,
+  );
+  assert.match(unauthorized.endpoints[0]?.collectionError ?? '', /管理员 Key 无效/);
+  assert.equal(unauthorized.endpoints[0]?.collectedAt, null);
   assert.deepEqual(unauthorized.accounts, []);
   assert.equal((await fetch(`${base}/api/auth/me`, { headers })).status, 200);
-  assert.deepEqual(await (await request('settings', { method: 'DELETE' })).json(), {
-    configured: false,
-    baseUrl: '',
-  });
+  assert.deepEqual(await (await monitor.remove()).json(), { endpoints: [] });
 });
 
 test('Sub2API collects at startup and every five minutes, and preserves SQLite through failures and shutdown', async (t) => {
@@ -524,11 +573,14 @@ test('Sub2API collects at startup and every five minutes, and preserves SQLite t
     await upstream.close();
   });
   const monitor = await sub2ApiMonitor(t, upstream.baseUrl);
-  assert.deepEqual(await (await monitor.request('settings')).json(), {
-    configured: true,
-    baseUrl: upstream.baseUrl,
-  });
-  const initial = await until(monitor.summarize, (snapshot) => !!snapshot.collectedAt);
+  const [legacy] = (await monitor.settings()).endpoints;
+  assert.equal(legacy.id, legacySub2ApiEndpointId);
+  assert.equal(legacy.name, '默认端点');
+  assert.equal(legacy.baseUrl, upstream.baseUrl);
+  const initial = await until(
+    monitor.summarize,
+    (snapshot) => !!snapshot.endpoints[0]?.collectedAt,
+  );
   const initialCalls = upstream.calls.length;
   upstream.behavior.fiveHour = 30;
   t.mock.timers.tick(5 * 60_000 - 1);
@@ -536,7 +588,10 @@ test('Sub2API collects at startup and every five minutes, and preserves SQLite t
   assert.equal(upstream.calls.length, initialCalls);
   t.mock.timers.tick(1);
   const scheduled = await until(monitor.summarize, (snapshot) => snapshot.highest.fiveHour === 30);
-  assert.ok(Date.parse(scheduled.collectedAt!) >= Date.parse(initial.collectedAt!));
+  assert.ok(
+    Date.parse(scheduled.endpoints[0]?.collectedAt!) >=
+      Date.parse(initial.endpoints[0]?.collectedAt!),
+  );
 
   await monitor.stop();
   const stoppedCalls = upstream.calls.length;
@@ -561,11 +616,20 @@ test('Sub2API collects at startup and every five minutes, and preserves SQLite t
 
   upstream.behavior.failBatch = true;
   t.mock.timers.tick(5 * 60_000);
-  const failed = await until(monitor.summarize, (snapshot) => !!snapshot.collectionError);
-  assert.match(failed.collectionError ?? '', /503/);
-  assert.deepEqual({ ...failed, collectionError: null }, restarted);
+  const failed = await until(
+    monitor.summarize,
+    (snapshot) => !!snapshot.endpoints[0]?.collectionError,
+  );
+  assert.match(failed.endpoints[0]?.collectionError ?? '', /503/);
+  assert.deepEqual(
+    {
+      ...failed,
+      endpoints: failed.endpoints.map((endpoint) => ({ ...endpoint, collectionError: null })),
+    },
+    restarted,
+  );
   const accounts = await (await monitor.request('accounts')).json();
-  assert.equal(accounts.collectedAt, restarted.collectedAt);
+  assert.equal(accounts.collectedAt, restarted.endpoints[0]?.collectedAt);
   assert.equal(accounts.items[0].quotas[0].usedPercent, 60);
   assert.equal(accounts.items[0].details.credits.balance, '1250.50');
 
@@ -600,7 +664,7 @@ test('Sub2API never publishes data from a superseded configuration', async (t) =
   });
   const monitor = await sub2ApiMonitor(t);
   assert.equal((await monitor.save(upstream.baseUrl, sub2ApiAdminKey)).status, 200);
-  await until(monitor.summarize, (snapshot) => !!snapshot.collectedAt);
+  await until(monitor.summarize, (snapshot) => !!snapshot.endpoints[0]?.collectedAt);
   upstream.behavior.holdAccounts = old.promise;
   upstream.behavior.accountName = 'Superseded subscription';
   const before = upstream.calls.length;
@@ -629,7 +693,10 @@ test('Sub2API never publishes data from a superseded configuration', async (t) =
   );
   replacement.behavior.holdAccounts = undefined;
   next.resolve();
-  const current = await until(monitor.summarize, (snapshot) => !!snapshot.collectedAt);
+  const current = await until(
+    monitor.summarize,
+    (snapshot) => !!snapshot.endpoints[0]?.collectedAt,
+  );
   assert.equal(current.accounts[0].name, 'New subscription');
 
   const beforeRemoval = replacement.calls.length;
@@ -639,13 +706,108 @@ test('Sub2API never publishes data from a superseded configuration', async (t) =
     () => replacement.calls.length,
     (count) => count === beforeRemoval + 1,
   );
-  assert.equal((await monitor.request('settings', { method: 'DELETE' })).status, 200);
+  assert.equal((await monitor.remove()).status, 200);
   removed.resolve();
   assert.equal((await last).status, 204);
-  assert.equal((await monitor.summarize()).configured, false);
+  assert.equal((await monitor.summarize()).endpoints.length, 0);
   assert.equal((await monitor.request('accounts')).status, 409);
   assert.equal(
     monitor.auth.db.prepare('SELECT count(*) AS n FROM sub2api_usage_accounts').get()?.n,
     0,
   );
+});
+
+test('Sub2API migrates the SQLite snapshot and isolates overlapping endpoint IDs and failures', async (t) => {
+  const primary = await sub2ApiFixture();
+  const otherKey = 'other-fixture-admin-key';
+  const secondary = await sub2ApiFixture({ adminKey: otherKey });
+  const hold = sub2ApiGate();
+  t.after(async () => {
+    hold.resolve();
+    await Promise.all([primary.close(), secondary.close()]);
+  });
+  primary.behavior.holdAccounts = hold.promise;
+  primary.behavior.sevenDay = 71;
+  secondary.behavior.fiveHour = 36;
+  secondary.behavior.balance = '20.25';
+  secondary.behavior.keyRequests = 12;
+  secondary.behavior.model = 'secondary-model';
+  const monitor = await sub2ApiMonitor(t, primary.baseUrl, true);
+  const { request, settings, create, summarize, remove } = monitor;
+  const legacy = legacySub2ApiEndpointId;
+  assert.deepEqual((await summarize()).endpoints, [
+    {
+      id: legacy,
+      name: '默认端点',
+      collectedAt: '2026-11-20T08:00:00Z',
+      collectionError: 'legacy-error',
+    },
+  ]);
+  assert.equal((await summarize()).highest.fiveHour, 72);
+  assert.equal((await create('默认端点', secondary.baseUrl, otherKey)).status, 409);
+  assert.equal((await create('第二端点', secondary.baseUrl, otherKey)).status, 200);
+  const [first, second] = (await settings()).endpoints;
+  assert.equal(first.id, legacy);
+  assert.equal((await request('accounts')).status, 400);
+  await until(summarize, (summary) => !!summary.endpoints[1]?.collectedAt);
+  assert.equal((await summarize()).highest.fiveHour, 72);
+
+  primary.behavior.holdAccounts = undefined;
+  hold.resolve();
+  await until(summarize, (summary) => summary.endpoints[0]?.collectionError === null);
+  const beforeFailure = await summarize();
+  assert.deepEqual(
+    beforeFailure.accounts
+      .filter(({ id }) => id === 41)
+      .map(({ endpointId, name, fiveHour }) => ({ endpointId, name, fiveHour })),
+    [
+      { endpointId: first.id, name: 'Codex Plus', fiveHour: 18.5 },
+      { endpointId: second.id, name: 'Codex Plus', fiveHour: 36 },
+    ],
+  );
+  assert.deepEqual(beforeFailure.highestEndpointIds, { fiveHour: second.id, sevenDay: first.id });
+
+  const range = 'startDate=2026-11-18&endDate=2026-11-20&timezone=Asia%2FHong_Kong';
+  for (const [endpoint, balance, keyRequests, model, percent] of [
+    [first, '1250.50', 9, 'gpt-6.2-sol', 18.5],
+    [second, '20.25', 17, 'secondary-model', 36],
+  ] as const) {
+    const query = (path: string, params: string) =>
+      request(`${path}?endpointId=${endpoint.id}&${params}`).then((res) => res.json());
+    assert.equal((await query('accounts', 'search=Plus')).items[0].quotas[0].usedPercent, percent);
+    assert.equal(
+      (await query('account-details', 'accountId=41&platform=openai')).credits.balance,
+      balance,
+    );
+    assert.equal((await query('keys', range)).items[0].requests, keyRequests);
+    assert.equal((await query('calls', range)).items[0].model, model);
+  }
+
+  primary.behavior.failBatch = true;
+  secondary.behavior.fiveHour = 83;
+  const refresh = (id: string) => request(`refresh?endpointId=${id}`, { method: 'POST' });
+  assert.equal((await refresh(first.id)).status, 204);
+  const failed = await summarize();
+  assert.match(failed.endpoints[0].collectionError!, /503/);
+  assert.equal(failed.endpoints[0].collectedAt, beforeFailure.endpoints[0].collectedAt);
+  assert.deepEqual(failed.endpoints[1], beforeFailure.endpoints[1]);
+  assert.deepEqual(failed.accounts, beforeFailure.accounts);
+  assert.equal((await refresh(second.id)).status, 204);
+  assert.equal((await summarize()).highest.fiveHour, 83);
+
+  await monitor.stop();
+  primary.behavior.holdAccounts = hold.promise;
+  await monitor.start();
+  assert.deepEqual((await settings()).endpoints, [first, second]);
+  assert.equal(
+    (
+      await request(`account-credits?endpointId=${second.id}&accountId=41`).then((res) =>
+        res.json(),
+      )
+    ).balance,
+    '20.25',
+  );
+  assert.equal((await remove(first.id)).status, 200);
+  assert.equal((await request(`accounts?endpointId=${first.id}`)).status, 404);
+  assert.deepEqual((await settings()).endpoints, [second]);
 });

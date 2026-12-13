@@ -23,14 +23,17 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
     revision,
     userId,
   );
-  if ((!data && !error) || data?.configured === false) return null;
+  if ((!data && !error) || data?.endpoints.length === 0) return null;
   const current = selected ?? data?.highest;
+  const endpointNames = new Map(data?.endpoints.map(({ id, name }) => [id, name]));
+  const selectedLabel = selected
+    ? `${endpointNames.get(selected.endpointId)} · ${accountName(selected)}`
+    : null;
   const source = selected
-    ? `${accountName(selected)}（${selected.platform} · #${selected.id}）`
+    ? `${selectedLabel}（${selected.platform} · #${selected.id}）`
     : '各窗口最高使用率';
-  const showWindows = !!data?.collectedAt && !!current;
-  const failed = !!(data?.collectionError || error);
-  const message = error || (data && sub2ApiCollectionMessage(data));
+  const showWindows = !!current && !!data?.endpoints.some(({ collectedAt }) => collectedAt);
+  const failed = !!error || !!data?.endpoints.some(({ collectionError }) => collectionError);
   const status = failed ? '采集异常' : '待采集';
   const readings = showWindows
     ? windows.map((key) => {
@@ -65,7 +68,7 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
               <span className="sub2api-summary-label">
                 <b className="sub2api-summary-brand">Sub2API</b>
                 {selected ? (
-                  <span className="sub2api-summary-account">{accountName(selected)}</span>
+                  <span className="sub2api-summary-account">{selectedLabel}</span>
                 ) : (data?.accounts.length ?? 0) > 0 ? (
                   <span>最高</span>
                 ) : null}
@@ -98,16 +101,42 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
         {(_close, open) =>
           open && (
             <div className="sub2api-summary-body">
-              {data?.collectedAt && (
-                <p className="sub2api-collected-at">
-                  最近采集{' '}
-                  <time dateTime={data.collectedAt}>{sub2ApiTimestamp(data.collectedAt)}</time>
+              {error && (
+                <p className="sub2api-summary-warning" role="status">
+                  {error}
                 </p>
               )}
-              {message && (
-                <p className={failed ? 'sub2api-summary-warning' : 'muted'} role="status">
-                  {message}
-                </p>
+              {!!data?.endpoints.length && (
+                <ul className="sub2api-endpoint-status" aria-label="端点采集状态">
+                  {data.endpoints.map((endpoint) => {
+                    const message = sub2ApiCollectionMessage(endpoint);
+                    return (
+                      <li key={endpoint.id}>
+                        <div>
+                          <strong>{endpoint.name}</strong>
+                          {endpoint.collectedAt && (
+                            <span>
+                              最近采集{' '}
+                              <time dateTime={endpoint.collectedAt}>
+                                {sub2ApiTimestamp(endpoint.collectedAt)}
+                              </time>
+                            </span>
+                          )}
+                        </div>
+                        {message && (
+                          <p
+                            className={
+                              endpoint.collectionError ? 'sub2api-summary-warning' : 'muted'
+                            }
+                            role="status"
+                          >
+                            {message}
+                          </p>
+                        )}
+                      </li>
+                    );
+                  })}
+                </ul>
               )}
               {saveFailed && <p role="status">浏览器无法保存选择，仅当前页面生效。</p>}
               {data && data.accounts.length > 0 ? (
@@ -122,10 +151,10 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
                   <tbody>
                     {[null, ...data.accounts].map((account) => {
                       const usage = account ?? data.highest;
-                      const select = () => selectAccount(account?.id ?? null);
+                      const select = () => selectAccount(account);
                       return (
                         <tr
-                          key={account?.id ?? 'highest'}
+                          key={account ? `${account.endpointId}:${account.id}` : 'highest'}
                           onClick={(event) => {
                             if (event.target instanceof Element && !event.target.closest('label'))
                               select();
@@ -136,14 +165,15 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
                               <input
                                 type="radio"
                                 name={group}
-                                checked={selected?.id === account?.id}
+                                checked={(selected ?? null) === account}
                                 onChange={select}
                               />
                               <span>
                                 <strong>{account ? accountName(account) : '最高'}</strong>
                                 {account ? (
                                   <small>
-                                    {account.platform} · #{account.id}
+                                    {endpointNames.get(account.endpointId)} · {account.platform} · #
+                                    {account.id}
                                   </small>
                                 ) : (
                                   <small>并列取最早重置</small>
@@ -158,6 +188,11 @@ export function Sub2ApiUsageSummary({ revision, userId }: { revision: number; us
                               <small className="sub2api-reset">
                                 {sub2ApiResetCountdown(usage.resetAtMs?.[key], now)}
                               </small>
+                              {!account && data.endpoints.length > 1 && (
+                                <small>
+                                  {endpointNames.get(data.highestEndpointIds[key] ?? '')}
+                                </small>
+                              )}
                             </td>
                           ))}
                         </tr>

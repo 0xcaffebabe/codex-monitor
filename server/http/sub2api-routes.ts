@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import type { Express } from 'express';
 import { z } from 'zod';
-import type { Sub2ApiSettings } from '../../src/sub2api-types.js';
-import { Sub2ApiClient, Sub2ApiError, sub2ApiBaseUrl, type Sub2ApiConnection } from '../sub2api.js';
+import { legacySub2ApiEndpointId } from '../../src/sub2api-types.js';
+import { Sub2ApiClient, Sub2ApiError, sub2ApiBaseUrl } from '../sub2api.js';
 import type { Sub2ApiUsageCache } from '../sub2api-usage.js';
 import { admin } from './access.js';
 import type { WorkspaceAuth } from '../authorization.js';
@@ -9,6 +10,7 @@ import { OperationError, sendOperation, type OperationActor } from './operation.
 
 const sub2apiSettingsInput = z
   .object({
+    name: z.string().trim().min(1).max(80),
     baseUrl: z.string().trim().min(1).max(2048),
     adminKey: z
       .string()
@@ -17,7 +19,9 @@ const sub2apiSettingsInput = z
       .optional(),
   })
   .strict();
-const pagination = z.object({
+const endpointId = z.union([z.uuid(), z.literal(legacySub2ApiEndpointId)]);
+const endpointSelection = z.object({ endpointId: endpointId.optional() });
+const pagination = endpointSelection.extend({
   page: z.coerce.number().int().positive().default(1),
   search: z.string().trim().max(100).default(''),
 });
@@ -43,7 +47,7 @@ const filterId = z
   .optional();
 const keys = pagination.extend(usageDates).strict().refine(validUsageDates);
 const calls = pagination
-  .pick({ page: true })
+  .pick({ page: true, endpointId: true })
   .extend({
     ...usageDates,
     apiKey: z.string().trim().min(1).max(100).optional(),
@@ -63,41 +67,74 @@ export function installSub2ApiRoutes(
   auth: Pick<WorkspaceAuth, 'log'>,
   cache: Sub2ApiUsageCache,
 ) {
-  const publicSettings = (saved?: Sub2ApiConnection): Sub2ApiSettings => ({
-    configured: !!saved,
-    baseUrl: saved?.baseUrl ?? '',
-  });
+  function existing(id: string) {
+    const saved = cache.connection(id);
+    if (!saved) throw new OperationError('此 Sub2API 端点已移除，请重新选择', 404);
+    return saved;
+  }
 
-  const getSettings = () => publicSettings(cache.connection());
-  const setSettings = (raw: unknown, actor: OperationActor) => {
+  function setSettings(raw: unknown, actor: OperationActor, id?: string) {
     const input = sub2apiSettingsInput.safeParse(raw);
-    if (!input.success) throw new OperationError('请填写有效的 Sub2API 站点地址和管理员 Key', 400);
+    if (!input.success)
+      throw new OperationError('请填写有效的 Sub2API 端点名称、站点地址和管理员 Key', 400);
+    const { name } = input.data;
     const baseUrl = sub2ApiBaseUrl(input.data.baseUrl);
     if (!baseUrl) throw new OperationError('请填写有效的 HTTP 或 HTTPS 站点地址', 400);
-    const before = cache.connection();
-    // Only retain the credential for the same normalized site address.
+    const before = id ? existing(id) : undefined;
+    // A saved credential can only be reused for the same normalized address.
     const adminKey =
       input.data.adminKey ?? (before?.baseUrl === baseUrl ? before.adminKey : undefined);
     if (!adminKey) throw new OperationError('请填写此站点的管理员 Key', 400);
-    cache.saveConnection({ baseUrl, adminKey });
+    if (
+      cache
+        .settings()
+        .endpoints.some(
+          (endpoint) => endpoint.id !== id && endpoint.name.toLowerCase() === name.toLowerCase(),
+        )
+    )
+      throw new OperationError('此 Sub2API 端点名称已存在', 409);
+    cache.saveConnection({ id: id ?? randomUUID(), name, baseUrl, adminKey });
     auth.log('sub2api_settings_saved', actor.identity.user.username, actor.ip);
-    return publicSettings({ baseUrl, adminKey });
-  };
-  const clearSettings = (actor: OperationActor) => {
-    cache.removeConnection();
-    auth.log('sub2api_settings_removed', actor.identity.user.username, actor.ip);
-    return publicSettings();
-  };
-  app.get('/api/sub2api/settings', admin, sendOperation(getSettings));
-  app.put(
+    return cache.settings();
+  }
+
+  function settingsId(raw: unknown) {
+    const parsed = endpointId.safeParse(raw);
+    if (!parsed.success) throw new OperationError('Sub2API 端点无效', 400);
+    return parsed.data;
+  }
+
+  app.get(
+    '/api/sub2api/settings',
+    admin,
+    sendOperation(() => cache.settings()),
+  );
+  app.post(
     '/api/sub2api/settings',
     admin,
     sendOperation((req) => setSettings(req.body, { identity: req.identity!, ip: req.ip ?? '' })),
   );
-  app.delete(
-    '/api/sub2api/settings',
+  app.put(
+    '/api/sub2api/settings/:endpointId',
     admin,
-    sendOperation((req) => clearSettings({ identity: req.identity!, ip: req.ip ?? '' })),
+    sendOperation((req) =>
+      setSettings(
+        req.body,
+        { identity: req.identity!, ip: req.ip ?? '' },
+        settingsId(req.params.endpointId),
+      ),
+    ),
+  );
+  app.delete(
+    '/api/sub2api/settings/:endpointId',
+    admin,
+    sendOperation((req) => {
+      const id = settingsId(req.params.endpointId);
+      existing(id);
+      cache.removeConnection(id);
+      auth.log('sub2api_settings_removed', req.identity!.user.username, req.ip ?? '');
+      return cache.settings();
+    }),
   );
 
   function query<S extends z.ZodType>(
@@ -121,15 +158,20 @@ export function installSub2ApiRoutes(
     );
   }
 
-  const needsSettings = () => new OperationError('请先配置 Sub2API', 409);
-  const configured = () => {
-    const saved = cache.connection();
-    if (!saved) throw needsSettings();
-    return saved;
-  };
-  const details = (id: number, platform: 'openai' | 'anthropic') => {
-    configured();
-    const account = cache.account(id, platform);
+  function configured(id?: string) {
+    if (id) return existing(id);
+    const { endpoints } = cache.settings();
+    if (endpoints.length === 1) return existing(endpoints[0].id);
+    if (endpoints.length > 1) throw new OperationError('请选择 Sub2API 端点', 400);
+    throw new OperationError('请先配置 Sub2API', 409);
+  }
+
+  const details = (
+    endpointId: string | undefined,
+    id: number,
+    platform: 'openai' | 'anthropic',
+  ) => {
+    const account = cache.account(configured(endpointId).id, id, platform);
     if (account?.details) return account.details;
     if (account?.detailsError) throw new OperationError(account.detailsError, 502);
     return { credits: null, resetCredits: null };
@@ -143,28 +185,27 @@ export function installSub2ApiRoutes(
   app.post(
     '/api/sub2api/refresh',
     admin,
-    sendOperation(async () => {
-      configured();
-      await cache.refresh();
+    sendOperation(async (req) => {
+      const input = endpointSelection.strict().safeParse(req.query);
+      if (!input.success) throw new OperationError('Sub2API 查询参数无效', 400);
+      await cache.refresh(configured(input.data.endpointId).id);
     }, 204),
   );
-  query('accounts', accounts, (input) => {
-    const page = cache.accounts(input);
-    if (!page) throw needsSettings();
-    return page;
-  });
+  query('accounts', accounts, (input) => cache.accounts(configured(input.endpointId).id, input));
   query(
     'account-credits',
-    z.object({ accountId }).strict(),
-    ({ accountId }) => details(accountId, 'openai').credits,
+    endpointSelection.extend({ accountId }).strict(),
+    ({ endpointId, accountId }) => details(endpointId, accountId, 'openai').credits,
   );
   query(
     'account-details',
-    z.object({ accountId, platform: z.enum(['openai', 'anthropic']) }).strict(),
-    ({ accountId, platform }) => details(accountId, platform),
+    endpointSelection.extend({ accountId, platform: z.enum(['openai', 'anthropic']) }).strict(),
+    ({ endpointId, accountId, platform }) => details(endpointId, accountId, platform),
   );
-  query('keys', keys, (input, signal) => new Sub2ApiClient(configured(), signal).keys(input));
+  query('keys', keys, (input, signal) =>
+    new Sub2ApiClient(configured(input.endpointId), signal).keys(input),
+  );
   query('calls', calls, (input, signal) =>
-    new Sub2ApiClient(configured(), signal).callRecords(input),
+    new Sub2ApiClient(configured(input.endpointId), signal).callRecords(input),
   );
 }

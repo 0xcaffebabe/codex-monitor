@@ -84,7 +84,7 @@ for (const mode of ['local', 'server'] as const) {
       assert.equal((await request('/api/users', {}, owner.token)).status, 200);
       const configuration = await request('/api/sub2api/settings', {}, owner.token);
       assert.equal(configuration.status, 200);
-      assert.deepEqual(await configuration.json(), { configured: false, baseUrl: '' });
+      assert.deepEqual(await configuration.json(), { endpoints: [] });
       assert.equal(
         (
           await post(

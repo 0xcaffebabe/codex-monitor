@@ -183,7 +183,9 @@ export function Sub2ApiUsage({
     days,
     callFilters,
     settings,
-    configured,
+    endpoints,
+    endpoint,
+    selectEndpoint,
     accounts,
     keys,
     calls,
@@ -201,6 +203,8 @@ export function Sub2ApiUsage({
     previous,
     next,
   } = useSub2ApiUsage(revision);
+  const configured = !!endpoint;
+  const manage = openSettings ?? (() => setConfiguring((value) => !value));
   const snapshot = accounts.data;
   const collectionMessage = snapshot && sub2ApiCollectionMessage(snapshot);
 
@@ -221,40 +225,46 @@ export function Sub2ApiUsage({
             </small>
           )}
         </div>
-        {(configured || error) && (
-          <button
-            className="icon-button"
-            title="刷新 Sub2API 用量"
-            aria-label="刷新 Sub2API 用量"
-            disabled={busy}
-            onClick={() => void refresh()}
-          >
-            <RefreshCw size={16} className={busy ? 'spin' : ''} />
-          </button>
-        )}
+        <div className="sub2api-heading-actions">
+          {configured && (
+            <button type="button" className="secondary" onClick={manage}>
+              {configuring ? '收起端点设置' : '管理端点'}
+            </button>
+          )}
+          {(configured || error) && (
+            <button
+              className="icon-button"
+              title="刷新 Sub2API 用量"
+              aria-label="刷新 Sub2API 用量"
+              disabled={busy}
+              onClick={() => void refresh()}
+            >
+              <RefreshCw size={16} className={busy ? 'spin' : ''} />
+            </button>
+          )}
+        </div>
       </div>
       {error && (
         <div className="alert error sub2api-message" role="alert">
           {error}
         </div>
       )}
-      {!configured && !error && (
+      {configuring && (
+        <div className="sub2api-message">
+          <Sub2ApiSettingsForm
+            onChange={() => {
+              setConfiguring(false);
+              configurationChanged();
+            }}
+          />
+        </div>
+      )}
+      {!configured && !configuring && !error && (
         <div className="sub2api-message">
           {settings.busy ? (
             <span role="status">正在读取 Sub2API 配置…</span>
-          ) : configuring ? (
-            <Sub2ApiSettingsForm
-              onChange={() => {
-                setConfiguring(false);
-                configurationChanged();
-              }}
-            />
           ) : (
-            <button
-              type="button"
-              className="secondary"
-              onClick={openSettings ?? (() => setConfiguring(true))}
-            >
+            <button type="button" className="secondary" onClick={manage}>
               配置 Sub2API
             </button>
           )}
@@ -262,6 +272,16 @@ export function Sub2ApiUsage({
       )}
       {configured && (
         <>
+          <label className="sub2api-endpoint-choice">
+            Sub2API 端点
+            <select value={endpoint.id} onChange={(event) => selectEndpoint(event.target.value)}>
+              {endpoints.map(({ id, name }) => (
+                <option key={id} value={id}>
+                  {name}
+                </option>
+              ))}
+            </select>
+          </label>
           <div className="sub2api-toolbar">
             <div className="sub2api-views" role="group" aria-label="Sub2API 用量视图">
               <button
@@ -327,7 +347,11 @@ export function Sub2ApiUsage({
             )}
           </div>
           {view === 'calls' && (
-            <Sub2ApiCallFilters filters={callFilters} onApply={applyCallFilters} />
+            <Sub2ApiCallFilters
+              key={endpoint.id}
+              filters={callFilters}
+              onApply={applyCallFilters}
+            />
           )}
           {collectionMessage && (
             <p

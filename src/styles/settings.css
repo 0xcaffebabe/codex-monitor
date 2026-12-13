@@ -264,24 +264,32 @@
   gap: 12px;
 }
 .notification-fields > label,
-.sub2api-fields > label {
+.sub2api-fields > label,
+.sub2api-endpoint-settings > label {
   display: grid;
   gap: 6px;
   font-size: var(--font-meta);
   color: var(--muted);
 }
 .notification-fields input:not([type='checkbox']),
-.sub2api-fields input {
+.sub2api-fields :is(input, select) {
   height: 36px;
   width: 100%;
   min-width: 0;
   font-size: var(--font-meta);
 }
-.sub2api-fields input {
+.sub2api-fields :is(input, select) {
   border: 1px solid var(--line);
   border-radius: 6px;
   padding: 0 10px;
 }
+.sub2api-endpoint-settings {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+.sub2api-endpoint-settings > button { min-height: 36px; }
 .notification-fields > .notification-toggle {
   display: flex;
   align-items: center;

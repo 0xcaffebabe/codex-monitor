@@ -9,6 +9,7 @@ test('settings tabs preserve drafts and support keyboard navigation', async ({ p
   const relay = tabs.getByRole('tab', { name: 'Sub2API', exact: true });
   const accounts = tabs.getByRole('tab', { name: '访问账户', exact: true });
   const panel = settings.getByRole('tabpanel');
+  const name = settings.getByLabel('端点名称', { exact: true });
   const address = settings.getByLabel('Sub2API 站点地址', { exact: true });
   const adminKey = settings.getByLabel('管理员 Key', { exact: true });
 
@@ -38,9 +39,13 @@ test('settings tabs preserve drafts and support keyboard navigation', async ({ p
   await page.keyboard.press('Tab');
   await expect(panel).toBeFocused();
   await page.keyboard.press('Tab');
+  await expect(name).toBeFocused();
+  await name.fill('unsaved-endpoint');
+  await page.keyboard.press('Tab');
   await expect(address).toBeFocused();
   await address.fill('https://relay.example.test');
   await adminKey.fill('unsaved-key');
+  await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Shift+Tab');
   await page.keyboard.press('Shift+Tab');
@@ -56,6 +61,7 @@ test('settings tabs preserve drafts and support keyboard navigation', async ({ p
   await expect(accounts).toBeFocused();
   await page.keyboard.press('Home');
   await page.keyboard.press('ArrowRight');
+  await expect(name).toHaveValue('unsaved-endpoint');
   await expect(address).toHaveValue('https://relay.example.test');
   await expect(adminKey).toHaveValue('unsaved-key');
 

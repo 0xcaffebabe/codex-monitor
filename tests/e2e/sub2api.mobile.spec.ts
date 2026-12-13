@@ -33,6 +33,7 @@ test('Main Node keeps one overview toolbar at 320px, 390px and 440px', async ({
     await actions.tap();
     await page.getByRole('button', { name: '系统设置', exact: true }).tap();
     await usage.settings.getByRole('tab', { name: 'Sub2API', exact: true }).tap();
+    await usage.relayName.fill('测试端点');
     await usage.relayAddress.fill(upstream.baseUrl);
     await usage.relayAdminKey.fill(sub2ApiAdminKey);
     await usage.settings.getByRole('button', { name: '保存 Sub2API 配置', exact: true }).tap();

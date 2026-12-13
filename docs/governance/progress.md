@@ -805,6 +805,13 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 手机全览将空间和项目全名、主题切换移入任务台操作菜单。保留连接指示、两档用量和重置时间、账号选择、带标签的新建按钮、更多和退出；不改变筛选、搜索、列表及桌面布局。
 - 隔离 Chromium 实测 440×956 和 390×844 顶栏高约 105 → 53 CSS 像素，320×720 为 103 → 约 54 像素，均不含系统安全区。macOS 定向 `npm run check:quick` 构建、348 模块架构检查、10 项单元及接口、23 项桌面和触屏 Chromium 通过。覆盖浅深色、长名称、断线、无用量、账号切换、跨空间新建及分屏。产物在 `/private/tmp/codex-monitor-check-1bylSi`。未跑全量、Safari 和手机真机。
 
+## G118 Sub2API 多端点
+
+- 设置与访问管理的 Sub2API 标签支持命名、新建、编辑和移除端点。升级迁移旧地址、Key 和 SQLite 快照。全览分别汇总 5 小时与 7 天最高值，弹窗标明端点来源、各站采集状态和账号。用量页按端点查看订阅账号、API Key 和调用记录，手动采集当前端点。见 [ADR-054](decisions.md#adr-054-sub2api-配置与快照按端点隔离)。
+- macOS 定向检查覆盖旧配置及已存快照、两站不同凭据和同名同 ID 账号、同 ID 的 Key 与调用记录、取消过期请求、局部失败、刷新、重启和移除。1440 像素桌面及 320、390 像素窄屏核对实际设置、全览和用量入口。截图见 `/private/tmp/codex-monitor-check-zr4Q5H/test-results`。
+- 全量 `npm run check` 构建及 348 模块架构检查通过，单元/API 425 通过、4 跳过。Chromium 首轮 178 通过、1 跳过，桌面会话引用用例首次取到旧消息，单独复跑通过。全量产物为 `/private/tmp/codex-monitor-check-egro26`，复跑产物为 `/private/tmp/codex-monitor-check-B4RZJ0`。
+- 需升级中心 Server 和网页。生产 Sub2API、Safari、手机真机、Windows 与 Linux 待验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

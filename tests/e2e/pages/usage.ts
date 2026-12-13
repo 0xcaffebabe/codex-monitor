@@ -3,6 +3,7 @@ import { expect, type Page } from '@playwright/test';
 export class UsagePage {
   readonly sub2api;
   readonly settings;
+  readonly relayName;
   readonly relayAddress;
   readonly relayAdminKey;
   readonly subscriptions;
@@ -13,6 +14,7 @@ export class UsagePage {
   constructor(private readonly page: Page) {
     this.sub2api = page.getByRole('region', { name: 'Sub2API 用量', exact: true });
     this.settings = page.getByRole('dialog', { name: '设置与访问管理', exact: true });
+    this.relayName = this.settings.getByLabel('端点名称', { exact: true });
     this.relayAddress = this.settings.getByLabel('Sub2API 站点地址');
     this.relayAdminKey = this.settings.getByLabel('管理员 Key', { exact: true });
     this.subscriptions = this.sub2api.getByRole('table', { name: '订阅账号用量', exact: true });
@@ -31,6 +33,7 @@ export class UsagePage {
       'aria-selected',
       'true',
     );
+    await this.relayName.fill('测试端点');
     await this.relayAddress.fill(baseUrl);
     await this.relayAdminKey.fill(adminKey);
     await this.settings.getByRole('button', { name: '保存 Sub2API 配置', exact: true }).click();

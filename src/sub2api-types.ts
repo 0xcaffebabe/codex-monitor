@@ -1,6 +1,14 @@
-export type Sub2ApiSettings = {
+export const legacySub2ApiEndpointId = 'legacy';
+
+export type Sub2ApiEndpoint = {
+  id: string;
+  name: string;
   baseUrl: string;
-  configured: boolean;
+  version: string;
+};
+
+export type Sub2ApiSettings = {
+  endpoints: Sub2ApiEndpoint[];
 };
 
 export type Sub2ApiAccountType = 'oauth' | 'setup-token';
@@ -61,11 +69,16 @@ export type Sub2ApiWindowUsage = {
   resetAtMs: Record<keyof typeof sub2ApiWindowLabels, number | null>;
 };
 
-export type Sub2ApiSummary = Sub2ApiSnapshotStatus & {
-  configured: boolean;
+export type Sub2ApiSummaryAccount = Sub2ApiWindowUsage &
+  Pick<Sub2ApiAccount, 'id' | 'name' | 'platform' | 'quotaUnavailable'> & {
+    endpointId: string;
+  };
+
+export type Sub2ApiSummary = {
+  endpoints: (Sub2ApiSnapshotStatus & Pick<Sub2ApiEndpoint, 'id' | 'name'>)[];
   highest: Sub2ApiWindowUsage;
-  accounts: (Sub2ApiWindowUsage &
-    Pick<Sub2ApiAccount, 'id' | 'name' | 'platform' | 'quotaUnavailable'>)[];
+  highestEndpointIds: Record<keyof typeof sub2ApiWindowLabels, string | null>;
+  accounts: Sub2ApiSummaryAccount[];
 };
 
 export type Sub2ApiKeyUsage = {

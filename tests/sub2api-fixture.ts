@@ -12,7 +12,11 @@ export function sub2ApiGate() {
   return { promise, resolve };
 }
 
-export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false } = {}) {
+export async function sub2ApiFixture({
+  extraAccounts = 0,
+  creditVariants = false,
+  adminKey = sub2ApiAdminKey,
+} = {}) {
   const calls: { method: string; path: string; query: URLSearchParams }[] = [];
   const behavior = {
     legacyBatch: false,
@@ -22,6 +26,11 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
     redirect: false,
     failBatch: false,
     fiveHour: 18.5,
+    sevenDay: 54,
+    balance: '1250.50',
+    keyRequests: 4,
+    model: 'gpt-6.2-sol',
+    holdUsage: undefined as Promise<void> | undefined,
     resets: new Map<number, { fiveHour?: string | number | null; sevenDay?: string | null }>(),
     accountName: 'Codex Plus',
     omitAccount: false,
@@ -41,7 +50,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
         window_stats: { requests: 178, tokens: 9_354_344 },
       },
       seven_day: {
-        utilization: id === 46 ? 54 : 0,
+        utilization: id === 46 ? behavior.sevenDay : 0,
         resets_at: resets.sevenDay,
         window_stats: { requests: 19_548, tokens: 2_530_953_480 },
       },
@@ -113,8 +122,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
         .writeHead(status, { 'Content-Type': 'application/json' })
         .end(JSON.stringify({ code: status === 200 ? 0 : status, data }));
     };
-    if (req.headers['x-api-key'] !== sub2ApiAdminKey)
-      return json(401, { message: upstreamCredential });
+    if (req.headers['x-api-key'] !== adminKey) return json(401, { message: upstreamCredential });
     switch (path) {
       case '/accounts': {
         await behavior.holdAccounts;
@@ -171,7 +179,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
       case '/openai/accounts/41/quota':
         if (behavior.rejectCredits) return json(403, { message: upstreamCredential });
         return json(200, {
-          credits: { balance: '1250.50', has_credits: true, unlimited: false },
+          credits: { balance: behavior.balance, has_credits: true, unlimited: false },
           rate_limit_reset_credits: {
             available_count: 2,
             credits: [
@@ -204,7 +212,13 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
       case '/dashboard/api-keys-trend':
         return json(200, {
           trend: [
-            { date: '2026-11-19', api_key_id: 7, key_name: 'CI runner', requests: 4, tokens: 250 },
+            {
+              date: '2026-11-19',
+              api_key_id: 7,
+              key_name: 'CI runner',
+              requests: behavior.keyRequests,
+              tokens: 250,
+            },
             { date: '2026-11-20', api_key_id: 7, key_name: 'CI runner', requests: 5, tokens: 750 },
             { date: '2026-11-20', api_key_id: 8, key_name: 'Editor', requests: 1, tokens: 100 },
           ],
@@ -222,11 +236,15 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
         );
       }
       case '/usage': {
+        await behavior.holdUsage;
         const start = url.searchParams.get('start_date')!;
         const end = url.searchParams.get('end_date')!;
         const page = Number(url.searchParams.get('page'));
         const pageSize = Number(url.searchParams.get('page_size'));
-        const matched = usageRecords.filter((record) => {
+        const records = usageRecords.map((record) =>
+          record.id === 110 ? { ...record, model: behavior.model } : record,
+        );
+        const matched = records.filter((record) => {
           const day = record.created_at.slice(0, 10);
           return (
             day >= start &&
@@ -256,7 +274,7 @@ export async function sub2ApiFixture({ extraAccounts = 0, creditVariants = false
         if (behavior.rejectCost) return json(403, { message: upstreamCredential });
         const totals =
           url.searchParams.get('api_key_id') === '7'
-            ? [9, 1000, 0.1234]
+            ? [behavior.keyRequests + 5, 1000, 0.1234]
             : url.searchParams.get('api_key_id') === '8'
               ? [1, 100, 0.02]
               : [0, 0, 0];
