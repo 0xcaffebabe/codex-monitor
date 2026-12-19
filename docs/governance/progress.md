@@ -812,6 +812,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - 全量 `npm run check` 构建及 348 模块架构检查通过，单元/API 425 通过、4 跳过。Chromium 首轮 178 通过、1 跳过，桌面会话引用用例首次取到旧消息，单独复跑通过。全量产物为 `/private/tmp/codex-monitor-check-egro26`，复跑产物为 `/private/tmp/codex-monitor-check-B4RZJ0`。
 - 需升级中心 Server 和网页。生产 Sub2API、Safari、手机真机、Windows 与 Linux 待验证。
 
+## G119 Codex 桌面端 Computer Use 接入调研
+
+- REA 检查 ChatGPT 桌面端 `26.1215.40051` 与其内置 CLI，确认桌面 Computer Use 由应用托管的插件和原生服务提供。独立 App Server 的隔离会话只发现显式注册的 MCP。当前版本未找到供 Monitor 独立调用且保留桌面工具和审批的接口。[调研记录](../codex-desktop-computer-use-research.md)
+- macOS 隔离验证两路客户端共享 Unix App Server、活跃原运行时消费外部入队消息，以及空闲会话经原运行时显式启动后完成。待验收系统授权下的桌面 UI 提交、原生审批、共享 daemon 的 Computer Use 行为及其他平台。
+- 定向 `npm run check:quick` 通过生产构建、348 模块架构检查、39 项单元及接口和 3 项桌面 Chromium，覆盖运行时生命周期、桌面会话归属、发送与人工审批。报告在 `/private/tmp/codex-monitor-check-aElWl7`。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。
