@@ -122,6 +122,7 @@
 | A117 | 中 / 本地验证 | G117 手机任务全览单行顶栏 | 网页改动。320、390、440 像素及桌面分屏已复验，手机真机待核实 |
 | A118 | 中 / 本地验证 | G118 Sub2API 多端点管理、全览合并和用量切换 | ADR-054。升级中心 Server 和网页，生产站点及手机真机待验证 |
 | A119 | 中 / 待实机验证 | G119 桌面端 Computer Use 接入 | 隔离 App Server 已验证共享连接和原会话队列。待在真实桌面上验证获授权的界面提交、首轮 Computer Use 和审批回执。[调研记录](../codex-desktop-computer-use-research.md) |
+| A120 | 中 / 待实机验证 | G120 macOS Codex Desktop UI 探测与事件测试脚本 | 已验证 ChatGPT/Codex PID、Window Server 窗口信息和无副作用 Shift 事件投递。待授权 Accessibility 与 Post Event 后验证 AX 控件树、后台语义操作及显式 UI 提交；不能替代现有 native/desktop owner 回执语义 |
 
 ## 待确认
 

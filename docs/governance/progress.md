@@ -818,6 +818,12 @@ G20 在 Windows 隔离检出目录中验证拉取失败保留本地修改、重�
 - macOS 隔离验证两路客户端共享 Unix App Server、活跃原运行时消费外部入队消息，以及空闲会话经原运行时显式启动后完成。待验收系统授权下的桌面 UI 提交、原生审批、共享 daemon 的 Computer Use 行为及其他平台。
 - 定向 `npm run check:quick` 通过生产构建、348 模块架构检查、39 项单元及接口和 3 项桌面 Chromium，覆盖运行时生命周期、桌面会话归属、发送与人工审批。报告在 `/private/tmp/codex-monitor-check-aElWl7`。
 
+## G120 macOS Codex Desktop UI 探测脚本
+
+- 新增 `scripts/macos-codex-ui-test.swift` 和 `scripts/macos-codex-ui-test.sh`，提供目标应用发现、PID、Window Server 窗口信息、Accessibility 树读取、AXPress、当前焦点值设置和按 PID 发送 Shift 测试事件。默认只读，不发送会话消息；显式参数才执行 UI 动作。`npm run macos:codex-ui-test` 可直接调用。
+- 在当前 macOS 实机定位到 `ChatGPT.app`（bundle `com.openai.codex`），读取到 2 个屏幕窗口，并成功向该 PID 发送一次 Shift 按下／释放。Accessibility 和 Post Event 权限均为未授权，因此 AX 窗口树为空，尚未验证按钮和文本框语义操作。未发送 Codex 会话消息，未触发通知或重启服务。
+- macOS 定向 `npm run check:quick` 通过构建、348 模块架构检查、3 项单元／接口和 4 项桌面及手机 Chromium。报告在 `/private/tmp/codex-monitor-check-IGay5c`。未跑全量、Windows、Linux、Safari、手机真机或生产桌面验证。
+
 ## 执行约束
 
 - 不使用真实会话、通知收件人或生产状态做测试；测试使用隔离 fixture。重构不自动重启运行中的 Server/client。

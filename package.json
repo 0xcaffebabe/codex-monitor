@@ -22,7 +22,8 @@
     "test:e2e": "playwright test",
     "check": "node scripts/check.mjs",
     "check:quick": "node scripts/check.mjs --quick",
-    "account": "tsx scripts/account.ts"
+    "account": "tsx scripts/account.ts",
+    "macos:codex-ui-test": "scripts/macos-codex-ui-test.sh"
   },
   "dependencies": {
     "@larksuiteoapi/node-sdk": "^1.77.0",
